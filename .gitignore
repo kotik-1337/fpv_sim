@@ -3,6 +3,7 @@ build-*/
 .sdk/
 web/ace.js
 web/ace.wasm
+web/ace.html
 web/index.html
 *.o
 *.obj
