@@ -89,6 +89,50 @@ inline Mat4 q_to_mat4(Quat q, Vec3 t, f32 scale) {
     return m;
 }
 
+inline Mat4 mat4_identity() {
+    Mat4 m;
+    for (u32 i = 0; i < 16; ++i) m.m[i] = 0.0f;
+    m.m[0] = m.m[5] = m.m[10] = m.m[15] = 1.0f;
+    return m;
+}
+
+inline Mat4 mat4_mul(Mat4 a, Mat4 b) {   // column-major: a * b
+    Mat4 r;
+    for (u32 c = 0; c < 4; ++c)
+        for (u32 row = 0; row < 4; ++row) {
+            f32 s = 0.0f;
+            for (u32 k = 0; k < 4; ++k) s += a.m[k*4+row] * b.m[c*4+k];
+            r.m[c*4+row] = s;
+        }
+    return r;
+}
+
+inline Mat4 mat4_perspective(f32 fovy, f32 aspect, f32 near_z, f32 far_z) {
+    Mat4 m = mat4_identity();
+    const f32 f = 1.0f / tanf(fovy * 0.5f);
+    const f32 nf = 1.0f / (near_z - far_z);
+    m.m[0] = f / aspect;
+    m.m[5] = f;
+    m.m[10] = (far_z + near_z) * nf;
+    m.m[11] = -1.0f;
+    m.m[14] = 2.0f * far_z * near_z * nf;
+    m.m[15] = 0.0f;
+    return m;
+}
+
+inline Mat4 mat4_look_at(Vec3 eye, Vec3 target, Vec3 up) {
+    const Vec3 f = v3_norm(v3_sub(target, eye));
+    const Vec3 s = v3_norm(v3_cross(f, up));
+    const Vec3 u = v3_cross(s, f);
+    Mat4 m = mat4_identity();
+    m.m[0]=s.x; m.m[1]=u.x; m.m[2]=-f.x;  m.m[3]=0.0f;
+    m.m[4]=s.y; m.m[5]=u.y; m.m[6]=-f.y;  m.m[7]=0.0f;
+    m.m[8]=s.z; m.m[9]=u.z; m.m[10]=-f.z; m.m[11]=0.0f;
+    m.m[12]=-v3_dot(s,eye); m.m[13]=-v3_dot(u,eye);
+    m.m[14]=v3_dot(f,eye);  m.m[15]=1.0f;
+    return m;
+}
+
 inline f32 lerp(f32 a, f32 b, f32 t) { return a + (b-a)*t; }
 inline f32 clampf(f32 v, f32 lo, f32 hi) { return v < lo ? lo : (v > hi ? hi : v); }
 

@@ -6,6 +6,10 @@
 #include "platform/hid.h"
 #include "fc/fc_api.h"
 #include "physics/physics.h"
+#include "physics/collision.h"
+#include "world/track.h"
+#include "render/scene.h"
+#include "render/gfx.h"
 #include <SDL.h>
 #include <SDL_opengl.h>
 #include <cstdio>
@@ -22,6 +26,8 @@ bool g_vsync = true;
 u32 g_bench_seconds = 0;
 IHid* g_hid = nullptr;
 StickSample g_sample{};
+Track g_track;
+CollisionWorld g_world;
 
 u64 g_last = 0, g_hud_start = 0, g_bench_start = 0;
 u32 g_frames = 0, g_ticks = 0;
@@ -71,8 +77,7 @@ static void sim_frame() {
     g_stats.steps = steps;
 
     glViewport(0, 0, 1280, 720);
-    glClearColor(0.05f, 0.07f, 0.11f, 1.0f);
-    glClear(GL_COLOR_BUFFER_BIT);
+    render_draw(phys_state());
     platform_window_swap();
 
     g_stats.render_ms = static_cast<f32>(timer_now_us() - render_start) * 1e-3f;
@@ -114,8 +119,16 @@ void sim_run() {
         return;
     }
 
+    if (!gfx_init(1280, 720)) {
+        std::fprintf(stderr, "gfx init failed\n");
+        platform_window_shutdown();
+        return;
+    }
+    track_generate(DEFAULT_SEED, g_track);
+    track_collision(g_track, g_world);
+    phys_init(&g_world);
+    render_init(g_track);
     fc_init(nullptr);
-    phys_init(nullptr);
     phys_reset(Vec3{0,0,1}, Quat{1,0,0,0});
     g_hid = hid_create_emulator();
     g_hid->open();
@@ -139,6 +152,7 @@ void sim_run() {
     while (!platform_window_poll_quit()) sim_frame();
     platform_window_shutdown();
 #endif
+    render_shutdown();
     delete g_hid;
     g_hid = nullptr;
 }

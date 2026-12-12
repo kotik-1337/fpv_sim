@@ -8,7 +8,7 @@
 namespace fs {
 
 void emulator_targets(const u8* keys, i16 out[4]) {
-    i16 t[4] = {1500, 1500, 1500, 1500};   // throttle, roll, pitch, yaw
+    i16 t[4] = {1000, 1500, 1500, 1500};   // throttle(0..100%), roll, pitch, yaw
     if (keys[SDL_SCANCODE_UP])    t[0] = 2000;
     if (keys[SDL_SCANCODE_DOWN])  t[0] = 1000;
     if (keys[SDL_SCANCODE_D])     t[1] = 2000;
@@ -26,6 +26,7 @@ class EmulatorHid : public IHid {
 public:
     EmulatorHid() : seq_(0) {
         for (u32 i = 0; i < 8; ++i) cur_[i] = 1500;
+        cur_[0] = 1000;   // газ в нуле
     }
     bool open() override { return true; }
     void close() override {}

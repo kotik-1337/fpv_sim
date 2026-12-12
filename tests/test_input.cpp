@@ -15,7 +15,7 @@ int main() {
 
     std::memset(keys, 0, sizeof(keys));
     emulator_targets(keys, ch);
-    CHECK(ch[0] == 1500 && ch[1] == 1500 && ch[2] == 1500 && ch[3] == 1500);
+    CHECK(ch[0] == 1000 && ch[1] == 1500 && ch[2] == 1500 && ch[3] == 1500);
 
     std::memset(keys, 0, sizeof(keys));
     keys[SDL_SCANCODE_UP] = 1;

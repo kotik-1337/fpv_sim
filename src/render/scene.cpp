@@ -1,0 +1,139 @@
+#include "render/scene.h"
+#include "render/gfx.h"
+#include "world/texture_gen.h"
+#include "core/constants.h"
+#include "core/math.h"
+
+namespace fs {
+
+namespace {
+
+struct Vertex {
+    f32 p[3], n[3], uv[2], c[3];
+};
+
+Vertex g_verts[MAX_VERTS];
+u32 g_count = 0;
+u32 g_static_vbo = 0, g_drone_vbo = 0, g_tex = 0;
+u32 g_static_count = 0, g_drone_count = 0;
+Mat4 g_static_model = mat4_identity();
+
+void push(Vec3 p, Vec3 n, f32 u, f32 v, Vec3 c) {
+    if (g_count >= MAX_VERTS) return;
+    Vertex& o = g_verts[g_count++];
+    o.p[0]=p.x; o.p[1]=p.y; o.p[2]=p.z;
+    o.n[0]=n.x; o.n[1]=n.y; o.n[2]=n.z;
+    o.uv[0]=u; o.uv[1]=v;
+    o.c[0]=c.x; o.c[1]=c.y; o.c[2]=c.z;
+}
+
+void push_quad(Vec3 a, Vec3 b, Vec3 c, Vec3 d, Vec3 n, Vec3 col) {
+    push(a,n,0,0,col); push(b,n,1,0,col); push(c,n,1,1,col);
+    push(a,n,0,0,col); push(c,n,1,1,col); push(d,n,0,1,col);
+}
+
+Vec3 box_corner(Vec3 p, Quat q, Vec3 h, u32 i) {
+    const Vec3 local = {
+        (i & 1) ? h.x : -h.x,
+        (i & 2) ? h.y : -h.y,
+        (i & 4) ? h.z : -h.z
+    };
+    return v3_add(p, q_rotate(q, local));
+}
+
+void push_box(Vec3 p, Quat q, Vec3 h, Vec3 col) {
+    const Vec3 v[8] = {
+        box_corner(p,q,h,0), box_corner(p,q,h,1), box_corner(p,q,h,3), box_corner(p,q,h,2),
+        box_corner(p,q,h,4), box_corner(p,q,h,5), box_corner(p,q,h,7), box_corner(p,q,h,6)
+    };
+    static const u32 faces[6][4] = {
+        {0,1,2,3}, {4,5,6,7}, {0,1,5,4}, {3,2,6,7}, {0,4,7,3}, {1,2,6,5}
+    };
+    static const Vec3 dirs[6] = {
+        {0,0,-1},{0,0,1},{0,-1,0},{0,1,0},{-1,0,0},{1,0,0}
+    };
+    for (u32 f = 0; f < 6; ++f) {
+        const Vec3 n = q_rotate(q, dirs[f]);
+        push_quad(v[faces[f][0]], v[faces[f][1]], v[faces[f][2]], v[faces[f][3]], n, col);
+    }
+}
+
+const Vec3 palette[4] = {
+    {0.85f,0.55f,0.20f}, {0.20f,0.70f,0.85f},
+    {0.85f,0.25f,0.30f}, {0.55f,0.85f,0.35f}
+};
+
+} // namespace
+
+bool render_init(const Track& track) {
+    g_count = 0;
+    // Земля: сетка 24×24
+    const f32 R = track.arena_radius;
+    const u32 N = 24;
+    for (u32 y = 0; y < N; ++y)
+        for (u32 x = 0; x < N; ++x) {
+            const f32 x0 = -R + 2.0f*R*x/N, x1 = -R + 2.0f*R*(x+1)/N;
+            const f32 y0 = -R + 2.0f*R*y/N, y1 = -R + 2.0f*R*(y+1)/N;
+            push({x0,y0,0},{0,0,1}, x0/8.0f, y0/8.0f, {1,1,1});
+            push({x1,y0,0},{0,0,1}, x1/8.0f, y0/8.0f, {1,1,1});
+            push({x1,y1,0},{0,0,1}, x1/8.0f, y1/8.0f, {1,1,1});
+            push({x0,y0,0},{0,0,1}, x0/8.0f, y0/8.0f, {1,1,1});
+            push({x1,y1,0},{0,0,1}, x1/8.0f, y1/8.0f, {1,1,1});
+            push({x0,y1,0},{0,0,1}, x0/8.0f, y1/8.0f, {1,1,1});
+        }
+
+    // Препятствия
+    for (u32 i = 0; i < track.obs_count; ++i) {
+        const Obstacle& o = track.obs[i];
+        push_box(o.p, o.q, o.half, palette[o.type & 3]);
+    }
+
+    // Гейты: две стойки + верхняя перекладина
+    for (u32 i = 0; i < track.gate_count; ++i) {
+        const Gate& g = track.gate[i];
+        const Vec3 col = palette[g.type & 3];
+        push_box(v3_add(g.p, q_rotate(g.q, Vec3{-2.5f,0,0})), g.q, {0.10f,0.10f,2.2f}, col);
+        push_box(v3_add(g.p, q_rotate(g.q, Vec3{ 2.5f,0,0})), g.q, {0.10f,0.10f,2.2f}, col);
+        push_box(v3_add(g.p, q_rotate(g.q, Vec3{ 0,0,2.2f})), g.q, {2.6f,0.10f,0.10f}, col);
+    }
+    g_static_count = g_count;
+    g_static_vbo = gfx_vbo(g_verts, g_count * sizeof(Vertex));
+    g_tex = gfx_texture_rgba(texture_ground(), TEX_SIZE, TEX_SIZE);
+    g_static_model = mat4_identity();
+
+    // Дрон (в body frame): корпус + лучи + винты
+    g_count = 0;
+    push_box(Vec3{0,0,0}, Quat{1,0,0,0}, Vec3{0.055f,0.045f,0.018f}, {0.9f,0.9f,0.95f});
+    const f32 A = ARM_LENGTH * 0.70710678f;
+    const Vec3 arms[4] = {{A,-A,0},{-A,-A,0},{-A,A,0},{A,A,0}};
+    for (u32 i = 0; i < 4; ++i) {
+        const Vec3 mid = v3_scale(arms[i], 0.5f);
+        push_box(mid, Quat{1,0,0,0}, Vec3{std::fabs(arms[i].x)*0.5f+0.01f,
+                                           std::fabs(arms[i].y)*0.5f+0.01f, 0.008f},
+                 {0.15f,0.15f,0.18f});
+        push_box(arms[i], Quat{1,0,0,0}, Vec3{PROP_R,PROP_R,0.003f}, {0.25f,0.28f,0.32f});
+    }
+    g_drone_count = g_count;
+    g_drone_vbo = gfx_vbo(g_verts, g_count * sizeof(Vertex));
+    return g_static_vbo && g_drone_vbo && g_tex;
+}
+
+void render_draw(const BodyState& s) {
+    gfx_clear();
+    const Vec3 eye = v3_add(s.p, q_rotate(s.q, Vec3{0.07f,0.0f,0.015f}));
+    const Vec3 fwd = q_rotate(s.q, Vec3{1.0f,0.0f,0.0f});
+    const Vec3 up = q_rotate(s.q, Vec3{0.0f,0.0f,1.0f});
+    const Mat4 view = mat4_look_at(eye, v3_add(eye, fwd), up);
+    const Mat4 proj = mat4_perspective(95.0f * DEG2RAD, 1280.0f/720.0f, 0.04f, 400.0f);
+    const Mat4 vp = mat4_mul(proj, view);
+
+    gfx_draw(g_static_vbo, g_tex, g_static_count, mat4_mul(vp, g_static_model));
+    const Mat4 model = q_to_mat4(s.q, s.p, 1.0f);
+    gfx_draw(g_drone_vbo, g_tex, g_drone_count, mat4_mul(vp, model));
+}
+
+u32 render_vertex_count() { return g_static_count + g_drone_count; }
+
+void render_shutdown() { gfx_shutdown(); }
+
+} // namespace fs

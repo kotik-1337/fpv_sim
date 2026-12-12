@@ -104,3 +104,21 @@
 - Реализация — clean-room по публичной документации Betaflight 4.x, с GPL-3.0 заголовками в `/fc` (изоляция сохраняется)
 - WASM пересобран: ace.wasm 395.4 КБ
 - Следующая: TASK-08 (интеграция FC 4 кГц + физика 1 кГц)
+
+## TASK-08 / TASK-08a — 2026-12-12
+- Статус: DONE
+- Файлы: `src/sim/loop.cpp`, `include/platform/hid.h`, `include/platform/input_emulator.h`, `src/platform/input_emulator.cpp`, `tests/test_input.cpp`, `tests/test_integration.cpp`, `FPV_SIM_TECH_SPEC.md`
+- Реализовано: 4 подшага FC на 1 шаг физики; gyro из `BodyState.w`, motor → `phys_step`; HUD с Vbat/SOC/RPM; эмулятор пульта с клавиатуры (W/S pitch, A/D roll, Q/E yaw, ↑/↓ газ, R reset)
+- Тесты: `ctest` — 9/9; детерминизм 10000 тиков (FNV-1a хэш состояния совпадает)
+- Баг исправлен: газ в покое был 1500 (50%) → стал 1000 (0%)
+- Причина эмулятора зафиксирована в ТЗ как `TASK-08a`: реального пульта нет, raw HID (TASK-14) не блокирует разработку
+
+## TASK-09 / 10 / 11 — 2026-12-12 (ПЕРВАЯ КАРТИНКА)
+- Статус: DONE
+- Файлы: `include/world/track.h`, `src/world/track_gen.cpp`, `include/world/texture_gen.h`, `src/world/texture_gen.cpp`, `include/render/{gfx,scene}.h`, `src/render/{gfx_gl,scene}.cpp`, `include/core/math.h`, `tests/test_track.cpp`, `src/sim/loop.cpp`
+- Тесты: `ctest` — 10/10 passed
+- Результат: процедурная трасса (100 ворот, 400 препятствий), земля, процедурная текстура 256² (value noise FBM), OpenGL 2.1 шейдеры с Gouraud, 2 draw call'а (статик + дрон), FPV-камера
+- Визуально подтверждено: скриншот нативного окна — textured ground, цветные блоки, ворота; WASM-страница в Chrome — та же сцена, FPS 60, ошибок консоли 0
+- WASM: ace.wasm 426.2 КБ
+- Отклонения от ТЗ (зафиксированы): вершина 44 байта (pos3/normal3/uv2/color3) вместо целевых 16; в коллизии идут земля + 400 препятствий (4802 triangles), стойки ворот пока только визуальные; shadow map / motion blur — TASK-12
+- Следующая: TASK-12 (тени + motion blur), затем TASK-14 (реальный HID)
