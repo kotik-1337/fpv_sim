@@ -11,9 +11,12 @@
 #include "render/scene.h"
 #include "render/gfx.h"
 #include "render/hud.h"
+#include "sim/autotune.h"
+#include "config/drone_profile.h"
 #include <SDL.h>
 #include <SDL_opengl.h>
 #include <cstdio>
+#include <cstring>
 #ifdef __EMSCRIPTEN__
 #include <emscripten/emscripten.h>
 #endif
@@ -28,6 +31,8 @@ bool g_hud_visible = true;
 bool g_armed = false;
 bool g_prev_f1 = false;
 bool g_prev_space = false;
+bool g_prev_f4 = false;
+char g_autotune_status[96] = {0};
 u32 g_bench_seconds = 0;
 IHid* g_hid = nullptr;
 StickSample g_sample{};
@@ -77,6 +82,14 @@ static void sim_frame() {
             g_armed = !g_armed;
         }
         g_prev_space = keys ? (keys[SDL_SCANCODE_SPACE] != 0) : false;
+        if (keys && keys[SDL_SCANCODE_F4] && !g_prev_f4) {
+            const AutoTuneResult r = autotune_run();
+            std::snprintf(g_autotune_status, sizeof(g_autotune_status),
+                          "AUTOTUNE %s P %.0f/%.0f/%.0f D %.0f/%.0f/%.0f",
+                          r.ok ? "OK" : "FAIL",
+                          r.p[0], r.p[1], r.p[2], r.d[0], r.d[1], r.d[2]);
+        }
+        g_prev_f4 = keys ? (keys[SDL_SCANCODE_F4] != 0) : false;
         if (keys && keys[SDL_SCANCODE_F1] && !g_prev_f1)
             g_hud_visible = !g_hud_visible;
         g_prev_f1 = keys ? (keys[SDL_SCANCODE_F1] != 0) : false;
@@ -124,6 +137,10 @@ static void sim_frame() {
             "ACE FPV | %s | FPS %.0f | V %.1fV | SOC %.0f%% | RPM %4.0f %4.0f",
             g_armed ? "ARMED" : "DISARMED", fps, st.vbat, st.soc * 100.0f,
             st.motor[0].rpm(), st.motor[1].rpm());
+        if (g_autotune_status[0]) {
+            const size_t n = std::strlen(title);
+            std::snprintf(title + n, sizeof(title) - n, " | %s", g_autotune_status);
+        }
         platform_window_set_title(title);
         g_hud_start = now;
         g_frames = 0;
@@ -147,7 +164,7 @@ void sim_run() {
     phys_init(&g_world);
     render_init(g_track);
     hud_init();
-    fc_init(nullptr);
+    drone_profile_apply(drone_profile_default());   // загрузка профиля 5" + PID
     phys_reset(Vec3{0,0,1}, Quat{1,0,0,0});
     g_hid = hid_create_emulator();
     g_hid->open();

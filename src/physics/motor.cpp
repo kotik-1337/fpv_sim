@@ -1,5 +1,6 @@
 #include "physics/motor.h"
 #include "core/constants.h"
+#include "physics/params.h"
 
 namespace fs {
 
@@ -15,7 +16,8 @@ void motor_step(MotorState& m, f32 cmd, f32 omega_cmd, f32 tau, f32 dt) {
 }
 
 f32 motor_mech_power(const MotorState& m) {
-    const f32 torque = KQ_RATIO * KT * m.omega * m.omega * PROP_R;
+    const PhysicsParams& P = physics_params();
+    const f32 torque = P.kq * P.kt * m.omega * m.omega * P.prop_r;
     return torque * m.omega;
 }
 

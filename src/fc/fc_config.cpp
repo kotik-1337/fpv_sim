@@ -9,9 +9,11 @@ FCConfig fc_config_default() {
     FCConfig c{};
     // Betaflight 4.5 stock PID (pid.h): Roll 45/80/40 F120, Pitch 47/84/46 F125,
     // Yaw 45/80/0 F120. Гains уже переведены во внутренний масштаб BF.
-    c.p[0] = 45.0f * BF_PTERM_SCALE;  c.p[1] = 47.0f * BF_PTERM_SCALE;  c.p[2] = 45.0f * BF_PTERM_SCALE;
-    c.i[0] = 80.0f * BF_ITERM_SCALE;  c.i[1] = 84.0f * BF_ITERM_SCALE;  c.i[2] = 80.0f * BF_ITERM_SCALE;
-    c.d[0] = 15.0f * BF_DTERM_SCALE;  c.d[1] = 17.0f * BF_DTERM_SCALE;  c.d[2] = 0.0f;   // снижено сBF 40/46 — наш плант более резкий
+    // Autotune 2026-12-13 (twitch-поиск по нашему планту): P40/I40/D30,
+    // перерегулирование 1.00, bounce-back 0.00. BF-сток 45/80/40 давал возврат угла.
+    c.p[0] = 40.0f * BF_PTERM_SCALE;  c.p[1] = 40.0f * BF_PTERM_SCALE;  c.p[2] = 40.0f * BF_PTERM_SCALE;
+    c.i[0] = 40.0f * BF_ITERM_SCALE;  c.i[1] = 40.0f * BF_ITERM_SCALE;  c.i[2] = 40.0f * BF_ITERM_SCALE;
+    c.d[0] = 30.0f * BF_DTERM_SCALE;  c.d[1] = 30.0f * BF_DTERM_SCALE;  c.d[2] = 0.0f;
     c.f[0] = 120.0f * BF_FF_SCALE;    c.f[1] = 125.0f * BF_FF_SCALE;    c.f[2] = 120.0f * BF_FF_SCALE;
     c.gyro_lpf_hz = 100.0f;      // BF default / optimal
     c.dterm_lpf_hz = 110.0f;     // BF default DTERM LPF

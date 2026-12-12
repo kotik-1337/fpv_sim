@@ -11,9 +11,11 @@ PidAxis::PidAxis()
     : p_(1), i_(0), d_(0), f_(0), iterm_(0), prev_target_(0), prev_gyro_(0),
       last_p_(0), last_i_(0), last_d_(0), last_f_(0) {}
 
-void PidAxis::init(f32 p, f32 i, f32 d, f32 f, f32 d_lpf_hz, f32 sample_rate) {
+void PidAxis::init(f32 p, f32 i, f32 d, f32 f, f32 d_lpf_hz, f32 sample_rate,
+                   f32 iterm_relax_hz) {
     p_ = p; i_ = i; d_ = d; f_ = f;
     d_lpf_.init(sample_rate, d_lpf_hz);
+    sp_lpf_.init(sample_rate, iterm_relax_hz);
     reset();
 }
 
@@ -26,8 +28,13 @@ void PidAxis::reset() {
 f32 PidAxis::update(f32 target_dps, f32 gyro_dps, f32 dt) {
     const f32 error = target_dps - gyro_dps;
 
-    // BF: I += Ki * dt * error, itermLimit = 400
-    iterm_ = clampf(iterm_ + i_ * error * dt, -400.0f, 400.0f);
+    // BF I-term relax: при быстром движении стика (setpoint high-pass > 40 °/с)
+    // душим накопление I — иначе после отпускания стик «возвращает» угол.
+    const f32 sp_lpf = sp_lpf_.apply(target_dps);
+    const f32 sp_hpf = std::fabs(target_dps - sp_lpf);
+    const f32 relax = clampf(1.0f - sp_hpf / 40.0f, 0.0f, 1.0f);
+
+    iterm_ = clampf(iterm_ + i_ * error * dt * relax, -400.0f, 400.0f);
 
     // BF: D работает по ГИРОСКОПУ (не по ошибке!), знак минус.
     const f32 raw_d = (dt > 0.0f) ? -(gyro_dps - prev_gyro_) / dt : 0.0f;

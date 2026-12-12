@@ -1,6 +1,7 @@
 #include "physics/battery.h"
 #include "core/constants.h"
 #include "core/math.h"
+#include "physics/params.h"
 
 namespace fs {
 
@@ -14,21 +15,23 @@ f32 battery_ocv(f32 soc) {
 }
 
 void battery_init(BatteryState& b) {
+    const PhysicsParams& P = physics_params();
     b.soc = 1.0f;
     b.vpol = 0.0f;
-    b.vbat = static_cast<f32>(BATT_CELLS) * battery_ocv(b.soc);
+    b.vbat = static_cast<f32>(P.cells) * battery_ocv(b.soc);
 }
 
 f32 battery_step(BatteryState& b, f32 current, f32 dt) {
+    const PhysicsParams& P = physics_params();
     // Кулонометрия: запас в кулонах = CAP_AH * 3600
-    const f32 dq = current * dt / (BATT_CAP_AH * 3600.0f);
+    const f32 dq = current * dt / (P.cap_ah * 3600.0f);
     b.soc = clampf(b.soc - dq, 0.0f, 1.0f);
 
     // Поляризационное звено: τ = R1*C1
-    b.vpol += ((current * BATT_R1) - b.vpol) / (BATT_R1 * BATT_C1) * dt;
+    b.vpol += ((current * P.r1) - b.vpol) / (P.r1 * P.c1) * dt;
 
-    const f32 ocv_pack = static_cast<f32>(BATT_CELLS) * battery_ocv(b.soc);
-    b.vbat = ocv_pack - current * BATT_R0 - b.vpol;
+    const f32 ocv_pack = static_cast<f32>(P.cells) * battery_ocv(b.soc);
+    b.vbat = ocv_pack - current * P.r0 - b.vpol;
     if (b.vbat < 0.0f) b.vbat = 0.0f;
     return b.vbat;
 }

@@ -9,6 +9,7 @@
 #include "fc/dshot.h"
 #include "core/constants.h"
 #include "core/math.h"
+#include "config/drone_profile.h"
 #include <algorithm>
 
 namespace fs {
@@ -64,6 +65,8 @@ void fc_set_pid(const FCConfig* cfg) {
     apply_config();
 }
 
+void fc_get_config(FCConfig* cfg) { if (cfg) *cfg = g_cfg; }
+
 void fc_step(const FCInput* in, FCOutput* out) {
     for (u32 i = 0; i < 4; ++i) out->motor[i] = 0.0f;
     for (u32 i = 0; i < 3; ++i) out->pidsum[i] = 0.0f;
@@ -113,7 +116,7 @@ void fc_step(const FCInput* in, FCOutput* out) {
     // Dynamic idle: удерживаем минимальные обороты ~1500 RPM.
     f32 min_rpm = in->rpm[0];
     for (u32 i = 1; i < 4; ++i) min_rpm = std::min(min_rpm, in->rpm[i]);
-    const f32 err = IDLE_TARGET_RPM - min_rpm;
+    const f32 err = drone_profile_current().idle_rpm - min_rpm;
     g_idle_i = clampf(g_idle_i + err * 2.0e-6f, 0.0f, 0.08f);
     const f32 idle = clampf(0.05f + err * 8.0e-5f + g_idle_i, 0.02f, 0.15f);
     for (u32 i = 0; i < 4; ++i) {
@@ -148,6 +151,7 @@ extern "C" void fc_init(const FCConfig* cfg) { fs::fc_init(cfg); }
 extern "C" void fc_step(const FCInput* in, FCOutput* out) { fs::fc_step(in, out); }
 extern "C" void fc_reset(void) { fs::fc_reset(); }
 extern "C" void fc_set_pid(const FCConfig* cfg) { fs::fc_set_pid(cfg); }
+extern "C" void fc_get_config(FCConfig* cfg) { fs::fc_get_config(cfg); }
 extern "C" float fc_get_rpm_estimate(uint8_t motor) { return fs::fc_get_rpm_estimate(motor); }
 extern "C" void fc_debug_terms(float p[3], float i[3], float d[3], float f[3]) {
     fs::fc_debug_terms(p, i, d, f);

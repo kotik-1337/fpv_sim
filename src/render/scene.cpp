@@ -3,6 +3,7 @@
 #include "world/texture_gen.h"
 #include "core/constants.h"
 #include "core/math.h"
+#include "physics/params.h"
 
 namespace fs {
 
@@ -104,14 +105,15 @@ bool render_init(const Track& track) {
     // Дрон (в body frame): корпус + лучи + винты
     g_count = 0;
     push_box(Vec3{0,0,0}, Quat{1,0,0,0}, Vec3{0.055f,0.045f,0.018f}, {0.9f,0.9f,0.95f});
-    const f32 A = ARM_LENGTH * 0.70710678f;
+    const f32 A = physics_params().arm * 0.70710678f;
     const Vec3 arms[4] = {{A,-A,0},{-A,-A,0},{-A,A,0},{A,A,0}};
     for (u32 i = 0; i < 4; ++i) {
         const Vec3 mid = v3_scale(arms[i], 0.5f);
         push_box(mid, Quat{1,0,0,0}, Vec3{std::fabs(arms[i].x)*0.5f+0.01f,
                                            std::fabs(arms[i].y)*0.5f+0.01f, 0.008f},
                  {0.15f,0.15f,0.18f});
-        push_box(arms[i], Quat{1,0,0,0}, Vec3{PROP_R,PROP_R,0.003f}, {0.25f,0.28f,0.32f});
+        const f32 pr = physics_params().prop_r;
+        push_box(arms[i], Quat{1,0,0,0}, Vec3{pr,pr,0.003f}, {0.25f,0.28f,0.32f});
     }
     g_drone_count = g_count;
     g_drone_vbo = gfx_vbo(g_verts, g_count * sizeof(Vertex));

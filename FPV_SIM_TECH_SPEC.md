@@ -1082,6 +1082,20 @@ cmake --build build-wasm -j2
 - **тесты:** `fc_actual_rate_dps`, idle/disarm, closed-loop roll (5.86 рад/с против цели 6.46), 11/11
 - **DoD:** дёргания при удержании осей устранены; 0 RPM только при DISARM
 
+### TASK-07b — I-term relax + autotune (2026-12-13)
+- **deps:** TASK-07a
+- **outputs:** `src/fc/pid.cpp`, `src/sim/autotune.cpp`, `include/sim/autotune.h`, `tests/test_autotune.cpp`
+- **инструкции:** high-pass setpoint 20 Гц гасит накопление I при быстрых стиках (bounce-back);
+  twitch-автотюн по ArduPilot: для каждой оси перебор P/D, метрики overshoot и bounce,
+  результат через `fc_set_pid`; F4 — запуск в рантайме
+- **DoD:** `test_autotune` ok=1, дефолт P40/I40/D30, перерегулирование ≈1.00, возврат 0
+
+### TASK-14a — Профиль дрона (2026-12-13)
+- **deps:** TASK-04
+- **outputs:** `include/config/drone_profile.h`, `src/config/drone_profile.cpp`, `include/physics/params.h`, `src/physics/params.cpp`
+- **инструкции:** все физические параметры (масса, инерция, плечо, винт, kt/kq, мотор, АКБ, drag, idle, PID) в одной структуре; физика читает `physics_params()`
+- **DoD:** один профиль `5in-race-4S` применяется через `drone_profile_apply()`; база для whoop/7"/15"
+
 ### TASK-08 — Интеграция FC + физики (4 кГц → 1 кГц)
 - **deps:** TASK-05, TASK-06, TASK-07
 - **outputs:** правки `src/sim/loop.cpp`, `tests/test_determinism.cpp`

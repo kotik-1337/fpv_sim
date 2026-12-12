@@ -1,11 +1,11 @@
 #include "physics/aero.h"
 #include "core/constants.h"
 #include "core/math.h"
+#include "physics/params.h"
 
 namespace fs {
 
 namespace {
-const f32 PROP_AREA = PI * PROP_R * PROP_R;
 const f32 PANEL_CDA = 0.005f;   // {ADDENDUM} эффективная площадь 6 панелей корпуса
 }
 
@@ -17,7 +17,9 @@ f32 aero_ct(f32 J) {
 
 f32 aero_induced_velocity(f32 thrust) {
     if (thrust <= 0.0f) return 0.0f;
-    return sqrtf(thrust / (2.0f * AIR_RHO * PROP_AREA));
+    const f32 r = physics_params().prop_r;
+    const f32 area = PI * r * r;
+    return sqrtf(thrust / (2.0f * AIR_RHO * area));
 }
 
 f32 aero_wash_at(Vec3 p, const Vec3 motor_pos[4], const Vec3 up, const f32 vi[4], u32 skip) {
@@ -29,9 +31,10 @@ f32 aero_wash_at(Vec3 p, const Vec3 motor_pos[4], const Vec3 up, const f32 vi[4]
         const f32 axial = v3_dot(d, up);
         const Vec3 lateral = v3_sub(d, v3_scale(up, axial));
         const f32 r = v3_len(lateral);
-        const f32 along = 1.0f / powf(1.0f + (dist / PROP_R) * (dist / PROP_R),
+        const f32 pr = physics_params().prop_r;
+        const f32 along = 1.0f / powf(1.0f + (dist / pr) * (dist / pr),
                                       PROPWAKE_DECAY);
-        const f32 radial = expf(-powf(r / (PROPWAKE_RADIAL * PROP_R), 2.0f));
+        const f32 radial = expf(-powf(r / (PROPWAKE_RADIAL * pr), 2.0f));
         sum += vi[i] * along * radial;
     }
     return sum;
@@ -54,7 +57,7 @@ Vec3 aero_panel_force(Vec3 p, const Vec3 motor_pos[4], const Vec3 up, const f32 
 Vec3 aero_body_drag(Vec3 v_world) {
     const f32 speed = v3_len(v_world);
     if (speed < 1e-5f) return Vec3{0.0f, 0.0f, 0.0f};
-    return v3_scale(v_world, -0.5f * AIR_RHO * BODY_DRAG_CDA * speed);
+    return v3_scale(v_world, -0.5f * AIR_RHO * physics_params().drag_cda * speed);
 }
 
 } // namespace fs

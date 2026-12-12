@@ -201,3 +201,19 @@
 переброса, yaw/разворот без раскачки. В браузере при реальных keyCode-событиях: ARM → RPM 1500,
 газ → 22763 RPM, Q → чистый yaw +157 °/с, без рывков.
 Тесты **12/12**.
+
+## I-term relax, автотюн и профиль дрона (2026-12-13)
+- **Симптом пользователя:** «повернул — почти всё вернулось». Причина: I-член копил ошибку
+  во время ускорения стика и после отпускания раскручивал дрон назад (bounce-back).
+  Добавлен Betaflight **I-term relax**: high-pass setpoint (20 Гц) душит накопление I при
+  |hpf| > 40 °/с. Плюс autotune подобрал I=P=40 вместо стоковых 80 — возврат ушёл.
+- Изучены ArduPilot AutoTune (twitch-тесты, Rate D/P, измерение bounce-back и
+  перерегулирования, откат 25% AUTOTUNE_GMBK) и Betaflight `iterm_relax`/FF.
+- Реализован `src/sim/autotune.cpp`: перебор P/D по осям с twitch 0.3 стика, метрики
+  overshoot=|peak/target−1| и bounce=|post/peak|; Best P/D применяется через `fc_set_pid`.
+  Клавиша **F4** запускает, статус в заголовке. Тест `test_autotune` — ok=1.
+- Под наш плант автоподбор и зашитый дефолт: **P40/I40/D30** (probe: over=0.998, bounce=0.000)
+- Физические параметры вынесены в `config/drone_profile.h/.cpp` + `physics/params.h`:
+  масса, инерция, плечо, винт, kt/kq, мотор, АКБ, drag, idle, PID. `rigidbody/motor/battery/aero/scene`
+  читают `physics_params()` вместо констант; при старте применяется профиль `5in-race-4S`.
+- Тесты **14/14**, WASM 434.5 КБ

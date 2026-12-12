@@ -4,6 +4,7 @@
 #include "physics/battery.h"
 #include "physics/aero.h"
 #include "physics/collision.h"
+#include "physics/params.h"
 #include "core/constants.h"
 #include "core/math.h"
 
@@ -12,7 +13,7 @@ namespace fs {
 namespace {
 BodyState g_state;
 const IWorldQuery* g_world = nullptr;
-const f32 A = ARM_LENGTH * 0.70710678f;
+const f32 A = physics_params().arm * 0.70710678f;
 
 Vec3 arm_pos(u32 i) {
     switch (i) {
@@ -62,6 +63,7 @@ void phys_reset(Vec3 spawn, Quat rot) {
 }
 
 void phys_step(const FCOutput& fc, f32 dt) {
+    const PhysicsParams& P = physics_params();
     const Vec3 prev_p = g_state.p;
     const Quat prev_q = g_state.q;
 
@@ -71,7 +73,7 @@ void phys_step(const FCOutput& fc, f32 dt) {
     const Vec3 up = q_rotate(g_state.q, body_up);
 
     BatteryState batt = {g_state.soc, g_state.vpol, g_state.vbat};
-    const f32 v_nom = static_cast<f32>(BATT_CELLS) * 4.2f;
+    const f32 v_nom = static_cast<f32>(P.cells) * 4.2f;
     const f32 v_scale = clampf(batt.vbat / v_nom, 0.0f, 1.2f);
     f32 current_total = 0.0f;
     Vec3 motor_pos[4];
@@ -80,10 +82,10 @@ void phys_step(const FCOutput& fc, f32 dt) {
     // 1) Моторы, ток и индуцированная скорость (нужна для propwash).
     for (u32 i = 0; i < 4; ++i) {
         const f32 cmd = clampf(fc.motor[i], 0.0f, 1.0f);
-        const f32 omega_cmd = cmd * OMEGA_MAX * v_scale;  // просадка АКБ
-        motor_step(g_state.motor[i], cmd, omega_cmd, MOTOR_TAU, dt);
+        const f32 omega_cmd = cmd * P.omega_max * v_scale;
+        motor_step(g_state.motor[i], cmd, omega_cmd, P.motor_tau, dt);
         omega[i] = g_state.motor[i].omega;
-        vi[i] = aero_induced_velocity(KT * omega[i] * omega[i]);
+        vi[i] = aero_induced_velocity(P.kt * omega[i] * omega[i]);
         motor_pos[i] = v3_add(g_state.p, q_rotate(g_state.q, arm_pos(i)));
 
         const f32 electrical_w = motor_mech_power(g_state.motor[i]) / ESC_EFF;
@@ -100,9 +102,9 @@ void phys_step(const FCOutput& fc, f32 dt) {
         f32 J = J_MIN;
         if (omega[i] > 1.0f) {
             const f32 axial = v3_dot(g_state.v, up) - wash;
-            J = clampf(axial / (omega[i] * PROP_R), J_MIN, J_MAX);
+            J = clampf(axial / (omega[i] * P.prop_r), J_MIN, J_MAX);
         }
-        f32 T = KT * omega[i] * omega[i] * aero_ct(J);
+        f32 T = P.kt * omega[i] * omega[i] * aero_ct(J);
         T *= aero_vrs_factor(v_desc, vi[i]);
 
         thrust_n[i] = T;
@@ -116,8 +118,8 @@ void phys_step(const FCOutput& fc, f32 dt) {
     f32 yaw_torque = 0.0f;
     const f32 spin[4] = {1.0f, -1.0f, 1.0f, -1.0f};
     for (u32 i = 0; i < 4; ++i)
-        yaw_torque += spin[i] * KQ_RATIO * PROP_R * thrust_n[i];
-    yaw_torque *= YAW_TORQUE_GAIN;
+        yaw_torque += spin[i] * P.kq * P.prop_r * thrust_n[i];
+    yaw_torque *= P.yaw_gain;
     moment = v3_add(moment, q_rotate(g_state.q, Vec3{0.0f, 0.0f, yaw_torque}));
 
     // 3) Downwash на панели корпуса + лобовое сопротивление.
@@ -137,23 +139,23 @@ void phys_step(const FCOutput& fc, f32 dt) {
     g_state.vpol = batt.vpol;
     g_state.vbat = batt.vbat;
 
-    const Vec3 gravity = {0.0f, 0.0f, -MASS_KG * G};
-    const Vec3 accel = v3_scale(v3_add(thrust, gravity), 1.0f / MASS_KG);
+    const Vec3 gravity = {0.0f, 0.0f, -P.mass * G};
+    const Vec3 accel = v3_scale(v3_add(thrust, gravity), 1.0f / P.mass);
 
     // Эйлеровы уравнения в body frame: I·ω̇ = M - ω×(I·ω).
     // ВАЖНО: g_state.w уже в body frame — НЕ вращаем его повторно!
     const Quat qc = q_conj(g_state.q);
     const Vec3 w_body = g_state.w;
-    const Vec3 Iw = {INERTIA.x*w_body.x, INERTIA.y*w_body.y, INERTIA.z*w_body.z};
+    const Vec3 Iw = {P.ix*w_body.x, P.iy*w_body.y, P.iz*w_body.z};
     const Vec3 gyro = v3_cross(w_body, Iw);
     Vec3 M_body = q_rotate(qc, moment);
     const f32 wmag = v3_len(w_body);
-    M_body.x -= ANG_DRAG * w_body.x * wmag;
-    M_body.y -= ANG_DRAG * w_body.y * wmag;
-    M_body.z -= ANG_DRAG * w_body.z * wmag;
-    const Vec3 dw_body = {(M_body.x - gyro.x) / INERTIA.x,
-                          (M_body.y - gyro.y) / INERTIA.y,
-                          (M_body.z - gyro.z) / INERTIA.z};
+    M_body.x -= P.ang_drag * w_body.x * wmag;
+    M_body.y -= P.ang_drag * w_body.y * wmag;
+    M_body.z -= P.ang_drag * w_body.z * wmag;
+    const Vec3 dw_body = {(M_body.x - gyro.x) / P.ix,
+                          (M_body.y - gyro.y) / P.iy,
+                          (M_body.z - gyro.z) / P.iz};
     // Semi-implicit (symplectic) Euler
     g_state.v = v3_add(g_state.v, v3_scale(accel, dt));
     g_state.w = v3_add(g_state.w, v3_scale(dw_body, dt));   //dw_body уже в body frame
@@ -179,7 +181,7 @@ const BodyState& phys_state() { return g_state; }
 
 void phys_apply_impulse(Vec3 p_world, Vec3 impulse) {
     (void)p_world;   // TASK-06 добавит момент от точки контакта
-    g_state.v = v3_add(g_state.v, v3_scale(impulse, 1.0f / MASS_KG));
+    g_state.v = v3_add(g_state.v, v3_scale(impulse, 1.0f / physics_params().mass));
 }
 
 } // namespace fs
