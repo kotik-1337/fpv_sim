@@ -4,7 +4,7 @@
 **Репозиторий:** `kotik-1337/fpv_sim`, локально `C:\Users\Kot\Documents\fpv_sim`
 **ТЗ:** `FPV_SIM_TECH_SPEC.md` (единственный источник истины)
 **Аудит:** `audit/2026-12-13_01-18-10/report.md` (прочитать перед изменениями физики/ФК)
-**Мультиагентная стратегия:** `agents/README.md`
+**Мультиагентная стратегия:** `agents/README.md` — 8 агентов (Core, Physics/FC, Render/World, Platform/Input, Audio/UI, QA, Auditor, Features).
 
 ---
 

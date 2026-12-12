@@ -12,6 +12,8 @@
 | 4 | `agent4_platform_input.md` | `platform/hid.h`, `input_emulator`, `timers`, `sim/loop.cpp` (ввод), `scripts/`, `web/` |
 | 5 | `agent5_audio_ui.md` | `include/audio`, `src/audio`, `ui/`, HUD-текст (координация с агентом 3) |
 | 6 | `agent6_qa.md` | `tests/`, `audit/`, `HANDOFF.md`, `IMPLEMENTATION_LOG.md`, `BLOCKED.md` |
+| 7 | `agent7_auditor.md` | READ-ONLY весь репозиторий → отчёты `audit/<timestamp>/` |
+| 8 | `agent8_features.md` | `FEATURE_BACKLOG.md`, `docs/features/*`, роадмап и DoD фич |
 
 ## Правила взаимодействия
 
@@ -22,3 +24,5 @@
 5. Агент 6 может заблокировать слияние при регрессии `test_bounce`/`test_dynamic`/`test_integration`.
 6. Каждый коммит: `TASK-NN: area: short description`.
 7. **Проверять exit code сборки** — в проекте уже был случай со старыми бинарниками.
+8. **Агент 7 (аудитор)** публикует находки с ID `A7-NN`, ответ даёт владелец зоны; агент 8 превращает P0/P1 в задачи бэклога.
+9. **Агент 8 (фичи)** задаёт приоритет и DoD; реализация идёт только через владельцев зон 1–5.
