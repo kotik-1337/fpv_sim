@@ -95,6 +95,9 @@ bool load_gl() {
 }
 
 GLuint g_prog = 0, g_tex = 0, g_dyn_tex = 0;
+// BUG-04: отслеживаем все созданные VBO/текстуры для корректного shutdown
+GLuint g_buffers[16] = {0};
+u32 g_buffer_count = 0;
 GLint g_u_mvp = -1, g_u_light = -1, g_u_tex = -1;
 
 const char* VS =
@@ -172,13 +175,18 @@ bool gfx_init(u32, u32) {
 }
 
 void gfx_shutdown() {
-    if (g_tex) glDeleteTextures(1, &g_tex);
-    if (g_prog) glDeleteProgram(g_prog);
+    for (u32 i = 0; i < g_buffer_count; ++i)
+        if (g_buffers[i]) glDeleteBuffers(1, &g_buffers[i]);
+    g_buffer_count = 0;
+    if (g_tex) { glDeleteTextures(1, &g_tex); g_tex = 0; }
+    if (g_dyn_tex) { glDeleteTextures(1, &g_dyn_tex); g_dyn_tex = 0; }
+    if (g_prog) { glDeleteProgram(g_prog); g_prog = 0; }
 }
 
 u32 gfx_vbo(const void* vertices, u32 bytes) {
     GLuint id = 0;
     glGenBuffers(1, &id);
+    if (g_buffer_count < 16) g_buffers[g_buffer_count++] = id;
     glBindBuffer(GL_ARRAY_BUFFER, id);
     glBufferData(GL_ARRAY_BUFFER, bytes, vertices, GL_STATIC_DRAW);
     return static_cast<u32>(id);

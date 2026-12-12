@@ -1,6 +1,7 @@
 #include "platform/input_emulator.h"
 #include "platform/hid.h"
 #include "core/timer.h"
+#include "core/math.h"
 #include <SDL.h>
 #include <cstring>
 #include <algorithm>
@@ -26,20 +27,29 @@ namespace {
 
 class EmulatorHid : public IHid {
 public:
-    EmulatorHid() : seq_(0) {
+    EmulatorHid() : seq_(0), last_us_(0) {
         for (u32 i = 0; i < 8; ++i) cur_[i] = 1500;
         cur_[2] = 1000;   // CH3 — газ в нуле (Mode 2)
+        last_us_ = timer_now_us();
     }
     bool open() override { return true; }
     void close() override {}
     bool poll(StickSample& out) override {
         const u8* keys = SDL_GetKeyboardState(nullptr);
         if (!keys) return false;
+        // BUG-05: рамп по времени, а не по частоте вызова — одинаково при
+        // опросе раз в кадр (60 Гц) и раз в физический шаг (1 кГц).
+        const u64 now = timer_now_us();
+        const f32 dt_s = (last_us_ == 0) ? 0.0f :
+                         static_cast<f32>(now - last_us_) * 1e-6f;
+        last_us_ = now;
+        const f32 step = 1500.0f * clampf(dt_s, 0.0f, 0.05f);   // ~0.33 с полный ход
         i16 target[4];
         emulator_targets(keys, target);
         for (u32 i = 0; i < 4; ++i) {
-            if (cur_[i] < target[i]) cur_[i] = static_cast<i16>(std::min<i16>(cur_[i] + EMU_STEP, target[i]));
-            else if (cur_[i] > target[i]) cur_[i] = static_cast<i16>(std::max<i16>(cur_[i] - EMU_STEP, target[i]));
+            const f32 d = static_cast<f32>(target[i]) - static_cast<f32>(cur_[i]);
+            const f32 mv = clampf(d, -step, step);
+            cur_[i] = static_cast<i16>(static_cast<f32>(cur_[i]) + mv);
             out.ch[i] = cur_[i];
         }
         for (u32 i = 4; i < 8; ++i) out.ch[i] = 1500;
@@ -52,6 +62,7 @@ public:
 private:
     i16 cur_[8];
     u8 seq_;
+    u64 last_us_;
 };
 
 } // namespace

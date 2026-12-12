@@ -52,4 +52,11 @@ void platform_window_set_title(const char* title) {
     if (g_window) SDL_SetWindowTitle(g_window, title);
 }
 
+void platform_window_size(u32* w, u32* h) {
+    int sw = 1280, sh = 720;
+    if (g_window) SDL_GetWindowSize(g_window, &sw, &sh);
+    if (w) *w = static_cast<u32>(sw > 0 ? sw : 1);
+    if (h) *h = static_cast<u32>(sh > 0 ? sh : 1);
+}
+
 } // namespace fs

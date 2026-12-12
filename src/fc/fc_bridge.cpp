@@ -68,6 +68,7 @@ void fc_set_pid(const FCConfig* cfg) {
 void fc_get_config(FCConfig* cfg) { if (cfg) *cfg = g_cfg; }
 
 void fc_step(const FCInput* in, FCOutput* out) {
+    if (!in || !out) return;   // BUG-10
     for (u32 i = 0; i < 4; ++i) out->motor[i] = 0.0f;
     for (u32 i = 0; i < 3; ++i) out->pidsum[i] = 0.0f;
     out->flags = 0;

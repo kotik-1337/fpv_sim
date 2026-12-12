@@ -4,7 +4,6 @@
 #include "fc/fc_api.h"
 #include "fc/rc_curves.h"
 #include "core/constants.h"
-#include "core/constants.h"
 #include <cstdio>
 #include <cmath>
 

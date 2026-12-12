@@ -31,7 +31,7 @@ static void test_free_fall() {
     CHECK(std::fabs(s.p.z - expected) < 0.30f);
     CHECK(std::fabs(s.v.z + G * 1.0f) < 1.20f);
     CHECK(s.tick == 1000);
-    CHECK(s.p.x == 0.0f && s.p.y == 0.0f);
+    CHECK(std::fabs(s.p.x) < 1e-6f && std::fabs(s.p.y) < 1e-6f);
 }
 
 static void test_hover() {

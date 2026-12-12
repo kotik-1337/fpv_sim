@@ -1,5 +1,6 @@
 #include "sim/stepper.h"
 #include "core/constants.h"
+#include "core/log.h"
 
 namespace fs {
 
@@ -16,7 +17,11 @@ u32 FixedStepper::advance(f64 delta_s) {
         acc_ -= static_cast<f64>(PHYS_DT);
         ++steps;
     }
-    if (steps == MAX_CATCHUP_STEPS) acc_ = 0.0;   // spiral of death: дроп
+    if (steps == MAX_CATCHUP_STEPS) {
+        FS_LOG(LogLevel::Warn, "fixed stepper: catchup limit, dropping %.1f ms",
+               acc_ * 1000.0);
+        acc_ = 0.0;   // spiral of death: дроп
+    }
     return steps;
 }
 

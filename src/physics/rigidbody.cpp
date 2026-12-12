@@ -12,6 +12,7 @@ namespace fs {
 
 namespace {
 BodyState g_state;
+BodyState g_last_good;   // BUG-03: карантин состояния при NaN/Inf
 const IWorldQuery* g_world = nullptr;
 const f32 A = physics_params().arm * 0.70710678f;
 
@@ -60,9 +61,15 @@ void phys_reset(Vec3 spawn, Quat rot) {
     g_state.vbat = batt.vbat;
     g_state.vpol = batt.vpol;
     g_state.tick = 0;
+    g_last_good = g_state;
 }
 
 void phys_step(const FCOutput& fc, f32 dt) {
+    // BUG-03/BUG-08: карантин входа и шага
+    if (!std::isfinite(dt) || dt < 0.0f || dt > MAX_FRAME_DELTA_S) return;
+    for (u32 i = 0; i < 4; ++i)
+        if (!std::isfinite(fc.motor[i])) { g_state = g_last_good; return; }
+
     const PhysicsParams& P = physics_params();
     const Vec3 prev_p = g_state.p;
     const Quat prev_q = g_state.q;
@@ -175,13 +182,35 @@ void phys_step(const FCOutput& fc, f32 dt) {
     }
 
     ++g_state.tick;
+
+    // BUG-03: проверка состояния после интегрирования
+    bool finite = std::isfinite(g_state.p.x) && std::isfinite(g_state.p.y) &&
+                  std::isfinite(g_state.p.z) && std::isfinite(g_state.v.x) &&
+                  std::isfinite(g_state.v.y) && std::isfinite(g_state.v.z) &&
+                  std::isfinite(g_state.w.x) && std::isfinite(g_state.w.y) &&
+                  std::isfinite(g_state.w.z) && std::isfinite(g_state.q.w) &&
+                  std::isfinite(g_state.q.x) && std::isfinite(g_state.q.y) &&
+                  std::isfinite(g_state.q.z) && std::isfinite(g_state.soc) &&
+                  std::isfinite(g_state.vbat) && std::isfinite(g_state.vpol);
+    if (!finite) {
+        g_state = g_last_good;   // карантин: возврат к последнему валидному состоянию
+        return;
+    }
+    g_last_good = g_state;
 }
 
 const BodyState& phys_state() { return g_state; }
 
 void phys_apply_impulse(Vec3 p_world, Vec3 impulse) {
-    (void)p_world;   // TASK-06 добавит момент от точки контакта
-    g_state.v = v3_add(g_state.v, v3_scale(impulse, 1.0f / physics_params().mass));
+    const PhysicsParams& P = physics_params();
+    g_state.v = v3_add(g_state.v, v3_scale(impulse, 1.0f / P.mass));
+    // BUG-02: момент от точки приложения: L = r × J, r в body frame
+    const Vec3 r_world = v3_sub(p_world, g_state.p);
+    const Vec3 L_world = v3_cross(r_world, impulse);
+    const Vec3 L_body = q_rotate(q_conj(g_state.q), L_world);
+    g_state.w = v3_add(g_state.w, Vec3{L_body.x / P.ix,
+                                       L_body.y / P.iy,
+                                       L_body.z / P.iz});
 }
 
 } // namespace fs

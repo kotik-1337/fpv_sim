@@ -10,6 +10,7 @@ void platform_window_shutdown();
 void platform_window_swap();
 bool platform_window_poll_quit();
 void platform_window_set_title(const char* title);
+void platform_window_size(u32* w, u32* h);
 
 u64 platform_now_us();
 

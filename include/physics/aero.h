@@ -12,8 +12,9 @@ f32 aero_induced_velocity(f32 thrust);
 
 // Суммарный downwash от остальных винтов в мировой точке p.
 // up — ось винта в world, vi[4] — индуцированные скорости каждого винта.
+// skip — индекс собственного винта; 0xFFFFFFFF = не исключать никого (BUG-07)
 f32 aero_wash_at(Vec3 p, const Vec3 motor_pos[4], const Vec3 up, const f32 vi[4],
-                 u32 skip = 4);   // skip — индекс собственного винта (исключаем из суммы)
+                 u32 skip = 0xFFFFFFFFu);
 
 // Vortex ring state: множитель тяги 1…(1-VRS_K). Ниже порога — 1.
 f32 aero_vrs_factor(f32 v_desc, f32 vi);

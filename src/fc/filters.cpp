@@ -3,6 +3,7 @@
 #include "fc/filters.h"
 #include "core/math.h"
 #include "core/constants.h"
+#include <algorithm>
 
 namespace fs {
 
@@ -89,13 +90,23 @@ void RpmNotchBank::init(f32 sample_rate) {
 }
 
 f32 RpmNotchBank::apply(u32 axis, f32 x, const f32 rpm[4]) {
-    // Параллельная схема: y = x + Σ(notch_i(x) - x). Четыре последовательных
-    // notch'а с перенастраиваемыми коэффициентами расходились.
-    f32 sum = 0.0f;
+    // BUG-06: если все центры совпали (например, все зажаты в 400 Гц),
+    // параллельная схема sum-3x инвертирует и усиливает сигнал. В этом случае
+    // применяем один notch вместо четырёх.
+    f32 centers[4];
+    f32 lo = 1e9f, hi = -1e9f;
     for (u32 m = 0; m < 4; ++m) {
-        const f32 center = rpm[m] * static_cast<f32>(PROP_BLADES * NOTCH_HARMONIC) / 60.0f;
-        sum += notch_[axis][m].apply(x, center);
+        centers[m] = clampf(rpm[m] * static_cast<f32>(PROP_BLADES * NOTCH_HARMONIC) / 60.0f,
+                            NOTCH_MIN_HZ, NOTCH_MAX_HZ);
+        lo = std::min(lo, centers[m]);
+        hi = std::max(hi, centers[m]);
     }
+    if (hi - lo < 10.0f)
+        return notch_[axis][0].apply(x, centers[0]);
+
+    f32 sum = 0.0f;
+    for (u32 m = 0; m < 4; ++m)
+        sum += notch_[axis][m].apply(x, centers[m]);
     return sum - 3.0f * x;
 }
 

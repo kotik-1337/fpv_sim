@@ -168,7 +168,7 @@ void hud_draw(const BodyState& s, const StickSample& in, bool armed) {
     stick_box(261, 176, rol, pit, "RIGHT R/P");
 
     // Текст в левом верхнем углу
-    char buf[80];
+    char buf[160];
     text(6, 6,  "ROLL", 120,200,230);  num(56, 6,  s.w.x*180.0f/PI, " D/S");
     text(6, 18, "PITCH",120,200,230);  num(56, 18, s.w.y*180.0f/PI, " D/S");
     text(6, 30, "YAW",  120,200,230);  num(56, 30, s.w.z*180.0f/PI, " D/S");

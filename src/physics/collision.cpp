@@ -1,5 +1,6 @@
 #include "physics/collision.h"
 #include "core/math.h"
+#include "physics/params.h"
 #include <algorithm>
 
 namespace fs {
@@ -113,9 +114,10 @@ void CollisionWorld::build() {
 }
 
 bool CollisionWorld::sphere_sweep(Vec3 from, Vec3 to, f32 radius, Hit& out) const {
+    constexpr f32 NO_HIT = 2.0f;   // вне валидного диапазона t ∈ [0,1]
     Hit best{};
     best.hit = false;
-    best.t = 2.0f;
+    best.t = NO_HIT;
 
     const Vec3 lo = {std::min(from.x,to.x)-radius, std::min(from.y,to.y)-radius,
                      std::min(from.z,to.z)-radius};
@@ -203,32 +205,35 @@ void CollisionWorld::resolve(BodyState& s, Vec3 offset, const Hit& hit) {
     const f32 vn = v3_dot(rel, n);
     if (vn >= 0.0f) return;
 
+    // BUG-01: используем runtime-параметры профиля, а не константы PHASE 0
+    const PhysicsParams& P = physics_params();
     const f32 r2 = v3_len2(offset);
-    const f32 i_min = std::min(INERTIA.x, std::min(INERTIA.y, INERTIA.z));
-    const f32 denom = 1.0f / MASS_KG + r2 / i_min;
+    const f32 i_min = std::min(P.ix, std::min(P.iy, P.iz));
+    const f32 denom = 1.0f / P.mass + r2 / i_min;
     const f32 j = -(1.0f + RESTITUTION) * vn / denom;
 
-    s.v = v3_add(s.v, v3_scale(n, j / MASS_KG));
+    s.v = v3_add(s.v, v3_scale(n, j / P.mass));
 
     const Vec3 ang_world = v3_cross(offset, v3_scale(n, j));
     const Quat qc = q_conj(s.q);
     const Vec3 ang_body = q_rotate(qc, ang_world);
-    s.w = v3_add(s.w, Vec3{ang_body.x / INERTIA.x,
-                           ang_body.y / INERTIA.y,
-                           ang_body.z / INERTIA.z});
+    s.w = v3_add(s.w, Vec3{ang_body.x / P.ix,
+                           ang_body.y / P.iy,
+                           ang_body.z / P.iz});
 
     // Трение по касательной
     const Vec3 vt = v3_sub(rel, v3_scale(n, vn));
     const f32 vt_len = v3_len(vt);
     if (vt_len > 1e-5f) {
         const Vec3 tangent = v3_scale(vt, -1.0f / vt_len);
-        const f32 jt = std::min(FRICTION_MU * j, vt_len * MASS_KG / denom);
-        s.v = v3_add(s.v, v3_scale(tangent, jt / MASS_KG));
+        const f32 jt = std::min(FRICTION_MU * j, vt_len * P.mass / denom);
+        s.v = v3_add(s.v, v3_scale(tangent, jt / P.mass));
     }
 
-    // Разрешение проникновения
-    const f32 depth = 0.001f;
-    s.p = v3_add(s.p, v3_scale(n, depth));
+    // BUG-14: выталкиваем на реальную глубину проникновения центральной сферы
+    const f32 d = v3_len(v3_sub(s.p, hit.point));
+    const f32 depth = std::max(0.001f, DRONE_SPHERE_R - d);
+    s.p = v3_add(s.p, v3_scale(n, depth + 1e-4f));
 }
 
 u32 CollisionWorld::triangle_count() const { return count_; }

@@ -72,8 +72,8 @@ static void sim_frame() {
     g_last = now;
 
     const u64 render_start = now;
-    if (g_hid && g_hid->poll(g_sample)) {
-        // кнопка R — быстрый ресет (для отладки без пульта)
+    {
+        // BUG-05: HID опрашивается в physics-шаге ниже; здесь только клавиши-переключатели
         const u8* keys = SDL_GetKeyboardState(nullptr);
         if (keys && keys[SDL_SCANCODE_R]) {
             phys_reset(Vec3{0,0,1}, Quat{1,0,0,0});
@@ -98,6 +98,7 @@ static void sim_frame() {
 
     const u32 steps = g_stepper.advance(delta);
     for (u32 s = 0; s < steps; ++s) {
+        if (g_hid) g_hid->poll(g_sample);   // BUG-05: выборка ввода на каждом шаге
         const FCInput in = make_fc_input(phys_state(), g_ticks + s);
         FCOutput out{};
         for (u32 k = 0; k < FC_RATIO; ++k) fc_step(&in, &out);
@@ -107,7 +108,9 @@ static void sim_frame() {
     g_ticks += steps;
     g_stats.steps = steps;
 
-    glViewport(0, 0, 1280, 720);
+    u32 win_w = 1280, win_h = 720;
+    platform_window_size(&win_w, &win_h);   // BUG-11
+    glViewport(0, 0, static_cast<int>(win_w), static_cast<int>(win_h));
     render_draw(phys_state());
     if (g_hud_visible) hud_draw(phys_state(), g_sample, g_armed);
     platform_window_swap();
