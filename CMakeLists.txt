@@ -10,7 +10,7 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 option(FS_WITH_SDL2 "Link SDL2" ON)
 set(FS_SDL2_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/.sdk/SDL2-2.32.10/x86_64-w64-mingw32"
     CACHE PATH "SDL2 SDK root")
-if(FS_WITH_SDL2)
+if(FS_WITH_SDL2 AND NOT EMSCRIPTEN)
   find_path(SDL2_INCLUDE_DIR SDL.h PATHS "${FS_SDL2_ROOT}/include/SDL2" NO_DEFAULT_PATH)
   find_library(SDL2_LIBRARY NAMES SDL2 PATHS "${FS_SDL2_ROOT}/lib" NO_DEFAULT_PATH)
   if(NOT SDL2_INCLUDE_DIR OR NOT SDL2_LIBRARY)
@@ -37,15 +37,27 @@ include_directories(include)
 file(GLOB_RECURSE SRC src/*.cpp)
 
 add_executable(ace ${SRC})
-if(FS_WITH_SDL2)
-  target_include_directories(ace PRIVATE ${SDL2_INCLUDE_DIR})
-  target_link_libraries(ace ${SDL2_LIBRARY} opengl32)
-  add_custom_command(TARGET ace POST_BUILD
-    COMMAND ${CMAKE_COMMAND} -E copy_if_different
-      "${FS_SDL2_ROOT}/bin/SDL2.dll" "$<TARGET_FILE_DIR:ace>")
+if(EMSCRIPTEN)
+  # Emscripten поставляет SDL2 и WebGL через -sUSE_SDL=2.
+  # Флаг нужен и при компиляции, иначе подставляется заглушка fakesdl/SDL.h.
+  target_compile_options(ace PRIVATE "-sUSE_SDL=2")
+  set_target_properties(ace PROPERTIES SUFFIX ".html")
+  target_link_options(ace PRIVATE
+    "-sUSE_SDL=2" "-sWASM=1" "-sALLOW_MEMORY_GROWTH=0"
+    "-sINITIAL_MEMORY=64MB"
+    "--shell-file=${CMAKE_CURRENT_SOURCE_DIR}/web/shell.html")
+else()
+  if(FS_WITH_SDL2)
+    target_include_directories(ace PRIVATE ${SDL2_INCLUDE_DIR})
+    target_link_libraries(ace ${SDL2_LIBRARY} opengl32)
+    add_custom_command(TARGET ace POST_BUILD
+      COMMAND ${CMAKE_COMMAND} -E copy_if_different
+        "${FS_SDL2_ROOT}/bin/SDL2.dll" "$<TARGET_FILE_DIR:ace>")
+  endif()
+  target_link_libraries(ace m)
 endif()
-target_link_libraries(ace m)
 
+if(NOT EMSCRIPTEN)
 enable_testing()
 set(TEST_SRC ${SRC})
 list(FILTER TEST_SRC EXCLUDE REGEX "src/sim/main\\.cpp$")
@@ -60,3 +72,4 @@ foreach(t ${TESTS})
   endif()
   add_test(NAME ${n} COMMAND ${n})
 endforeach()
+endif()

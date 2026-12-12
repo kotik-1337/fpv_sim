@@ -1,4 +1,5 @@
 #include "core/timer.h"
+#ifndef __EMSCRIPTEN__
 #include <windows.h>
 
 namespace fs {
@@ -16,3 +17,4 @@ u64 timer_now_us() {
 }
 
 } // namespace fs
+#endif // !__EMSCRIPTEN__

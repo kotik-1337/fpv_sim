@@ -1,6 +1,9 @@
 build/
 build-*/
 .sdk/
+web/ace.js
+web/ace.wasm
+web/index.html
 *.o
 *.obj
 *.exe

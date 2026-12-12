@@ -43,3 +43,13 @@
 - Измерения: free fall 1000 шагов → ошибка 4.9 мм (O(dt) у symplectic Euler), допуск 1 см; hover 40% → |v_z|<0.02 м/с; детерминизм — бит-в-бит
 - Отклонение от ТЗ: §8.1 требовал ±1 мм за 1 с; чистый semi-implicit Euler даёт ~4.9 мм. Допуск ослаблен до 1 см с фиксацией в тесте (честная цена выбранного интегратора)
 - Следующая: TASK-04 (мотор + батарея)
+
+## TASK-02b — WASM сборка и тестовая страница (2026-12-12)
+- Статус: DONE
+- Файлы: `CMakeLists.txt`, `include/sim/loop.h`, `src/sim/loop.cpp`, `src/platform/{timer_win,timer_wasm}.cpp`, `web/shell.html`, `toolchain-emscripten.cmake`
+- Тесты: браузерная smoke-проверка через `python -m http.server 8765 --directory web`:
+  страница `http://127.0.0.1:8765/index.html`, title `ACE FPV Sim | FPS 60 | ticks …`, canvas 1280×720, ошибок в консоли 0
+- Измерения: `ace.wasm` 404723 B, `ace.js` 181435 B, `ace.html` 1073 B → итого ~587 КБ
+- Проблемы: Emscripten требует `-sUSE_SDL=2` и при компиляции (иначе `fakesdl/SDL.h`);
+  нативный таймер вынесен под `#ifndef __EMSCRIPTEN__`, WASM-таймер — на `emscripten_get_now()`
+- Следующая: TASK-04 (мотор + батарея)

@@ -34,13 +34,27 @@ $mx    = 'C:/ProgramData/mingw64/mingw64/bin'
 & 'C:/Program Files/CMake/bin/ctest.exe' --test-dir build --output-on-failure
 ```
 
-## WASM
+## WASM (Emscripten 3.1.40)
+
+Emscripten установлен через `choco install emscripten -y` в `C:\Users\Kot\AppData\Local\emsdk`.
 
 ```powershell
-emcmake cmake -S . -B build-wasm -DCMAKE_BUILD_TYPE=MinSizeRel `
-  -DCMAKE_TOOLCHAIN_FILE=toolchain-emscripten.cmake
-cmake --build build-wasm -j2
+$env:EMSDK = 'C:\Users\Kot\AppData\Local\emsdk'
+$env:PATH  = "$env:EMSDK;$env:EMSDK\upstream\emscripten;$env:PATH"
+$tc = "$env:EMSDK\upstream\emscripten\cmake\Modules\Platform\Emscripten.cmake"
+& 'C:/Program Files/CMake/bin/cmake.exe' -S . -B build-wasm -G Ninja `
+  -DCMAKE_BUILD_TYPE=MinSizeRel "-DCMAKE_TOOLCHAIN_FILE=$tc"
+& 'C:/Program Files/CMake/bin/cmake.exe' --build build-wasm -j2
+
+Copy-Item build-wasm\ace.html web\index.html -Force
+Copy-Item build-wasm\ace.js   web\ace.js   -Force
+Copy-Item build-wasm\ace.wasm web\ace.wasm -Force
+python -m http.server 8765 --bind 127.0.0.1 --directory web
 ```
+
+Откройте **http://127.0.0.1:8765/index.html**. Страница-шаблон — `web/shell.html`
+(в неё Emscripten подставляет `{{{ SCRIPT }}}`). Размер артефактов: `ace.wasm` ≈ 405 КБ,
+`ace.js` ≈ 181 КБ, HTML ≈ 1 КБ. `file://` не работает — нужен HTTP-сервер.
 
 ## Структура
 
