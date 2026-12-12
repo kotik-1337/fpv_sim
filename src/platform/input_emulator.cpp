@@ -17,8 +17,8 @@ void emulator_targets(const u8* keys, i16 out[4]) {
     if (keys[SDL_SCANCODE_S])     t[1] = 1000;   // правый стик вниз (pitch back)
     if (keys[SDL_SCANCODE_UP])    t[2] = 2000;   // throttle up
     if (keys[SDL_SCANCODE_DOWN])  t[2] = 1000;
-    if (keys[SDL_SCANCODE_Q])     t[3] = 2000;   // yaw right
-    if (keys[SDL_SCANCODE_E])     t[3] = 1000;   // yaw left
+    if (keys[SDL_SCANCODE_Q])     t[3] = 1000;   // yaw left
+    if (keys[SDL_SCANCODE_E])     t[3] = 2000;   // yaw right
     std::memcpy(out, t, sizeof(t));
 }
 
