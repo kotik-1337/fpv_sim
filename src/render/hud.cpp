@@ -140,12 +140,12 @@ bool hud_init() {
     const V v[6] = {
         // Canvas row 0 — верх экрана; в GL данные текстуры идут снизу вверх,
         // поэтому у верхней вершины uv.y = 0 (иначе картинка зеркалится).
-        {{16,704,0},{nx*l,ny*l,nz*l},{0,0},{1,1,1}},
-        {{16,320,0},{nx*l,ny*l,nz*l},{0,1},{1,1,1}},
-        {{784,320,0},{nx*l,ny*l,nz*l},{1,1},{1,1,1}},
-        {{16,704,0},{nx*l,ny*l,nz*l},{0,0},{1,1,1}},
-        {{784,320,0},{nx*l,ny*l,nz*l},{1,1},{1,1,1}},
-        {{784,704,0},{nx*l,ny*l,nz*l},{1,0},{1,1,1}}
+        {{0,720,0},{nx*l,ny*l,nz*l},{0,0},{1,1,1}},
+        {{0,0,0},{nx*l,ny*l,nz*l},{0,1},{1,1,1}},
+        {{1280,0,0},{nx*l,ny*l,nz*l},{1,1},{1,1,1}},
+        {{0,720,0},{nx*l,ny*l,nz*l},{0,0},{1,1,1}},
+        {{1280,0,0},{nx*l,ny*l,nz*l},{1,1},{1,1,1}},
+        {{1280,720,0},{nx*l,ny*l,nz*l},{1,0},{1,1,1}}
     };
     g_vbo = gfx_vbo(v, sizeof(v));
     g_tex = gfx_texture_dynamic(CW, CH);
@@ -163,8 +163,9 @@ void hud_draw(const BodyState& s, const StickSample& in, bool) {
     const f32 pit = static_cast<f32>(in.ch[1] - 1500) / 500.0f;
 
     // Крестики по центру внизу
-    stick_box(170, 158, yaw, thr, "LEFT THR/YAW");
-    stick_box(260, 158, rol, pit, "RIGHT R/P");
+    // Пара боксов по центру canvas (центр = 256), у самого низа
+    stick_box(185, 176, yaw, thr, "LEFT THR/YAW");
+    stick_box(261, 176, rol, pit, "RIGHT R/P");
 
     // Текст в левом верхнем углу
     char buf[80];
