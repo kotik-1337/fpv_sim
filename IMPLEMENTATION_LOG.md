@@ -84,3 +84,23 @@
 - Свободное падение теперь учитывает лобовое сопротивление (допуск 0.3 м/1.2 м/с вместо 1 см)
 - WASM пересобран: ace.wasm 395.2 КБ
 - Следующая: TASK-06 (коллизии) / TASK-07 (FC Betaflight)
+
+## TASK-06 — 2026-12-12
+- Статус: DONE
+- Файлы: `include/physics/collision.h`, `src/physics/collision.cpp`, `tests/test_collision.cpp`, `src/physics/rigidbody.cpp`, `scripts/build_native.ps1`
+- Тесты: `ctest` — 6/6 passed; `test_collision` — sweep, no-tunnel, closest point, impulse
+- Измерения: 30 м/с при 1 кГц (3 см/шаг) — тонкая стена не простреливается; контакт spheres на x=10−0.03 detected at t≈0.498
+- Найдены и исправлены 2 критичных бага:
+  1. spatial hash: один треугольник вставлялся в несколько ячеек с перезаписью `next_` → циклический linked list → test_collision висел 257 с. Теперь отдельный узел на (triangle × cell) = `node_tri_/node_next_`
+  2. `CollisionWorld` ~5 МБ — создавался на стеке в тестах → stack overflow. Теперь `static`
+- В `build_native.ps1` добавлен `--timeout 30` для ctest, чтобы зависшие тесты не блокировали сборку
+- Плюс: установка Emscripten перезаписала PATH и убрала MinGW bin → добавлено копирование runtime DLL рядом с exe
+
+## TASK-07 — 2026-12-12
+- Статус: DONE
+- Файлы: `include/fc/*`, `src/fc/*`, `tests/test_fc.cpp`
+- Тесты: `ctest` — 7/7 passed
+- Реализовано: RC-expo/rates, PID с FF и anti-windup, Biquad LPF gyro/DTERM, QUADX mixer с props_out, DShot clamp, C ABI `fc_api.h`
+- Реализация — clean-room по публичной документации Betaflight 4.x, с GPL-3.0 заголовками в `/fc` (изоляция сохраняется)
+- WASM пересобран: ace.wasm 395.4 КБ
+- Следующая: TASK-08 (интеграция FC 4 кГц + физика 1 кГц)
