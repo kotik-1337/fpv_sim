@@ -14,6 +14,7 @@
 #include "render/hud.h"
 #include "sim/autotune.h"
 #include "config/drone_profile.h"
+#include "audio/synth.h"
 #include <SDL.h>
 #include <SDL_opengl.h>
 #include <cstdio>
@@ -34,6 +35,7 @@ bool g_prev_f1 = false;
 bool g_prev_space = false;
 bool g_prev_f4 = false;
 char g_autotune_status[96] = {0};
+f32 g_prev_speed = 0.0f;
 u32 g_bench_seconds = 0;
 IHid* g_hid = nullptr;
 StickSample g_sample{};
@@ -108,6 +110,21 @@ static void sim_frame() {
     g_ticks += steps;
     g_stats.steps = steps;
 
+    // TASK-13: звук моторов по RPM + удар при резком изменении скорости
+    {
+        const BodyState& s = phys_state();
+        f32 rpm[4], thr[4];
+        for (u32 i = 0; i < 4; ++i) {
+            rpm[i] = s.motor[i].rpm();
+            thr[i] = s.motor[i].cmd;
+        }
+        const f32 speed = v3_len(s.v);
+        if (g_prev_speed > 2.0f && speed < g_prev_speed - 2.0f)
+            audio_impact(clampf((g_prev_speed - speed) * 0.05f, 0.0f, 0.5f));
+        g_prev_speed = speed;
+        audio_set_motors(rpm, thr, speed);
+    }
+
     u32 win_w = 1280, win_h = 720;
     platform_window_size(&win_w, &win_h);   // BUG-11
     glViewport(0, 0, static_cast<int>(win_w), static_cast<int>(win_h));
@@ -170,6 +187,7 @@ void sim_run() {
     render_init(g_track);
     hud_init();
     drone_profile_apply(drone_profile_default());   // загрузка профиля 5" + PID
+    audio_init();                                   // TASK-13 (может упасть без жеста — не фатально)
     phys_reset(Vec3{0,0,1}, Quat{1,0,0,0});
     g_hid = hid_create_emulator();
     g_hid->open();
@@ -194,6 +212,7 @@ void sim_run() {
     platform_window_shutdown();
 #endif
     render_shutdown();
+    audio_shutdown();
     delete g_hid;
     g_hid = nullptr;
 }

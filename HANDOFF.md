@@ -50,14 +50,14 @@ python -m http.server 8765 --directory web   # WASM страница
 | Dynamic notch: параллельная схема + защита от одинаковых центров | 4 последовательных notcha расходились |
 | Вершина 44 байта вместо 16 | MVP, позже упаковать int16 |
 | Стойки ворот не коллидируют | только земля + 400 препятствий |
-| Звук отсутствует | TASK-13 не реализован |
+| Звук | TASK-13 реализован (SDL audio, 0 файлов); WASM требует user gesture |
 
 ---
 
 ## 4. Что осталось (приоритет)
 
 1. **TASK-12** — blob shadows + motion blur + пост + динамическое разрешение.
-2. **TASK-13** — аудио-синтез моторов по RPM (wavetable, turbulence, wind, impact), 0 файлов.
+2. **TASK-13** — ✅ сделано: wavetable 4 mip, harmonics, turbulence/wind/impact, SDL 44.1 кГц. Осталось: WebAudio-жест в браузере, замер CPU < 2%.
 3. **TASK-14** — реальный HID/WebHID (RadioMaster Pocket `1209:4F54`, Mode 2, 64-байт репорт);
    интерфейс `IHid` готов, эмулятор заменяется без изменений FC.
 4. **TASK-17+** — профили дронов (whoop 75 мм → 15″), нагрузка/CG, UI-редактор.
@@ -74,7 +74,7 @@ BUG-01 (collision runtime params), BUG-02 (угловой импульс), BUG-0
 BUG-04 (GL-утечки), BUG-05 (ввод на каждом physics-шаге), BUG-06 (notch при одинаковых центрах),
 BUG-07 (skip в aero_wash_at), BUG-08 (dt guard), BUG-09 (exact float), BUG-10 (null в fc_step),
 BUG-12 (log дропов), BUG-13 (sentinel), BUG-14 (глубина проникновения), BUG-17/18 (мелочи).
-**Не исправлено:** BUG-11 только частично (aspect в проекции всё ещё 1280/720), BUG-16 (аудио — фича).
+**Не исправлено:** BUG-11 только частично (aspect в проекции всё ещё 1280/720); BUG-16 закрыт TASK-13.
 
 ---
 
