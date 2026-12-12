@@ -164,7 +164,7 @@ void hud_draw(const BodyState& s, const StickSample& in, bool) {
 
     // Крестики по центру внизу
     // Пара боксов по центру canvas (центр = 256), у самого низа
-    stick_box(185, 176, yaw, thr, "LEFT THR/YAW");
+    stick_box(185, 176, yaw, thr*2.0f-1.0f, "LEFT THR/YAW");   // газ [0,1] → [-1,1] для крестика
     stick_box(261, 176, rol, pit, "RIGHT R/P");
 
     // Текст в левом верхнем углу
@@ -183,7 +183,10 @@ void hud_draw(const BodyState& s, const StickSample& in, bool) {
                   s.motor[0].rpm(), s.motor[1].rpm(),
                   s.motor[2].rpm(), s.motor[3].rpm());
     text(6, 66, buf, 180,240,200);
-    text(6, 78, "MODE2 EMU F1 HUD", 120,200,230);
+    std::snprintf(buf, sizeof(buf), "THR %3.0f%% CH3 %4d",
+                  thr*100.0f, static_cast<int>(in.ch[2]));
+    text(6, 78, buf, 255,210,60);
+    text(6, 90, "MODE2 EMU F1 HUD", 120,200,230);
 
     gfx_texture_update(g_tex, g_canvas, CW, CH);
     gfx_depth_test(false);
