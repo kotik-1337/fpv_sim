@@ -66,3 +66,21 @@
 - WASM пересобран с мотором/АКБ, страница в браузере: 60 FPS, 17 шагов/кадр, ошибок 0 (фоновая вкладка тормозится браузером до 1 Гц — не баг симулятора)
 - CMake: `file(GLOB_RECURSE … CONFIGURE_DEPENDS)` — новые .cpp подхватываются без ручного reconfigure
 - Следующая: TASK-05 (аэродинамика BEMT-lite + propwash + VRS)
+
+## Автоматизация сборки (2026-12-12)
+- Статус: DONE
+- Файлы: `scripts/build_native.ps1`, `scripts/build_wasm.ps1`, `scripts/build_all.ps1`, `scripts/build_linux.sh`, `scripts/serve_wasm.ps1`, `README.md`
+- Скрипты сами находят CMake/Ninja/MinGW/EMSDK и запускают configure+build+test одной командой
+- Проверено: `build_native.ps1` и `build_wasm.ps1` — успешно, без ручного указания путей
+- Linux: WSL-дистрибутив на машине отсутствует (`wsl --list` пусто); `build_all.ps1` пропускает Linux с warning, `build_linux.sh` готов для Linux/WSL с `libsdl2-dev`
+
+## TASK-05 — 2026-12-12
+- Статус: DONE
+- Файлы: `include/physics/aero.h`, `src/physics/aero.cpp`, `src/physics/rigidbody.cpp`, `tests/test_aero.cpp`, `tests/test_physics.cpp`, `FPV_SIM_TECH_SPEC.md`
+- Тесты: `ctest` — 5/5 passed
+- Измерения: Ct(0)=1.0, Ct(0.4)=0.675, Ct(0.8)=0.35; v_i в ховере ≈6.94 м/с; propwash между винтами ~0.005 м/с (собственный винт исключён); VRS при v_desc=v_i → 0.65; лобовое сопротивление 2.14 Н при 10 м/с
+- Найдены и исправлены 2 бага: деление на ноль при ω=0 → NaN в свободном падении; propwash включал собственный винт и давал v_i вместо 0.005
+- Порог VRS 0.4·v_i добавлен, чтобы ховер не терял 13% тяги
+- Свободное падение теперь учитывает лобовое сопротивление (допуск 0.3 м/1.2 м/с вместо 1 см)
+- WASM пересобран: ace.wasm 395.2 КБ
+- Следующая: TASK-06 (коллизии) / TASK-07 (FC Betaflight)

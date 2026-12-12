@@ -126,6 +126,7 @@
 | `PROPWAKE_DECAY` | `2.0f` |
 | `PROPWAKE_RADIAL` | `1.3f` · R |
 | `BODY_PANELS` | `6` |
+| `PANEL_CDA` | `0.005f` м² | `{ADDENDUM}` эффективная площадь панелей корпуса для downwash (TASK-05) |
 
 ### 2.5. Коллизии
 

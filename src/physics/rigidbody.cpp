@@ -2,6 +2,7 @@
 #include "physics/world_query.h"
 #include "physics/motor.h"
 #include "physics/battery.h"
+#include "physics/aero.h"
 #include "core/constants.h"
 #include "core/math.h"
 
@@ -59,24 +60,53 @@ void phys_step(const FCOutput& fc, f32 dt) {
     const f32 v_nom = static_cast<f32>(BATT_CELLS) * 4.2f;
     const f32 v_scale = clampf(batt.vbat / v_nom, 0.0f, 1.2f);
     f32 current_total = 0.0f;
+    Vec3 motor_pos[4];
+    f32 vi[4], omega[4];
 
+    // 1) Моторы, ток и индуцированная скорость (нужна для propwash).
     for (u32 i = 0; i < 4; ++i) {
         const f32 cmd = clampf(fc.motor[i], 0.0f, 1.0f);
-        // Просадка АКБ снижает доступные обороты: ω_max ∝ V_bat.
-        const f32 omega_cmd = cmd * OMEGA_MAX * v_scale;
+        const f32 omega_cmd = cmd * OMEGA_MAX * v_scale;  // просадка АКБ
         motor_step(g_state.motor[i], cmd, omega_cmd, MOTOR_TAU, dt);
+        omega[i] = g_state.motor[i].omega;
+        vi[i] = aero_induced_velocity(KT * omega[i] * omega[i]);
+        motor_pos[i] = v3_add(g_state.p, q_rotate(g_state.q, arm_pos(i)));
 
-        const f32 T = KT * g_state.motor[i].omega * g_state.motor[i].omega;
         const f32 electrical_w = motor_mech_power(g_state.motor[i]) / ESC_EFF;
         const f32 current = (batt.vbat > 1.0f) ? electrical_w / batt.vbat : 0.0f;
         g_state.motor[i].current = current;
         current_total += current;
+    }
+
+    // 2) Упрощённая BEMT: Ct(J) от обдува соседних винтов + VRS при снижении.
+    const f32 v_desc = -v3_dot(g_state.v, up);
+    for (u32 i = 0; i < 4; ++i) {
+        const f32 wash = aero_wash_at(motor_pos[i], motor_pos, up, vi, i);
+        f32 J = J_MIN;
+        if (omega[i] > 1.0f) {
+            const f32 axial = v3_dot(g_state.v, up) - wash;
+            J = clampf(axial / (omega[i] * PROP_R), J_MIN, J_MAX);
+        }
+        f32 T = KT * omega[i] * omega[i] * aero_ct(J);
+        T *= aero_vrs_factor(v_desc, vi[i]);
 
         const Vec3 force = v3_scale(up, T);
         thrust = v3_add(thrust, force);
         const Vec3 r = q_rotate(g_state.q, arm_pos(i));
         moment = v3_add(moment, v3_cross(r, force));
     }
+
+    // 3) Downwash на панели корпуса + лобовое сопротивление.
+    const Vec3 panel_pts[6] = {
+        { ARM_LENGTH, 0, 0}, {-ARM_LENGTH, 0, 0},
+        { 0, ARM_LENGTH, 0}, { 0,-ARM_LENGTH, 0},
+        { 0, 0, 0.05f},      { 0, 0,-0.05f}
+    };
+    for (u32 i = 0; i < 6; ++i) {
+        const Vec3 p = v3_add(g_state.p, q_rotate(g_state.q, panel_pts[i]));
+        thrust = v3_add(thrust, aero_panel_force(p, motor_pos, up, vi));
+    }
+    thrust = v3_add(thrust, aero_body_drag(g_state.v));
 
     battery_step(batt, current_total, dt);
     g_state.soc = batt.soc;
@@ -91,7 +121,11 @@ void phys_step(const FCOutput& fc, f32 dt) {
     const Vec3 w_body = q_rotate(qc, g_state.w);
     const Vec3 Iw = {INERTIA.x*w_body.x, INERTIA.y*w_body.y, INERTIA.z*w_body.z};
     const Vec3 gyro = v3_cross(w_body, Iw);
-    const Vec3 M_body = q_rotate(qc, moment);
+    Vec3 M_body = q_rotate(qc, moment);
+    const f32 wmag = v3_len(w_body);
+    M_body.x -= ANG_DRAG * w_body.x * wmag;
+    M_body.y -= ANG_DRAG * w_body.y * wmag;
+    M_body.z -= ANG_DRAG * w_body.z * wmag;
     const Vec3 dw_body = {(M_body.x - gyro.x) / INERTIA.x,
                           (M_body.y - gyro.y) / INERTIA.y,
                           (M_body.z - gyro.z) / INERTIA.z};

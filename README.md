@@ -7,6 +7,18 @@
 
 PHASE 0 (TASK-00…16): жёстко зашитый профиль 5″ race 4S, без смены дронов.
 
+## Сборка одной командой (автоматизация)
+
+```powershell
+.\scripts\build_native.ps1          # Windows: configure + build + ctest
+.\scripts\build_wasm.ps1            # WASM: configure + build + копирование в web/
+.\scripts\build_all.ps1             # оба таргета; Linux — если есть WSL-дистрибутив
+.\scripts\serve_wasm.ps1            # HTTP-сервер для web/index.html
+```
+
+Скрипты сами находят CMake/Ninja/MinGW/EMSDK, поэтому не нужно помнить полные пути.
+На Linux (или в WSL): `bash scripts/build_linux.sh` (нужны `cmake ninja g++ libsdl2-dev`).
+
 ## Среда разработки на этой машине
 
 - **VSCodium 1.143.17232** — открытая сборка VS Code: `C:\Program Files\VSCodium\VSCodium.exe`
