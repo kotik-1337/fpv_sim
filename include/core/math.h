@@ -33,6 +33,18 @@ inline Quat q_mul(Quat a, Quat b) {
             a.w*b.z + a.x*b.y - a.y*b.x + a.z*b.w};
 }
 
+inline Quat q_conj(Quat q) { return {q.w, -q.x, -q.y, -q.z}; }
+inline Quat q_norm(Quat q);   // forward declaration для q_integrate
+
+// q_next = normalize(q + 0.5 * (q ⊗ (0,w)) * dt)
+inline Quat q_integrate(Quat q, Vec3 w, f32 dt) {
+    const Quat d = q_mul(q, Quat{0.0f, w.x, w.y, w.z});
+    return q_norm(Quat{q.w + 0.5f*d.w*dt,
+                       q.x + 0.5f*d.x*dt,
+                       q.y + 0.5f*d.y*dt,
+                       q.z + 0.5f*d.z*dt});
+}
+
 inline Quat q_norm(Quat q) {
     const f32 l2 = q.w*q.w + q.x*q.x + q.y*q.y + q.z*q.z;
     if (l2 < 1e-12f) return {1.0f, 0.0f, 0.0f, 0.0f};

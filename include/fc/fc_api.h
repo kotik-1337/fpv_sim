@@ -1,0 +1,38 @@
+#pragma once
+#include <stdint.h>
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* Контракт FC (TASK-07). Реализация появится в src/fc/. */
+typedef struct FCConfig {
+    float p[3], i[3], d[3], f[3];
+    float gyro_lpf_hz, dterm_lpf_hz;
+    float rates[3];
+    float rc_expo[3], rc_center[3];
+    uint8_t motor_order[4];
+    uint8_t props_out;
+} FCConfig;
+
+typedef struct FCInput {
+    float gyro[3];
+    float rc[4];
+    float vbat;
+    uint32_t tick;
+} FCInput;
+
+typedef struct FCOutput {
+    float motor[4];
+    float pidsum[3];
+    uint16_t flags;
+} FCOutput;
+
+void fc_init(const FCConfig* cfg);
+void fc_step(const FCInput* in, FCOutput* out);
+void fc_reset(void);
+void fc_set_pid(const FCConfig* cfg);
+float fc_get_rpm_estimate(uint8_t motor);
+
+#ifdef __cplusplus
+}
+#endif

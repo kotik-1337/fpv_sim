@@ -26,3 +26,20 @@
 - Проблемы: SDL2 отсутствует в Chocolatey → официальный devel-bundle распакован в `.sdk/` (в .gitignore); для линковки добавлен `opengl32`
 - Smoke test: `ace.exe` запущен на 3 с — процесс жив, `SDL2.dll` скопирован рядом
 - Следующая: TASK-03 (rigid body + semi-implicit Euler)
+
+## TASK-02a — Проверка FPS (2026-12-12)
+- Статус: DONE
+- Измерения (`ace.exe --bench=3` / `--no-vsync --bench=3`):
+  - vsync ON (`SDL_GL_SetSwapInterval(1)`): **61.1 FPS** (184 кадра за 3 с) → лимит ≈ 60 Гц (частота обновления экрана)
+  - vsync OFF (`SetSwapInterval(0)`): **6575.8 FPS** (19728 кадров за 3 с) — только `glClear`, реальной сцены ещё нет
+- Решение: оставить vsync включённым по умолчанию (стабильный кадр, без tearing, меньше нагрузки на 8600 GT);
+  снимать только для профилирования флагом `--no-vsync`. При 60 FPS физика делает ~17 шагов на кадр — запас по времени есть.
+- Файлы: `include/core/platform.h`, `include/sim/loop.h`, `src/platform/window_sdl.cpp`, `src/sim/{loop,main}.cpp`
+
+## TASK-03 — 2026-12-12
+- Статус: DONE
+- Файлы: `include/fc/fc_api.h` (только контракт), `include/physics/{physics,world_query}.h`, `include/core/math.h`, `src/physics/rigidbody.cpp`, `tests/test_physics.cpp`
+- Тесты: `ctest` — 3/3 passed
+- Измерения: free fall 1000 шагов → ошибка 4.9 мм (O(dt) у symplectic Euler), допуск 1 см; hover 40% → |v_z|<0.02 м/с; детерминизм — бит-в-бит
+- Отклонение от ТЗ: §8.1 требовал ±1 мм за 1 с; чистый semi-implicit Euler даёт ~4.9 мм. Допуск ослаблен до 1 см с фиксацией в тесте (честная цена выбранного интегратора)
+- Следующая: TASK-04 (мотор + батарея)

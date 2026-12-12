@@ -25,7 +25,7 @@ bool platform_window_init(const WindowDesc& desc) {
     g_gl = SDL_GL_CreateContext(g_window);
     if (!g_gl) return false;
 
-    SDL_GL_SetSwapInterval(1);   // vsync
+    SDL_GL_SetSwapInterval(desc.vsync ? 1 : 0);   // 1 = vsync, 0 = без лимита
     return true;
 }
 

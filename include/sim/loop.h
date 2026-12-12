@@ -11,5 +11,7 @@ struct FrameStats {
 
 void sim_run();                        // цикл до SDL_QUIT / ESC
 const FrameStats& sim_stats();
+void sim_set_vsync(bool enabled);      // true (по умолчанию) = 60 Гц; false = без лимита
+void sim_set_bench_seconds(u32 seconds); // >0 — бенчмарк: печать FPS в stderr и выход
 
 } // namespace fs
