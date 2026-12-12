@@ -122,3 +122,17 @@
 - WASM: ace.wasm 426.2 КБ
 - Отклонения от ТЗ (зафиксированы): вершина 44 байта (pos3/normal3/uv2/color3) вместо целевых 16; в коллизии идут земля + 400 препятствий (4802 triangles), стойки ворот пока только визуальные; shadow map / motion blur — TASK-12
 - Следующая: TASK-12 (тени + motion blur), затем TASK-14 (реальный HID)
+
+## TASK-11a + исправление управления — 2026-12-12
+- Статус: DONE
+- Файлы: `include/render/hud.h`, `src/render/hud.cpp`, `src/render/gfx_gl.cpp`, `src/fc/mixer.cpp`, `src/physics/rigidbody.cpp`, `src/platform/input_emulator.cpp`, `src/sim/{loop,main}.cpp`, `include/core/{constants,math}.h`, `FPV_SIM_TECH_SPEC.md`, `tests/{test_controls,test_fc,test_input}.cpp`
+- **Критический баг управления найден и исправлен:**
+  1. В миксере строки roll и pitch были перепутаны: старый «pitch» давал τ_x (roll), старый «roll» не давал момента вообще. Новый миксер: roll={-1,-1,+1,+1}, pitch={-1,+1,+1,-1}, yaw={+1,-1,+1,-1}
+  2. Ось yaw физически не работала — в `rigidbody` не считался реактивный момент винтов. Добавлен `YAW_TORQUE_GAIN=3.0` (ADDENDUM) и τ_z = Σ spin_i·KQ·R·T_i
+  3. Каналы мапились не в CRSF-порядке. Теперь CH1=Roll, CH2=Pitch, CH3=Throttle, CH4=Yaw (Mode 2), `make_fc_input()` переставляет их в `FCInput.rc[]`
+  4. Эмулятор: W/S → pitch, A/D → roll, Q/E → yaw, ↑/↓ → газ, R → reset; газ в покое CH3=1000
+- Тесты `test_controls`: roll → w.x=13.1, pitch → w.y=13.1, yaw → w.z=4.0, перекрёстные оси < 50%. `ctest` 11/11
+- HUD: программный 5×7 шрифт, крестики стиков, телеметрия, переключатель F1 / `--hud=0`. Рисуется одним quad'ом с dynamic texture; depth test выключен на время HUD (иначе слой скрывался за сценой)
+- В WebGL убрано `glEnable(GL_TEXTURE_2D)` (невалидно в WebGL2, warning в консоли)
+- Проверено: HUD виден в нативном окне и в Chrome (WASM), ошибок консоли 0
+- Следующая: TASK-12 (тени + motion blur), затем TASK-14 (реальный HID)

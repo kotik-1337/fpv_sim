@@ -10,6 +10,7 @@
 #include "world/track.h"
 #include "render/scene.h"
 #include "render/gfx.h"
+#include "render/hud.h"
 #include <SDL.h>
 #include <SDL_opengl.h>
 #include <cstdio>
@@ -23,6 +24,8 @@ namespace {
 FrameStats g_stats = {0, 0, 0, 0, 0, 0, 0, 1.0f};
 FixedStepper g_stepper;
 bool g_vsync = true;
+bool g_hud_visible = true;
+bool g_prev_f1 = false;
 u32 g_bench_seconds = 0;
 IHid* g_hid = nullptr;
 StickSample g_sample{};
@@ -38,10 +41,11 @@ FCInput make_fc_input(const BodyState& s, u32 tick) {
     for (u32 a = 0; a < 3; ++a) {
         in.gyro[a] = (a == 0) ? s.w.x : ((a == 1) ? s.w.y : s.w.z);
     }
-    // Каналы EdgeTX 1000..2000 → [-1,1]; throttle → [0,1]
-    in.rc[0] = static_cast<f32>(g_sample.ch[0] - 1000) / 1000.0f;
-    for (u32 i = 1; i < 4; ++i)
-        in.rc[i] = static_cast<f32>(g_sample.ch[i] - 1500) / 500.0f;
+    // CRSF/EdgeTX classic: CH1=Roll, CH2=Pitch, CH3=Throttle, CH4=Yaw (Mode 2).
+    in.rc[0] = static_cast<f32>(g_sample.ch[2] - 1000) / 1000.0f;  // throttle
+    in.rc[1] = static_cast<f32>(g_sample.ch[0] - 1500) / 500.0f;  // roll
+    in.rc[2] = static_cast<f32>(g_sample.ch[1] - 1500) / 500.0f;  // pitch
+    in.rc[3] = static_cast<f32>(g_sample.ch[3] - 1500) / 500.0f;  // yaw
     in.vbat = s.vbat;
     in.tick = tick;
     return in;
@@ -50,6 +54,7 @@ FCInput make_fc_input(const BodyState& s, u32 tick) {
 
 void sim_set_vsync(bool enabled) { g_vsync = enabled; }
 void sim_set_bench_seconds(u32 seconds) { g_bench_seconds = seconds; }
+void sim_set_hud(bool enabled) { g_hud_visible = enabled; }
 
 static void sim_frame() {
     const u64 now = timer_now_us();
@@ -64,6 +69,9 @@ static void sim_frame() {
             phys_reset(Vec3{0,0,1}, Quat{1,0,0,0});
             fc_reset();
         }
+        if (keys && keys[SDL_SCANCODE_F1] && !g_prev_f1)
+            g_hud_visible = !g_hud_visible;
+        g_prev_f1 = keys ? (keys[SDL_SCANCODE_F1] != 0) : false;
     }
 
     const u32 steps = g_stepper.advance(delta);
@@ -78,6 +86,7 @@ static void sim_frame() {
 
     glViewport(0, 0, 1280, 720);
     render_draw(phys_state());
+    if (g_hud_visible) hud_draw(phys_state(), g_sample, true);
     platform_window_swap();
 
     g_stats.render_ms = static_cast<f32>(timer_now_us() - render_start) * 1e-3f;
@@ -128,6 +137,7 @@ void sim_run() {
     track_collision(g_track, g_world);
     phys_init(&g_world);
     render_init(g_track);
+    hud_init();
     fc_init(nullptr);
     phys_reset(Vec3{0,0,1}, Quat{1,0,0,0});
     g_hid = hid_create_emulator();

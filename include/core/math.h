@@ -120,6 +120,17 @@ inline Mat4 mat4_perspective(f32 fovy, f32 aspect, f32 near_z, f32 far_z) {
     return m;
 }
 
+inline Mat4 mat4_ortho(f32 l, f32 r, f32 b, f32 t, f32 n, f32 f) {
+    Mat4 m = mat4_identity();
+    m.m[0] = 2.0f / (r - l);
+    m.m[5] = 2.0f / (t - b);
+    m.m[10] = -2.0f / (f - n);
+    m.m[12] = -(r + l) / (r - l);
+    m.m[13] = -(t + b) / (t - b);
+    m.m[14] = -(f + n) / (f - n);
+    return m;
+}
+
 inline Mat4 mat4_look_at(Vec3 eye, Vec3 target, Vec3 up) {
     const Vec3 f = v3_norm(v3_sub(target, eye));
     const Vec3 s = v3_norm(v3_cross(f, up));

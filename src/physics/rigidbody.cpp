@@ -94,6 +94,7 @@ void phys_step(const FCOutput& fc, f32 dt) {
 
     // 2) Упрощённая BEMT: Ct(J) от обдува соседних винтов + VRS при снижении.
     const f32 v_desc = -v3_dot(g_state.v, up);
+    f32 thrust_n[4] = {0,0,0,0};
     for (u32 i = 0; i < 4; ++i) {
         const f32 wash = aero_wash_at(motor_pos[i], motor_pos, up, vi, i);
         f32 J = J_MIN;
@@ -104,11 +105,20 @@ void phys_step(const FCOutput& fc, f32 dt) {
         f32 T = KT * omega[i] * omega[i] * aero_ct(J);
         T *= aero_vrs_factor(v_desc, vi[i]);
 
+        thrust_n[i] = T;
         const Vec3 force = v3_scale(up, T);
         thrust = v3_add(thrust, force);
         const Vec3 r = q_rotate(g_state.q, arm_pos(i));
         moment = v3_add(moment, v3_cross(r, force));
     }
+
+    // Реактивный момент винтов → рыскание (иначе ось yaw «не работает»).
+    f32 yaw_torque = 0.0f;
+    const f32 spin[4] = {1.0f, -1.0f, 1.0f, -1.0f};
+    for (u32 i = 0; i < 4; ++i)
+        yaw_torque += spin[i] * KQ_RATIO * PROP_R * thrust_n[i];
+    yaw_torque *= YAW_TORQUE_GAIN;
+    moment = v3_add(moment, q_rotate(g_state.q, Vec3{0.0f, 0.0f, yaw_torque}));
 
     // 3) Downwash на панели корпуса + лобовое сопротивление.
     const Vec3 panel_pts[6] = {

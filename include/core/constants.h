@@ -26,6 +26,7 @@ constexpr f32 KV           = 2300.0f;
 constexpr f32 HOVER_THROTTLE_REF = 0.40f;
 constexpr f32 BODY_DRAG_CDA = 0.035f;
 constexpr f32 ANG_DRAG     = 0.0040f;
+constexpr f32 YAW_TORQUE_GAIN = 3.0f;  // {ADDENDUM} усиление реактивного момента винтов (TASK-14a)
 
 // ── 2.3 Батарея 4S 1300 mAh ────────────────────────────────────────────
 constexpr u32 BATT_CELLS   = 4;

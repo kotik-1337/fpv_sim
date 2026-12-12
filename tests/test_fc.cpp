@@ -35,9 +35,10 @@ static void test_mixer() {
     const f32 pid[3] = {1.0f, 0.0f, 0.0f};
     f32 out[4];
     fc_mix(c, pid, 0.5f, out);
+    // roll → поднимаем левую сторону (M2,M3), опускаем правую (M0,M1)
     CHECK(near(out[0], -0.5f));
-    CHECK(near(out[1], 1.5f));
-    CHECK(near(out[2], -0.5f));
+    CHECK(near(out[1], -0.5f));
+    CHECK(near(out[2], 1.5f));
     CHECK(near(out[3], 1.5f));
 
     const f32 pid_yaw[3] = {0.0f, 0.0f, 1.0f};

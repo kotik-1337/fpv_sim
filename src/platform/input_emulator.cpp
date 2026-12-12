@@ -8,14 +8,16 @@
 namespace fs {
 
 void emulator_targets(const u8* keys, i16 out[4]) {
-    i16 t[4] = {1000, 1500, 1500, 1500};   // throttle(0..100%), roll, pitch, yaw
-    if (keys[SDL_SCANCODE_UP])    t[0] = 2000;
-    if (keys[SDL_SCANCODE_DOWN])  t[0] = 1000;
-    if (keys[SDL_SCANCODE_D])     t[1] = 2000;
-    if (keys[SDL_SCANCODE_A])     t[1] = 1000;
-    if (keys[SDL_SCANCODE_S])     t[2] = 2000;
-    if (keys[SDL_SCANCODE_W])     t[2] = 1000;   // стик вперёд = pitch down
-    if (keys[SDL_SCANCODE_E])     t[3] = 2000;
+    // Mode 2: CH1=Roll (правый стик X), CH2=Pitch (правый Y),
+    // CH3=Throttle (левый Y), CH4=Yaw (левый X).
+    i16 t[4] = {1500, 1500, 1000, 1500};
+    if (keys[SDL_SCANCODE_D])     t[0] = 2000;   // roll right
+    if (keys[SDL_SCANCODE_A])     t[0] = 1000;   // roll left
+    if (keys[SDL_SCANCODE_W])     t[1] = 1000;   // pitch nose up
+    if (keys[SDL_SCANCODE_S])     t[1] = 2000;   // pitch nose down
+    if (keys[SDL_SCANCODE_UP])    t[2] = 2000;   // throttle up
+    if (keys[SDL_SCANCODE_DOWN])  t[2] = 1000;
+    if (keys[SDL_SCANCODE_E])     t[3] = 2000;   // yaw right
     if (keys[SDL_SCANCODE_Q])     t[3] = 1000;
     std::memcpy(out, t, sizeof(t));
 }
@@ -26,7 +28,7 @@ class EmulatorHid : public IHid {
 public:
     EmulatorHid() : seq_(0) {
         for (u32 i = 0; i < 8; ++i) cur_[i] = 1500;
-        cur_[0] = 1000;   // газ в нуле
+        cur_[2] = 1000;   // CH3 — газ в нуле (Mode 2)
     }
     bool open() override { return true; }
     void close() override {}

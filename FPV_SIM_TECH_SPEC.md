@@ -187,6 +187,12 @@
 | `RC_MIN / RC_MID / RC_MAX` | `1000 / 1500 / 2000` |
 | `INPUT_LATENCY_BUDGET_MS` | `3.0` |
 | `GAMEPAD_POLL_HZ` | `250` (fallback) |
+| `RC_MODE` | **Mode 2** (левый стик THR/YAW, правый PITCH/ROLL) |
+
+**Порядок каналов `StickSample.ch[]` зафиксирован по CRSF/EdgeTX classic:**
+`CH1=Roll, CH2=Pitch, CH3=Throttle, CH4=Yaw`. Эмулятор (TASK-08a), реальный HID (TASK-14)
+и WebHID обязаны отдавать именно этот порядок — `make_fc_input()` в `loop.cpp` мапит его
+в `FCInput.rc[0..3]` без перестановок.
 
 ### 2.9. PHASE 0 — зашитый профиль «типичный 5″ гоночный дрон»
 
@@ -1101,6 +1107,12 @@ cmake --build build-wasm -j2
 - **инструкции:** §4.1–4.2, §6.10. GLSL 110 / ES 100, Gouraud, 16-байтные вершины, `ANGLE_instanced_arrays` с fallback.
 - **тесты:** `render::calls ≤ 40`, картинка на 8600 GT.
 - **DoD:** сцена рисуется; draw calls ≤ 40.
+
+### TASK-11a — Отладочный HUD (сделано вместе с TASK-11)
+- **deps:** TASK-11
+- **outputs:** `include/render/hud.h`, `src/render/hud.cpp`, `sim/loop.cpp`, `sim/main.cpp`
+- **инструкции:** программный 5×7 шрифт и крестики двух стиков, roll/pitch/yaw (°/с), скорость, высота, Vbat, ток, SOC, RPM; переключение **F1** или `--hud=0`. Слой рисуется текстурой 512×256 на одном quad'е, без внешних шрифтов
+- **DoD:** HUD виден, отключается, не влияет на физику/FC
 
 ### TASK-12 — Тени, motion blur, пост, динамическое разрешение
 - **deps:** TASK-11

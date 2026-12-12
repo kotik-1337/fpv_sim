@@ -67,6 +67,8 @@ FS_GL_PROC(void, glTexParameteri, (GLenum, GLenum, GLint));
 FS_GL_PROC(void, glTexImage2D, (GLenum, GLint, GLint, GLsizei, GLsizei, GLint,
                                GLenum, GLenum, const void*));
 FS_GL_PROC(void, glDeleteTextures, (GLsizei, const GLuint*));
+FS_GL_PROC(void, glTexSubImage2D, (GLenum, GLint, GLint, GLint,
+                                   GLsizei, GLsizei, GLenum, GLenum, const void*));
 #undef FS_GL_PROC
 
 #define FS_LOAD(x) do { \
@@ -87,11 +89,12 @@ bool load_gl() {
     FS_LOAD(glDeleteBuffers); FS_LOAD(glVertexAttribPointer); FS_LOAD(glEnableVertexAttribArray);
     FS_LOAD(glActiveTexture); FS_LOAD(glGenTextures); FS_LOAD(glBindTexture);
     FS_LOAD(glTexParameteri); FS_LOAD(glTexImage2D); FS_LOAD(glDeleteTextures);
+    FS_LOAD(glTexSubImage2D);
     done = true;
     return true;
 }
 
-GLuint g_prog = 0, g_tex = 0;
+GLuint g_prog = 0, g_tex = 0, g_dyn_tex = 0;
 GLint g_u_mvp = -1, g_u_light = -1, g_u_tex = -1;
 
 const char* VS =
@@ -165,7 +168,6 @@ bool gfx_init(u32, u32) {
     g_u_light = glGetUniformLocation(g_prog, "u_light");
     g_u_tex = glGetUniformLocation(g_prog, "u_tex");
     glEnable(GL_DEPTH_TEST);
-    glEnable(GL_TEXTURE_2D);
     return true;
 }
 
@@ -191,6 +193,27 @@ u32 gfx_texture_rgba(const u8* rgba, u32 w, u32 h) {
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT);
     glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
     return static_cast<u32>(g_tex);
+}
+
+u32 gfx_texture_dynamic(u32 w, u32 h) {
+    glGenTextures(1, &g_dyn_tex);
+    glBindTexture(GL_TEXTURE_2D, g_dyn_tex);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+    return static_cast<u32>(g_dyn_tex);
+}
+
+void gfx_texture_update(u32 tex, const u8* rgba, u32 w, u32 h) {
+    glBindTexture(GL_TEXTURE_2D, tex);
+    glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+}
+
+void gfx_depth_test(bool enabled) {
+    if (enabled) glEnable(GL_DEPTH_TEST);
+    else glDisable(GL_DEPTH_TEST);
 }
 
 void gfx_clear() {

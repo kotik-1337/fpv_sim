@@ -1,0 +1,193 @@
+#include "render/hud.h"
+#include "render/gfx.h"
+#include "core/constants.h"
+#include "core/math.h"
+#include <cstdio>
+#include <cstring>
+#include <cstdlib>
+
+namespace fs {
+
+namespace {
+
+constexpr u32 CW = 512, CH = 256;
+u8 g_canvas[CW * CH * 4];
+u32 g_vbo = 0, g_tex = 0;
+Mat4 g_ortho = mat4_identity();
+
+const u8* glyph(char c) {
+    static const u8 blank[7] = {0,0,0,0,0,0,0};
+    #define G(name, a,b,c2,d,e,f,g) static const u8 name[7]={a,b,c2,d,e,f,g}
+    G(g0,0x0E,0x11,0x13,0x15,0x19,0x11,0x0E);
+    G(g1,0x04,0x0C,0x04,0x04,0x04,0x04,0x0E);
+    G(g2,0x0E,0x11,0x01,0x02,0x04,0x08,0x1F);
+    G(g3,0x1F,0x02,0x04,0x02,0x01,0x11,0x0E);
+    G(g4,0x02,0x06,0x0A,0x12,0x1F,0x02,0x02);
+    G(g5,0x1F,0x10,0x1E,0x01,0x01,0x11,0x0E);
+    G(g6,0x06,0x08,0x10,0x1E,0x11,0x11,0x0E);
+    G(g7,0x1F,0x01,0x02,0x04,0x08,0x08,0x08);
+    G(g8,0x0E,0x11,0x11,0x0E,0x11,0x11,0x0E);
+    G(g9,0x0E,0x11,0x11,0x0F,0x01,0x02,0x0C);
+    G(gA,0x0E,0x11,0x11,0x1F,0x11,0x11,0x11);
+    G(gB,0x1E,0x11,0x11,0x1E,0x11,0x11,0x1E);
+    G(gC,0x0E,0x11,0x10,0x10,0x10,0x11,0x0E);
+    G(gD,0x1C,0x12,0x11,0x11,0x11,0x12,0x1C);
+    G(gE,0x1F,0x10,0x10,0x1E,0x10,0x10,0x1F);
+    G(gF,0x1F,0x10,0x10,0x1E,0x10,0x10,0x10);
+    G(gG,0x0E,0x11,0x10,0x17,0x11,0x11,0x0F);
+    G(gH,0x11,0x11,0x11,0x1F,0x11,0x11,0x11);
+    G(gI,0x0E,0x04,0x04,0x04,0x04,0x04,0x0E);
+    G(gK,0x11,0x12,0x14,0x18,0x14,0x12,0x11);
+    G(gL,0x10,0x10,0x10,0x10,0x10,0x10,0x1F);
+    G(gM,0x11,0x1B,0x15,0x15,0x11,0x11,0x11);
+    G(gN,0x11,0x19,0x15,0x13,0x11,0x11,0x11);
+    G(gO,0x0E,0x11,0x11,0x11,0x11,0x11,0x0E);
+    G(gP,0x1E,0x11,0x11,0x1E,0x10,0x10,0x10);
+    G(gQ,0x0E,0x11,0x11,0x11,0x15,0x12,0x0D);
+    G(gR,0x1E,0x11,0x11,0x1E,0x14,0x12,0x11);
+    G(gS,0x0F,0x10,0x10,0x0E,0x01,0x01,0x1E);
+    G(gT,0x1F,0x04,0x04,0x04,0x04,0x04,0x04);
+    G(gU,0x11,0x11,0x11,0x11,0x11,0x11,0x0E);
+    G(gV,0x11,0x11,0x11,0x11,0x11,0x0A,0x04);
+    G(gW,0x11,0x11,0x11,0x15,0x15,0x1B,0x11);
+    G(gY,0x11,0x11,0x0A,0x04,0x04,0x04,0x04);
+    G(gZ,0x1F,0x01,0x02,0x04,0x08,0x10,0x1F);
+    G(gMinus,0,0,0,0x1F,0,0,0);
+    G(gDot,0,0,0,0,0,0x0C,0x0C);
+    G(gColon,0,0x0C,0x0C,0,0x0C,0x0C,0);
+    G(gPct,0x19,0x19,0x02,0x04,0x08,0x13,0x13);
+    G(gPlus,0,0x04,0x04,0x1F,0x04,0x04,0);
+    G(gSlash,0x01,0x01,0x02,0x04,0x08,0x10,0x10);
+    #undef G
+
+    if (c>='0'&&c<='9') { static const u8* d[10]={g0,g1,g2,g3,g4,g5,g6,g7,g8,g9}; return d[c-'0']; }
+    switch (c) {
+        case 'A': return gA; case 'B': return gB; case 'C': return gC; case 'D': return gD;
+        case 'E': return gE; case 'F': return gF; case 'G': return gG; case 'H': return gH;
+        case 'I': return gI; case 'K': return gK; case 'L': return gL; case 'M': return gM;
+        case 'N': return gN; case 'O': return gO; case 'P': return gP; case 'Q': return gQ;
+        case 'R': return gR; case 'S': return gS; case 'T': return gT; case 'U': return gU;
+        case 'V': return gV; case 'W': return gW; case 'Y': return gY; case 'Z': return gZ;
+        case '-': return gMinus; case '.': return gDot; case ':': return gColon;
+        case '%': return gPct; case '+': return gPlus; case '/': return gSlash;
+        default: return blank;
+    }
+}
+
+void px(i32 x, i32 y, u8 r, u8 g, u8 b) {
+    if (x<0||y<0||x>=(i32)CW||y>=(i32)CH) return;
+    const u32 i = (static_cast<u32>(y)*CW + static_cast<u32>(x))*4;
+    g_canvas[i]=r; g_canvas[i+1]=g; g_canvas[i+2]=b; g_canvas[i+3]=255;
+}
+
+void fill(i32 x0,i32 y0,i32 w,i32 h,u8 r,u8 g,u8 b) {
+    for (i32 y=y0;y<y0+h;++y) for (i32 x=x0;x<x0+w;++x) px(x,y,r,g,b);
+}
+
+void hline(i32 x0,i32 x1,i32 y,u8 r,u8 g,u8 b) {
+    for (i32 x=x0;x<=x1;++x) px(x,y,r,g,b);
+}
+void vline(i32 x,i32 y0,i32 y1,u8 r,u8 g,u8 b) {
+    for (i32 y=y0;y<=y1;++y) px(x,y,r,g,b);
+}
+
+void line(i32 x0,i32 y0,i32 x1,i32 y1,u8 r,u8 g,u8 b) {
+    i32 dx=std::abs(x1-x0), dy=-std::abs(y1-y0);
+    i32 sx=x0<x1?1:-1, sy=y0<y1?1:-1, err=dx+dy;
+    for (;;) {
+        px(x0,y0,r,g,b);
+        if (x0==x1&&y0==y1) break;
+        const i32 e2=2*err;
+        if (e2>=dy) { err+=dy; x0+=sx; }
+        if (e2<=dx) { err+=dx; y0+=sy; }
+    }
+}
+
+void text(i32 x,i32 y,const char* str,u8 r,u8 g,u8 b) {
+    i32 cx=x;
+    for (const char* p=str; *p; ++p) {
+        const u8* gl=glyph(*p);
+        for (u32 row=0;row<7;++row)
+            for (u32 col=0;col<5;++col)
+                if (gl[row] & (1u<<(4-col))) px(cx+col,y+row,r,g,b);
+        cx+=6;
+    }
+}
+
+void num(i32 x,i32 y,f32 v,const char* unit) {
+    char tmp[24];
+    std::snprintf(tmp,sizeof(tmp),"%.1f",std::fabs(v));
+    char out[48];
+    std::snprintf(out,sizeof(out),"%s%s%s",v>=0?"+":"-",tmp,unit);
+    text(x,y,out,170,235,255);
+}
+
+void stick_box(i32 x,i32 y,f32 h,f32 v,const char* label) {
+    // прямоугольник 64×64, крест в центре и маркер стика
+    fill(x,y,66,66,5,12,18);
+    hline(x,x+65,y,70,150,190); hline(x,x+65,y+65,70,150,190);
+    vline(x,y,y+65,70,150,190); vline(x+65,y,y+65,70,150,190);
+    hline(x+2,x+63,y+32,25,60,80); vline(x+32,y+2,y+63,25,60,80);
+    const i32 mx=x+2+static_cast<i32>((h+1.0f)*0.5f*60.0f);
+    const i32 my=y+2+static_cast<i32>((1.0f-v)*0.5f*60.0f);
+    line(mx-5,my,mx+5,my,255,210,60); line(mx,my-5,mx,my+5,255,210,60);
+    text(x,y+70,label,120,200,230);
+}
+
+} // namespace
+
+bool hud_init() {
+    g_ortho = mat4_ortho(0.0f,1280.0f,0.0f,720.0f,-1.0f,1.0f);
+    struct V { f32 p[3], n[3], uv[2], c[3]; };
+    const f32 nx=0.45f, ny=0.35f, nz=0.82f;
+    const f32 l=1.0f/std::sqrt(nx*nx+ny*ny+nz*nz);
+    const V v[6] = {
+        {{16,704,0},{nx*l,ny*l,nz*l},{0,1},{1,1,1}},
+        {{16,320,0},{nx*l,ny*l,nz*l},{0,0},{1,1,1}},
+        {{784,320,0},{nx*l,ny*l,nz*l},{1,0},{1,1,1}},
+        {{16,704,0},{nx*l,ny*l,nz*l},{0,1},{1,1,1}},
+        {{784,320,0},{nx*l,ny*l,nz*l},{1,0},{1,1,1}},
+        {{784,704,0},{nx*l,ny*l,nz*l},{1,1},{1,1,1}}
+    };
+    g_vbo = gfx_vbo(v, sizeof(v));
+    g_tex = gfx_texture_dynamic(CW, CH);
+    return g_vbo && g_tex;
+}
+
+void hud_draw(const BodyState& s, const StickSample& in, bool) {
+    fill(0,0,CW,CH,8,14,22);
+
+    // Mode 2: левый стик = THR/YAW (CH3/CH4), правый = PITCH/ROLL (CH2/CH1)
+    const f32 thr=static_cast<f32>(in.ch[2]-1000)/1000.0f;
+    const f32 yaw=static_cast<f32>(in.ch[3]-1500)/500.0f;
+    const f32 rol=static_cast<f32>(in.ch[0]-1500)/500.0f;
+    const f32 pit=static_cast<f32>(in.ch[1]-1500)/500.0f;
+    stick_box(12,10,thr,yaw,"LEFT THR/YAW");
+    stick_box(88,10,rol,pit,"RIGHT R/P");
+
+    char buf[64];
+    std::snprintf(buf,sizeof(buf),"ROLL"); text(175,10,buf,120,200,230);
+    num(225,10,s.w.x*180.0f/PI," D/S");
+    std::snprintf(buf,sizeof(buf),"PITCH"); text(175,24,buf,120,200,230);
+    num(235,24,s.w.y*180.0f/PI," D/S");
+    text(175,38,"YAW",120,200,230);
+    num(215,38,s.w.z*180.0f/PI," D/S");
+
+    const f32 speed=v3_len(s.v);
+    num(175,58,speed," M/S");
+    num(255,58,s.p.z," M ALT");
+    std::snprintf(buf,sizeof(buf),"V %.1f I %.1f SOC %2.0f%%",s.vbat,s.motor[0].current+s.motor[1].current+s.motor[2].current+s.motor[3].current,s.soc*100.0f);
+    text(175,74,buf,180,240,200);
+    std::snprintf(buf,sizeof(buf),"RPM %4.0f %4.0f",s.motor[0].rpm(),s.motor[1].rpm());
+    text(175,88,buf,180,240,200);
+    text(175,102,"MODE2 EMU F1 HUD ON",120,200,230);
+
+    gfx_texture_update(g_tex,g_canvas,CW,CH);
+    gfx_depth_test(false);
+    gfx_draw(g_vbo,g_tex,6,g_ortho);
+    gfx_depth_test(true);
+}
+
+void hud_shutdown() { /* VBO/текстура удаляются gfx_shutdown() в render_shutdown() */ }
+
+} // namespace fs
