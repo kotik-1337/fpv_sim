@@ -25,6 +25,7 @@ private:
     f32 last_p_, last_i_, last_d_, last_f_;
     BiquadLPF d_lpf_;
     BiquadLPF sp_lpf_;   // I-term relax: high-pass setpoint ─► подавление I на резких стиках
+    BiquadLPF ff_lpf_;   // FF сглаживание (BF feedforward_smooth_factor)
 };
 
 } // namespace fs

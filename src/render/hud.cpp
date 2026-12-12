@@ -186,7 +186,14 @@ void hud_draw(const BodyState& s, const StickSample& in, bool armed) {
     std::snprintf(buf, sizeof(buf), "THR %3.0f%% CH3 %4d",
                   thr*100.0f, static_cast<int>(in.ch[2]));
     text(6, 78, buf, 255,210,60);
-    text(6, 90, armed ? "MODE2 ARMED SPACE DISARM" : "MODE2 DISARMED SPACE ARM",
+    // Углы ориентации — чтобы видеть «возврат» именно по углу, а не по скорости
+    const f32 w=s.q.w, x=s.q.x, y=s.q.y, z=s.q.z;
+    const f32 att_roll  = std::atan2(2.0f*(w*x + y*z), 1.0f-2.0f*(x*x+y*y)) * RAD2DEG;
+    const f32 att_pitch = std::asin(clampf(2.0f*(w*y - z*x), -1.0f, 1.0f)) * RAD2DEG;
+    const f32 att_yaw   = std::atan2(2.0f*(w*z + x*y), 1.0f-2.0f*(y*y+z*z)) * RAD2DEG;
+    std::snprintf(buf, sizeof(buf), "ATT R%+.0f P%+.0f Y%+.0f", att_roll, att_pitch, att_yaw);
+    text(6, 90, buf, 160,220,255);
+    text(6, 102, armed ? "MODE2 ARMED SPACE DISARM F4 TUNE" : "MODE2 DISARMED SPACE ARM F4 TUNE",
          armed ? (u8)120 : (u8)255, armed ? (u8)230 : (u8)120, (u8)200);
 
     gfx_texture_update(g_tex, g_canvas, CW, CH);

@@ -89,6 +89,17 @@ inline Mat4 q_to_mat4(Quat q, Vec3 t, f32 scale) {
     return m;
 }
 
+inline f32 clampf(f32 v, f32 lo, f32 hi);   // forward declaration
+
+// Углы Крылова в градусах: x=roll (вокруг X), y=pitch (вокруг Y), z=yaw (вокруг Z).
+inline Vec3 q_to_euler_deg(Quat q) {
+    const f32 w=q.w, x=q.x, y=q.y, z=q.z;
+    const f32 roll  = atan2f(2.0f*(w*x + y*z), 1.0f-2.0f*(x*x+y*y)) * RAD2DEG;
+    const f32 pitch = asinf(clampf(2.0f*(w*y - z*x), -1.0f, 1.0f)) * RAD2DEG;
+    const f32 yaw   = atan2f(2.0f*(w*z + x*y), 1.0f-2.0f*(y*y+z*z)) * RAD2DEG;
+    return {roll, pitch, yaw};
+}
+
 inline Mat4 mat4_identity() {
     Mat4 m;
     for (u32 i = 0; i < 16; ++i) m.m[i] = 0.0f;

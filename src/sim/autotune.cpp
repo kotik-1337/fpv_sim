@@ -41,13 +41,12 @@ Score evaluate_axis(u32 axis, const FCConfig& base, f32 Pc, f32 Dc) {
         for (u32 m = 0; m < 4; ++m) in.rpm[m] = s.motor[m].rpm();
         fc_step(&in, &out);
         phys_step(out, PHYS_DT);
-        const f32 rate = std::fabs((axis == 0) ? s.w.x :
-                                  (axis == 1) ? s.w.y : s.w.z);
-        if (tick > 200 && tick < 600) peak = std::max(peak, rate);
-        if (tick >= 600) after = std::min(after, rate);
+        const f32 w_axis = (axis == 0) ? s.w.x : ((axis == 1) ? s.w.y : -s.w.z);
+        if (tick > 200 && tick < 600) peak = std::max(peak, w_axis);
+        if (tick >= 600) after = std::min(after, w_axis);   // знак важен: ловим отскок
     }
     const f32 over = peak / std::max(target, 1e-3f);
-    const f32 bounce = after / std::max(peak, 1e-3f);
+    const f32 bounce = std::max(0.0f, -after) / std::max(peak, 1e-3f);
     return {std::fabs(over - 1.0f) + 2.0f * bounce, Pc, Dc, over, bounce};
 }
 

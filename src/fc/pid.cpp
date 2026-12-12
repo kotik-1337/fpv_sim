@@ -3,6 +3,7 @@
 #include "fc/pid.h"
 #include "core/constants.h"
 #include "core/math.h"
+#include "fc/rc_curves.h"
 #include <algorithm>
 
 namespace fs {
@@ -16,6 +17,7 @@ void PidAxis::init(f32 p, f32 i, f32 d, f32 f, f32 d_lpf_hz, f32 sample_rate,
     p_ = p; i_ = i; d_ = d; f_ = f;
     d_lpf_.init(sample_rate, d_lpf_hz);
     sp_lpf_.init(sample_rate, iterm_relax_hz);
+    ff_lpf_.init(sample_rate, 15.0f);
     reset();
 }
 
@@ -41,9 +43,14 @@ f32 PidAxis::update(f32 target_dps, f32 gyro_dps, f32 dt) {
     prev_gyro_ = gyro_dps;
     const f32 dterm = d_ * d_lpf_.apply(raw_d);
 
-    // BF feedforward: Kf * производная setpoint ( °/с² )
-    const f32 ff = (dt > 0.0f) ? f_ * (target_dps - prev_target_) / dt : 0.0f;
+    // BF feedforward: Kf * сглаженная производная setpoint.
+    // Без LPF отпускание стика даёт огромный отрицательный импульс → «отскок».
+    const f32 speed = (dt > 0.0f) ? (target_dps - prev_target_) / dt : 0.0f;
     prev_target_ = target_dps;
+    const f32 ff_raw = f_ * ff_lpf_.apply(speed);
+    // feedforward_transition: у центра стика FF душится (как в BF).
+    const f32 transition = clampf(std::fabs(target_dps) / (0.15f * FC_MAX_RATE), 0.0f, 1.0f);
+    const f32 ff = clampf(ff_raw * transition, -150.0f, 150.0f);
 
     last_p_ = p_ * error;
     last_i_ = iterm_;

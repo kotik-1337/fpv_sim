@@ -3,6 +3,7 @@
 #include "core/platform.h"
 #include "core/timer.h"
 #include "core/constants.h"
+#include "core/math.h"
 #include "platform/hid.h"
 #include "fc/fc_api.h"
 #include "physics/physics.h"
@@ -134,8 +135,9 @@ static void sim_frame() {
                         static_cast<f64>(now - g_hud_start);
         char title[200];
         std::snprintf(title, sizeof(title),
-            "ACE FPV | %s | FPS %.0f | V %.1fV | SOC %.0f%% | RPM %4.0f %4.0f",
-            g_armed ? "ARMED" : "DISARMED", fps, st.vbat, st.soc * 100.0f,
+            "ACE FPV | %s | FPS %.0f | V %.1f | ATT %+.0f/%+.0f/%+.0f | RPM %4.0f %4.0f",
+            g_armed ? "ARMED" : "DISARMED", fps, st.vbat,
+            q_to_euler_deg(st.q).x, q_to_euler_deg(st.q).y, q_to_euler_deg(st.q).z,
             st.motor[0].rpm(), st.motor[1].rpm());
         if (g_autotune_status[0]) {
             const size_t n = std::strlen(title);
