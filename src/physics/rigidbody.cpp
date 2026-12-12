@@ -1,5 +1,7 @@
 #include "physics/physics.h"
 #include "physics/world_query.h"
+#include "physics/motor.h"
+#include "physics/battery.h"
 #include "core/constants.h"
 #include "core/math.h"
 
@@ -39,9 +41,11 @@ void phys_reset(Vec3 spawn, Quat rot) {
         g_state.motor[i].cmd = 0.0f;
         g_state.motor[i].current = 0.0f;
     }
-    g_state.soc = 1.0f;
-    g_state.vbat = static_cast<f32>(BATT_CELLS) * 4.2f;
-    g_state.vpol = 0.0f;
+    BatteryState batt;
+    battery_init(batt);
+    g_state.soc = batt.soc;
+    g_state.vbat = batt.vbat;
+    g_state.vpol = batt.vpol;
     g_state.tick = 0;
 }
 
@@ -51,19 +55,33 @@ void phys_step(const FCOutput& fc, f32 dt) {
     const Vec3 body_up = {0.0f, 0.0f, 1.0f};
     const Vec3 up = q_rotate(g_state.q, body_up);
 
+    BatteryState batt = {g_state.soc, g_state.vpol, g_state.vbat};
+    const f32 v_nom = static_cast<f32>(BATT_CELLS) * 4.2f;
+    const f32 v_scale = clampf(batt.vbat / v_nom, 0.0f, 1.2f);
+    f32 current_total = 0.0f;
+
     for (u32 i = 0; i < 4; ++i) {
-        const f32 cmd = (fc.motor[i] < 0.0f) ? 0.0f :
-                        (fc.motor[i] > 1.0f) ? 1.0f : fc.motor[i];
-        // TASK-04 добавит инерцию мотора и просадку АКБ; пока прямое отображение.
-        g_state.motor[i].cmd = cmd;
-        g_state.motor[i].omega = cmd * OMEGA_MAX;
+        const f32 cmd = clampf(fc.motor[i], 0.0f, 1.0f);
+        // Просадка АКБ снижает доступные обороты: ω_max ∝ V_bat.
+        const f32 omega_cmd = cmd * OMEGA_MAX * v_scale;
+        motor_step(g_state.motor[i], cmd, omega_cmd, MOTOR_TAU, dt);
 
         const f32 T = KT * g_state.motor[i].omega * g_state.motor[i].omega;
+        const f32 electrical_w = motor_mech_power(g_state.motor[i]) / ESC_EFF;
+        const f32 current = (batt.vbat > 1.0f) ? electrical_w / batt.vbat : 0.0f;
+        g_state.motor[i].current = current;
+        current_total += current;
+
         const Vec3 force = v3_scale(up, T);
         thrust = v3_add(thrust, force);
         const Vec3 r = q_rotate(g_state.q, arm_pos(i));
         moment = v3_add(moment, v3_cross(r, force));
     }
+
+    battery_step(batt, current_total, dt);
+    g_state.soc = batt.soc;
+    g_state.vpol = batt.vpol;
+    g_state.vbat = batt.vbat;
 
     const Vec3 gravity = {0.0f, 0.0f, -MASS_KG * G};
     const Vec3 accel = v3_scale(v3_add(thrust, gravity), 1.0f / MASS_KG);

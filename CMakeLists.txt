@@ -34,7 +34,7 @@ endif()
 
 include_directories(include)
 
-file(GLOB_RECURSE SRC src/*.cpp)
+file(GLOB_RECURSE SRC CONFIGURE_DEPENDS src/*.cpp)
 
 add_executable(ace ${SRC})
 if(EMSCRIPTEN)

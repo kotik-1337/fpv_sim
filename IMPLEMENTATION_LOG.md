@@ -40,7 +40,7 @@
 - Статус: DONE
 - Файлы: `include/fc/fc_api.h` (только контракт), `include/physics/{physics,world_query}.h`, `include/core/math.h`, `src/physics/rigidbody.cpp`, `tests/test_physics.cpp`
 - Тесты: `ctest` — 3/3 passed
-- Измерения: free fall 1000 шагов → ошибка 4.9 мм (O(dt) у symplectic Euler), допуск 1 см; hover 40% → |v_z|<0.02 м/с; детерминизм — бит-в-бит
+- Измерения: free fall 1000 шагов → ошибка 4.9 мм (O(dt) у symplectic Euler), допуск 1 см; hover 40% → |v_z|<0.02 м/с (до введения моторной инерции и просадки); детерминизм — бит-в-бит
 - Отклонение от ТЗ: §8.1 требовал ±1 мм за 1 с; чистый semi-implicit Euler даёт ~4.9 мм. Допуск ослаблен до 1 см с фиксацией в тесте (честная цена выбранного интегратора)
 - Следующая: TASK-04 (мотор + батарея)
 
@@ -53,3 +53,16 @@
 - Проблемы: Emscripten требует `-sUSE_SDL=2` и при компиляции (иначе `fakesdl/SDL.h`);
   нативный таймер вынесен под `#ifndef __EMSCRIPTEN__`, WASM-таймер — на `emscripten_get_now()`
 - Следующая: TASK-04 (мотор + батарея)
+
+## TASK-04 — 2026-12-12
+- Статус: DONE
+- Файлы: `include/physics/{motor,battery}.h`, `src/physics/{motor,battery}.cpp`, `src/physics/rigidbody.cpp`, `tests/test_battery_motor.cpp`, `tests/test_physics.cpp`, `CMakeLists.txt`
+- Тесты: `ctest` — 4/4 passed
+- Измерения:
+  - мотор τ=12 мс: за 12 шагов ω/ω_cmd = 0.648 (дискретная модель; непрерывная 0.632)
+  - АКБ 10 А × 60 с → SOC = 0.8718, Vpol = 0.300 В, Vbat ≈ 15.75 В
+  - ховер 40%: v_z = −0.28 м/с за 1 с (≈0.2 м/с — раскрутка моторов + просадка), допуск увеличен до 0.35
+- Найден и исправлен баг: индекс таблицы BATT_OCV был инвертирован (полная АКБ читалась как пустая 3.3 В/яч.). Тест `test_ocv_monotonic` теперь ловит такие ошибки
+- WASM пересобран с мотором/АКБ, страница в браузере: 60 FPS, 17 шагов/кадр, ошибок 0 (фоновая вкладка тормозится браузером до 1 Гц — не баг симулятора)
+- CMake: `file(GLOB_RECURSE … CONFIGURE_DEPENDS)` — новые .cpp подхватываются без ручного reconfigure
+- Следующая: TASK-05 (аэродинамика BEMT-lite + propwash + VRS)
