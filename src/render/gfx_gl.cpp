@@ -119,8 +119,8 @@ const char* FS_SRC =
 "varying vec3 v_col;\n"
 "uniform sampler2D u_tex;\n"
 "void main() {\n"
-"  vec3 t = texture2D(u_tex, v_uv).rgb;\n"
-"  gl_FragColor = vec4(v_col * t, 1.0);\n"
+"  vec4 t = texture2D(u_tex, v_uv);\n"
+"  gl_FragColor = vec4(v_col * t.rgb, t.a);\n"
 "}\n";
 
 GLuint compile(GLenum type, const char* src) {
@@ -214,6 +214,15 @@ void gfx_texture_update(u32 tex, const u8* rgba, u32 w, u32 h) {
 void gfx_depth_test(bool enabled) {
     if (enabled) glEnable(GL_DEPTH_TEST);
     else glDisable(GL_DEPTH_TEST);
+}
+
+void gfx_blend(bool enabled) {
+    if (enabled) {
+        glEnable(GL_BLEND);
+        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    } else {
+        glDisable(GL_BLEND);
+    }
 }
 
 void gfx_clear() {

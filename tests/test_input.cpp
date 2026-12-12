@@ -24,7 +24,7 @@ int main() {
     keys[SDL_SCANCODE_E] = 1;
     emulator_targets(keys, ch);
     CHECK(ch[0] == 2000);   // roll right (D)
-    CHECK(ch[1] == 1000);   // pitch nose up (W)
+    CHECK(ch[1] == 2000);   // pitch stick up (W)
     CHECK(ch[2] == 2000);   // throttle up (Up)
     CHECK(ch[3] == 2000);   // yaw right (E)
 
@@ -34,7 +34,7 @@ int main() {
     keys[SDL_SCANCODE_S] = 1;
     keys[SDL_SCANCODE_Q] = 1;
     emulator_targets(keys, ch);
-    CHECK(ch[0] == 1000 && ch[1] == 2000 && ch[2] == 1000 && ch[3] == 1000);
+    CHECK(ch[0] == 1000 && ch[1] == 1000 && ch[2] == 1000 && ch[3] == 1000);
 
     CHECK(EMU_STEP > 0 && EMU_STEP < 2000);
     if (failures) {

@@ -1,6 +1,7 @@
 #include "physics/physics.h"
 #include "fc/mixer.h"
 #include "fc/fc_config.h"
+#include "fc/fc_api.h"
 #include "core/constants.h"
 #include <cstdio>
 #include <cmath>
@@ -23,6 +24,39 @@ static void spin(const FCOutput& fc, u32 steps) {
     for (u32 i = 0; i < steps; ++i) phys_step(fc, PHYS_DT);
 }
 
+static void test_closed_loop() {
+    fc_init(nullptr);
+    phys_init(nullptr);
+    phys_reset(Vec3{0,0,1}, Quat{1,0,0,0});
+    FCInput in{};
+    FCOutput out{};
+    in.rc[0] = 0.45f;
+    in.rc[1] = 0.50f;                 // 50% roll
+    for (u32 tick = 0; tick < 3000; ++tick) {
+        const BodyState& s = phys_state();
+        in.gyro[0] = s.w.x; in.gyro[1] = s.w.y; in.gyro[2] = s.w.z;
+        in.vbat = s.vbat;
+        for (u32 k = 0; k < FC_RATIO; ++k) fc_step(&in, &out);
+        phys_step(out, PHYS_DT);
+    }
+    const f32 w_roll = phys_state().w.x;
+    std::printf("  closed-loop roll: %.3f rad/s (target %.3f)\n",
+                w_roll, 0.5f * 8.0f);
+    CHECK(std::fabs(w_roll) > 1.0f);
+    CHECK(std::fabs(w_roll) < 1.6f * 4.0f);   // без «раскрутки» до 13+ рад/с
+
+    in.rc[1] = 0.0f;
+    for (u32 tick = 0; tick < 3000; ++tick) {
+        const BodyState& s = phys_state();
+        in.gyro[0] = s.w.x; in.gyro[1] = s.w.y; in.gyro[2] = s.w.z;
+        in.vbat = s.vbat;
+        for (u32 k = 0; k < FC_RATIO; ++k) fc_step(&in, &out);
+        phys_step(out, PHYS_DT);
+    }
+    std::printf("  after release: w=%.3f\n", phys_state().w.x);
+    CHECK(std::fabs(phys_state().w.x) < 1.0f);
+}
+
 int main() {
     FCConfig cfg = fc_config_default();
 
@@ -39,7 +73,7 @@ int main() {
     spin(command(0.0f, 0.30f, 0.0f), 200);
     const BodyState& p = phys_state();
     std::printf("  pitch: w=(%.3f %.3f %.3f)\n", p.w.x, p.w.y, p.w.z);
-    CHECK(p.w.y > 0.10f);                      // S (pitch down) → +Y
+    CHECK(p.w.y > 0.10f);                      // +pitch (W, нос вниз) → +Y
     CHECK(std::fabs(p.w.x) < 0.5f * p.w.y);
 
     phys_reset(Vec3{0,0,1}, Quat{1,0,0,0});
@@ -50,6 +84,7 @@ int main() {
     CHECK(std::fabs(y.w.x) < 0.5f * y.w.z);
     CHECK(std::fabs(y.w.y) < 0.5f * y.w.z);
 
+    test_closed_loop();
     (void)cfg;
     if (failures) {
         std::printf("test_controls: FAILED (%d)\n", failures);

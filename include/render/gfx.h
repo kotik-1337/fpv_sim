@@ -15,6 +15,7 @@ void gfx_texture_update(u32 tex, const u8* rgba, u32 w, u32 h);
 void gfx_draw(u32 vbo, u32 tex, u32 vertex_count, const Mat4& mvp);
 void gfx_clear();
 void gfx_depth_test(bool enabled);
+void gfx_blend(bool enabled);
 
 constexpr u32 GFX_STRIDE = 11 * sizeof(f32);
 

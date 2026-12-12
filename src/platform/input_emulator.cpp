@@ -13,8 +13,8 @@ void emulator_targets(const u8* keys, i16 out[4]) {
     i16 t[4] = {1500, 1500, 1000, 1500};
     if (keys[SDL_SCANCODE_D])     t[0] = 2000;   // roll right
     if (keys[SDL_SCANCODE_A])     t[0] = 1000;   // roll left
-    if (keys[SDL_SCANCODE_W])     t[1] = 1000;   // pitch nose up
-    if (keys[SDL_SCANCODE_S])     t[1] = 2000;   // pitch nose down
+    if (keys[SDL_SCANCODE_W])     t[1] = 2000;   // правый стик вверх (pitch forward)
+    if (keys[SDL_SCANCODE_S])     t[1] = 1000;   // правый стик вниз (pitch back)
     if (keys[SDL_SCANCODE_UP])    t[2] = 2000;   // throttle up
     if (keys[SDL_SCANCODE_DOWN])  t[2] = 1000;
     if (keys[SDL_SCANCODE_E])     t[3] = 2000;   // yaw right

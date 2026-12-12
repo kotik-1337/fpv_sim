@@ -80,10 +80,6 @@ void px(i32 x, i32 y, u8 r, u8 g, u8 b) {
     g_canvas[i]=r; g_canvas[i+1]=g; g_canvas[i+2]=b; g_canvas[i+3]=255;
 }
 
-void fill(i32 x0,i32 y0,i32 w,i32 h,u8 r,u8 g,u8 b) {
-    for (i32 y=y0;y<y0+h;++y) for (i32 x=x0;x<x0+w;++x) px(x,y,r,g,b);
-}
-
 void hline(i32 x0,i32 x1,i32 y,u8 r,u8 g,u8 b) {
     for (i32 x=x0;x<=x1;++x) px(x,y,r,g,b);
 }
@@ -124,7 +120,7 @@ void num(i32 x,i32 y,f32 v,const char* unit) {
 
 void stick_box(i32 x,i32 y,f32 h,f32 v,const char* label) {
     // прямоугольник 64×64, крест в центре и маркер стика
-    fill(x,y,66,66,5,12,18);
+    // фон прозрачный — затемняем только рамку и метки
     hline(x,x+65,y,70,150,190); hline(x,x+65,y+65,70,150,190);
     vline(x,y,y+65,70,150,190); vline(x+65,y,y+65,70,150,190);
     hline(x+2,x+63,y+32,25,60,80); vline(x+32,y+2,y+63,25,60,80);
@@ -142,12 +138,14 @@ bool hud_init() {
     const f32 nx=0.45f, ny=0.35f, nz=0.82f;
     const f32 l=1.0f/std::sqrt(nx*nx+ny*ny+nz*nz);
     const V v[6] = {
-        {{16,704,0},{nx*l,ny*l,nz*l},{0,1},{1,1,1}},
-        {{16,320,0},{nx*l,ny*l,nz*l},{0,0},{1,1,1}},
-        {{784,320,0},{nx*l,ny*l,nz*l},{1,0},{1,1,1}},
-        {{16,704,0},{nx*l,ny*l,nz*l},{0,1},{1,1,1}},
-        {{784,320,0},{nx*l,ny*l,nz*l},{1,0},{1,1,1}},
-        {{784,704,0},{nx*l,ny*l,nz*l},{1,1},{1,1,1}}
+        // Canvas row 0 — верх экрана; в GL данные текстуры идут снизу вверх,
+        // поэтому у верхней вершины uv.y = 0 (иначе картинка зеркалится).
+        {{16,704,0},{nx*l,ny*l,nz*l},{0,0},{1,1,1}},
+        {{16,320,0},{nx*l,ny*l,nz*l},{0,1},{1,1,1}},
+        {{784,320,0},{nx*l,ny*l,nz*l},{1,1},{1,1,1}},
+        {{16,704,0},{nx*l,ny*l,nz*l},{0,0},{1,1,1}},
+        {{784,320,0},{nx*l,ny*l,nz*l},{1,1},{1,1,1}},
+        {{784,704,0},{nx*l,ny*l,nz*l},{1,0},{1,1,1}}
     };
     g_vbo = gfx_vbo(v, sizeof(v));
     g_tex = gfx_texture_dynamic(CW, CH);
@@ -155,36 +153,42 @@ bool hud_init() {
 }
 
 void hud_draw(const BodyState& s, const StickSample& in, bool) {
-    fill(0,0,CW,CH,8,14,22);
+    // Прозрачный фон: закрашиваем только символы и линии.
+    std::memset(g_canvas, 0, sizeof(g_canvas));
 
-    // Mode 2: левый стик = THR/YAW (CH3/CH4), правый = PITCH/ROLL (CH2/CH1)
-    const f32 thr=static_cast<f32>(in.ch[2]-1000)/1000.0f;
-    const f32 yaw=static_cast<f32>(in.ch[3]-1500)/500.0f;
-    const f32 rol=static_cast<f32>(in.ch[0]-1500)/500.0f;
-    const f32 pit=static_cast<f32>(in.ch[1]-1500)/500.0f;
-    stick_box(12,10,thr,yaw,"LEFT THR/YAW");
-    stick_box(88,10,rol,pit,"RIGHT R/P");
+    // Mode 2: левый стик = YAW(по X) / THROTTLE(по Y), правый = ROLL/PITCH.
+    const f32 thr = static_cast<f32>(in.ch[2] - 1000) / 1000.0f;
+    const f32 yaw = static_cast<f32>(in.ch[3] - 1500) / 500.0f;
+    const f32 rol = static_cast<f32>(in.ch[0] - 1500) / 500.0f;
+    const f32 pit = static_cast<f32>(in.ch[1] - 1500) / 500.0f;
 
-    char buf[64];
-    std::snprintf(buf,sizeof(buf),"ROLL"); text(175,10,buf,120,200,230);
-    num(225,10,s.w.x*180.0f/PI," D/S");
-    std::snprintf(buf,sizeof(buf),"PITCH"); text(175,24,buf,120,200,230);
-    num(235,24,s.w.y*180.0f/PI," D/S");
-    text(175,38,"YAW",120,200,230);
-    num(215,38,s.w.z*180.0f/PI," D/S");
+    // Крестики по центру внизу
+    stick_box(170, 158, yaw, thr, "LEFT THR/YAW");
+    stick_box(260, 158, rol, pit, "RIGHT R/P");
 
-    const f32 speed=v3_len(s.v);
-    num(175,58,speed," M/S");
-    num(255,58,s.p.z," M ALT");
-    std::snprintf(buf,sizeof(buf),"V %.1f I %.1f SOC %2.0f%%",s.vbat,s.motor[0].current+s.motor[1].current+s.motor[2].current+s.motor[3].current,s.soc*100.0f);
-    text(175,74,buf,180,240,200);
-    std::snprintf(buf,sizeof(buf),"RPM %4.0f %4.0f",s.motor[0].rpm(),s.motor[1].rpm());
-    text(175,88,buf,180,240,200);
-    text(175,102,"MODE2 EMU F1 HUD ON",120,200,230);
+    // Текст в левом верхнем углу
+    char buf[80];
+    text(6, 6,  "ROLL", 120,200,230);  num(56, 6,  s.w.x*180.0f/PI, " D/S");
+    text(6, 18, "PITCH",120,200,230);  num(56, 18, s.w.y*180.0f/PI, " D/S");
+    text(6, 30, "YAW",  120,200,230);  num(56, 30, s.w.z*180.0f/PI, " D/S");
+    num(6, 42, v3_len(s.v), " M/S");
+    num(110,42, s.p.z, " M ALT");
+    const f32 amps = s.motor[0].current + s.motor[1].current +
+                     s.motor[2].current + s.motor[3].current;
+    std::snprintf(buf, sizeof(buf), "V %.1f I %.1f SOC %2.0f%%",
+                  s.vbat, amps, s.soc*100.0f);
+    text(6, 54, buf, 180,240,200);
+    std::snprintf(buf, sizeof(buf), "RPM %4.0f %4.0f %4.0f %4.0f",
+                  s.motor[0].rpm(), s.motor[1].rpm(),
+                  s.motor[2].rpm(), s.motor[3].rpm());
+    text(6, 66, buf, 180,240,200);
+    text(6, 78, "MODE2 EMU F1 HUD", 120,200,230);
 
-    gfx_texture_update(g_tex,g_canvas,CW,CH);
+    gfx_texture_update(g_tex, g_canvas, CW, CH);
     gfx_depth_test(false);
-    gfx_draw(g_vbo,g_tex,6,g_ortho);
+    gfx_blend(true);
+    gfx_draw(g_vbo, g_tex, 6, g_ortho);
+    gfx_blend(false);
     gfx_depth_test(true);
 }
 
