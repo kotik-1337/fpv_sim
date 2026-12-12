@@ -71,9 +71,12 @@ void fc_step(const FCInput* in, FCOutput* out) {
         // Работаем в нормированных единицах [-1,1]: target — стик, gyro —
         // угловая скорость, делённая на FC_MAX_RATE. Иначе Kp=1 даёт pidsum=8
         // и моторы полностью насыщаются — дрон «дергается».
-        const f32 target = rc[axis + 1];
+        // Положительный момент вокруг +Z (вверх) поворачивает дрон ВЛЕВО,
+        // поэтому стик «вправо» (rc>0) должен давать отрицательный target по yaw.
+        const f32 sign = (axis == 2) ? -1.0f : 1.0f;
+        const f32 target = sign * rc[axis + 1];
         const f32 gyro_norm = gyro_filt[axis] / FC_MAX_RATE;
-        const f32 rc_delta = rc[axis + 1] - g_prev_rc[axis + 1];
+        const f32 rc_delta = sign * (rc[axis + 1] - g_prev_rc[axis + 1]);
         g_prev_rc[axis + 1] = rc[axis + 1];
         out->pidsum[axis] = clampf(g_pid[axis].update(target, gyro_norm,
                                                       rc_delta, FC_DT),

@@ -93,6 +93,16 @@ static void test_fc_step() {
     fc_step(&in, &out2);
     for (u32 i = 0; i < 4; ++i) CHECK(out.motor[i] == out2.motor[i]);
 
+    // Стик yaw «вправо» (rc[3]>0) даёт отрицательный pidsum → камера вправо
+    fc_reset();
+    FCInput yaw_in{};
+    yaw_in.rc[0] = 0.4f;
+    yaw_in.rc[3] = 0.5f;
+    FCOutput yaw_out{};
+    fc_step(&yaw_in, &yaw_out);
+    CHECK(yaw_out.pidsum[2] < 0.0f);
+    CHECK(yaw_out.pidsum[0] > -1e-6f);
+
     CHECK(fc_dshot_clamp(-1.0f) == 0.0f);
     CHECK(fc_dshot_clamp(2.0f) == 1.0f);
 }
