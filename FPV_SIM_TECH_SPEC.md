@@ -1071,6 +1071,16 @@ cmake --build build-wasm -j2
 - **тесты:** determinism (10000 тиков, FNV-1a), отсутствие NaN за 60 с полёта.
 - **DoD:** хэш стабилен между перезапусками.
 
+### TASK-08a — Эмуляция пульта без «железа» (ДО real HID)
+- **deps:** TASK-08
+- **outputs:** `include/platform/hid.h` (+`hid_create_emulator`), `src/platform/input_emulator.cpp`, `tests/test_input.cpp`
+- **причина:** реального RadioMaster Pocket на машине нет, а TASK-14 (raw HID) требует его наличия. Без эмулятора нельзя отладить PID/трассу и получить управляемую картинку.
+- **инструкции:** SDL-клавиатура → `StickSample {ch[4], buttons}` с плавным рампом (эмуляция стика):
+  W/S — pitch, A/D — roll, Q/E — yaw, ↑/↓ — throttle, R — reset. Диапазон 1000…2000, как у EdgeTX. Чистая функция `emulator_axes(keys)` тестируется без окна. Реальный HID (TASK-14) заменяет эмулятор **без изменений FC** — контракт `IHid` уже готов.
+- **тесты:** map-таблица направлений, рамп монотонен, clamp 1000..2000, детерминизм.
+- **DoD:** дрон управляется с клавиатуры; `TASK-14` остаётся в DAG, но не блокирует разработку.
+- **Очередность:** после TASK-08, перед TASK-09 (нужен для лётных тестов трассы).
+
 ### TASK-09 — Процедурная трасса
 - **deps:** TASK-06
 - **outputs:** `world/track_gen.cpp`, `world/geometry_bake.cpp`, `include/world/track.h`

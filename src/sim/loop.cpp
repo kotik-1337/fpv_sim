@@ -3,6 +3,9 @@
 #include "core/platform.h"
 #include "core/timer.h"
 #include "core/constants.h"
+#include "platform/hid.h"
+#include "fc/fc_api.h"
+#include "physics/physics.h"
 #include <SDL.h>
 #include <SDL_opengl.h>
 #include <cstdio>
@@ -17,10 +20,26 @@ FrameStats g_stats = {0, 0, 0, 0, 0, 0, 0, 1.0f};
 FixedStepper g_stepper;
 bool g_vsync = true;
 u32 g_bench_seconds = 0;
+IHid* g_hid = nullptr;
+StickSample g_sample{};
 
 u64 g_last = 0, g_hud_start = 0, g_bench_start = 0;
 u32 g_frames = 0, g_ticks = 0;
 u64 g_bench_frames = 0, g_bench_ticks = 0;
+
+FCInput make_fc_input(const BodyState& s, u32 tick) {
+    FCInput in{};
+    for (u32 a = 0; a < 3; ++a) {
+        in.gyro[a] = (a == 0) ? s.w.x : ((a == 1) ? s.w.y : s.w.z);
+    }
+    // Каналы EdgeTX 1000..2000 → [-1,1]; throttle → [0,1]
+    in.rc[0] = static_cast<f32>(g_sample.ch[0] - 1000) / 1000.0f;
+    for (u32 i = 1; i < 4; ++i)
+        in.rc[i] = static_cast<f32>(g_sample.ch[i] - 1500) / 500.0f;
+    in.vbat = s.vbat;
+    in.tick = tick;
+    return in;
+}
 }
 
 void sim_set_vsync(bool enabled) { g_vsync = enabled; }
@@ -32,11 +51,25 @@ static void sim_frame() {
     g_last = now;
 
     const u64 render_start = now;
+    if (g_hid && g_hid->poll(g_sample)) {
+        // кнопка R — быстрый ресет (для отладки без пульта)
+        const u8* keys = SDL_GetKeyboardState(nullptr);
+        if (keys && keys[SDL_SCANCODE_R]) {
+            phys_reset(Vec3{0,0,1}, Quat{1,0,0,0});
+            fc_reset();
+        }
+    }
+
     const u32 steps = g_stepper.advance(delta);
+    for (u32 s = 0; s < steps; ++s) {
+        const FCInput in = make_fc_input(phys_state(), g_ticks + s);
+        FCOutput out{};
+        for (u32 k = 0; k < FC_RATIO; ++k) fc_step(&in, &out);
+        phys_step(out, PHYS_DT);
+    }
     g_ticks += steps;
     g_stats.steps = steps;
 
-    // TASK-04+: phys_step / fc_step / HID
     glViewport(0, 0, 1280, 720);
     glClearColor(0.05f, 0.07f, 0.11f, 1.0f);
     glClear(GL_COLOR_BUFFER_BIT);
@@ -60,12 +93,14 @@ static void sim_frame() {
     }
 
     if (now - g_hud_start >= 500000ull) {
+        const BodyState& st = phys_state();
         const f64 fps = static_cast<f64>(g_frames) * 1000000.0 /
                         static_cast<f64>(now - g_hud_start);
-        char title[160];
+        char title[200];
         std::snprintf(title, sizeof(title),
-            "ACE FPV Sim | FPS %.0f | ticks %u | alpha %.3f | steps/frame %u",
-            fps, g_ticks, static_cast<double>(g_stepper.alpha()), steps);
+            "ACE FPV | FPS %.0f | ticks %u | V %.1fV | SOC %.0f%% | RPM %4.0f %4.0f",
+            fps, g_ticks, st.vbat, st.soc * 100.0f,
+            st.motor[0].rpm(), st.motor[1].rpm());
         platform_window_set_title(title);
         g_hud_start = now;
         g_frames = 0;
@@ -79,6 +114,12 @@ void sim_run() {
         return;
     }
 
+    fc_init(nullptr);
+    phys_init(nullptr);
+    phys_reset(Vec3{0,0,1}, Quat{1,0,0,0});
+    g_hid = hid_create_emulator();
+    g_hid->open();
+
     g_last = timer_now_us();
     g_hud_start = g_last;
     g_bench_start = g_last;
@@ -86,7 +127,6 @@ void sim_run() {
     g_bench_frames = 0; g_bench_ticks = 0;
 
 #ifdef __EMSCRIPTEN__
-    // Браузер требует возврата управления в event loop — use rAF через main loop.
     emscripten_set_main_loop([]() {
         if (platform_window_poll_quit()) {
             emscripten_cancel_main_loop();
@@ -99,6 +139,8 @@ void sim_run() {
     while (!platform_window_poll_quit()) sim_frame();
     platform_window_shutdown();
 #endif
+    delete g_hid;
+    g_hid = nullptr;
 }
 
 const FrameStats& sim_stats() { return g_stats; }
