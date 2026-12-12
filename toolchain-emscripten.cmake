@@ -1,0 +1,14 @@
+# Emscripten toolchain (используется в TASK-16)
+set(CMAKE_SYSTEM_NAME Emscripten)
+set(CMAKE_C_COMPILER emcc)
+set(CMAKE_CXX_COMPILER em++)
+set(CMAKE_AR emar)
+set(CMAKE_RANLIB emranlib)
+
+set(CMAKE_CXX_FLAGS_INIT "-Oz -flto -msimd128 -ffp-contract=off")
+set(CMAKE_EXE_LINKER_FLAGS_INIT
+  "-s USE_SDL=2 -s ALLOW_MEMORY_GROWTH=0 -s INITIAL_MEMORY=64MB --closure 1 -g0")
+
+set(CMAKE_FIND_ROOT_PATH_MODE_PROGRAM NEVER)
+set(CMAKE_FIND_ROOT_PATH_MODE_LIBRARY ONLY)
+set(CMAKE_FIND_ROOT_PATH_MODE_INCLUDE ONLY)
