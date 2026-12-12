@@ -13,9 +13,15 @@ public:
     void reset();
     f32 update(f32 target_dps, f32 gyro_dps, f32 dt);
     f32 iterm() const;
+    void suppress_windup(f32 factor);   // анти-windup при насыщении миксера
+    f32 last_p() const;
+    f32 last_i() const;
+    f32 last_d() const;
+    f32 last_f() const;
 private:
     f32 p_, i_, d_, f_;
     f32 iterm_, prev_target_, prev_gyro_;
+    f32 last_p_, last_i_, last_d_, last_f_;
     BiquadLPF d_lpf_;
 };
 

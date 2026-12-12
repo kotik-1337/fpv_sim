@@ -140,9 +140,10 @@ void phys_step(const FCOutput& fc, f32 dt) {
     const Vec3 gravity = {0.0f, 0.0f, -MASS_KG * G};
     const Vec3 accel = v3_scale(v3_add(thrust, gravity), 1.0f / MASS_KG);
 
-    // Эйлеровы уравнения в body frame: I·ω̇ = M - ω×(I·ω)
+    // Эйлеровы уравнения в body frame: I·ω̇ = M - ω×(I·ω).
+    // ВАЖНО: g_state.w уже в body frame — НЕ вращаем его повторно!
     const Quat qc = q_conj(g_state.q);
-    const Vec3 w_body = q_rotate(qc, g_state.w);
+    const Vec3 w_body = g_state.w;
     const Vec3 Iw = {INERTIA.x*w_body.x, INERTIA.y*w_body.y, INERTIA.z*w_body.z};
     const Vec3 gyro = v3_cross(w_body, Iw);
     Vec3 M_body = q_rotate(qc, moment);
@@ -153,11 +154,9 @@ void phys_step(const FCOutput& fc, f32 dt) {
     const Vec3 dw_body = {(M_body.x - gyro.x) / INERTIA.x,
                           (M_body.y - gyro.y) / INERTIA.y,
                           (M_body.z - gyro.z) / INERTIA.z};
-    const Vec3 dw_world = q_rotate(g_state.q, dw_body);
-
     // Semi-implicit (symplectic) Euler
     g_state.v = v3_add(g_state.v, v3_scale(accel, dt));
-    g_state.w = v3_add(g_state.w, v3_scale(dw_world, dt));
+    g_state.w = v3_add(g_state.w, v3_scale(dw_body, dt));   //dw_body уже в body frame
     g_state.p = v3_add(g_state.p, v3_scale(g_state.v, dt));
     g_state.q = q_integrate(g_state.q, g_state.w, dt);
 

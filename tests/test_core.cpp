@@ -121,7 +121,7 @@ static void test_constants() {
     const f32 thrust = 4.0f * KT * omega * omega;
     CHECK(near(thrust, MASS_KG * G, MASS_KG * G * 0.005f));
     CHECK(BATT_OCV[0] == 4.20f && BATT_OCV[9] == 3.30f);
-    CHECK(PHYS_DT == 0.001f && FC_RATIO == 4);
+    CHECK(PHYS_DT == 0.001f && FC_RATIO == 1);   // FC синхронизирован с физикой
 }
 
 int main() {

@@ -8,7 +8,8 @@
 namespace fs {
 
 PidAxis::PidAxis()
-    : p_(1), i_(0), d_(0), f_(0), iterm_(0), prev_target_(0), prev_gyro_(0) {}
+    : p_(1), i_(0), d_(0), f_(0), iterm_(0), prev_target_(0), prev_gyro_(0),
+      last_p_(0), last_i_(0), last_d_(0), last_f_(0) {}
 
 void PidAxis::init(f32 p, f32 i, f32 d, f32 f, f32 d_lpf_hz, f32 sample_rate) {
     p_ = p; i_ = i; d_ = d; f_ = f;
@@ -37,10 +38,19 @@ f32 PidAxis::update(f32 target_dps, f32 gyro_dps, f32 dt) {
     const f32 ff = (dt > 0.0f) ? f_ * (target_dps - prev_target_) / dt : 0.0f;
     prev_target_ = target_dps;
 
-    const f32 sum = p_ * error + iterm_ + dterm + ff;
+    last_p_ = p_ * error;
+    last_i_ = iterm_;
+    last_d_ = dterm;
+    last_f_ = ff;
+    const f32 sum = last_p_ + last_i_ + last_d_ + last_f_;
     return clampf(sum, -BF_PIDSUM_LIMIT, BF_PIDSUM_LIMIT);
 }
 
 f32 PidAxis::iterm() const { return iterm_; }
+f32 PidAxis::last_p() const { return last_p_; }
+f32 PidAxis::last_i() const { return last_i_; }
+f32 PidAxis::last_d() const { return last_d_; }
+f32 PidAxis::last_f() const { return last_f_; }
+void PidAxis::suppress_windup(f32 factor) { iterm_ *= factor; }
 
 } // namespace fs

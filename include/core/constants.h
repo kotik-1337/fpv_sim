@@ -5,8 +5,9 @@ namespace fs {
 
 // ── 2.1 Время и интегратор ─────────────────────────────────────────────
 constexpr f32 PHYS_DT      = 0.001f;
-constexpr f32 FC_DT        = 0.00025f;
-constexpr u32 FC_RATIO     = 4;
+constexpr f32 FC_DT        = 0.001f;   // {FIX} FC 1 кГц синхронизирован с физикой (был 0.00025 при FC_RATIO=1)
+constexpr u32 FC_RATIO     = 1;   // {FIX} FC синхронизирован с физикой 1 кГц:
+                                  // при 4 подшагах с одним и тем же gyro D/FF давали 4× скачки
 constexpr u32 MAX_CATCHUP_STEPS = 100;
 constexpr f32 MAX_FRAME_DELTA_S = 0.1f;
 constexpr f32 G            = 9.80665f;
@@ -40,7 +41,8 @@ constexpr f32 BF_MAX_RATE_DPS = 670.0f;     // rates=67 → 670°/с на пол
 constexpr f32 IDLE_TARGET_RPM = 1500.0f;    // dynamic idle
 constexpr u32 NOTCH_HARMONIC = 3;           // 3-я гармоника blade-pass
 constexpr f32 NOTCH_MIN_HZ = 80.0f;
-constexpr f32 NOTCH_MAX_HZ = 900.0f;
+constexpr f32 NOTCH_MAX_HZ = 400.0f;   // {FIX} при 1 кГц: выше 0.4·fs alpha<0 → коэффициенты взрываются
+constexpr f32 MOTOR_SLEW = 0.02f;      // {ADDENDUM}	max изменение DShot-команды за 1 мс (полный ход ~50 мс)
 
 // ── 2.3 Батарея 4S 1300 mAh ────────────────────────────────────────────
 constexpr u32 BATT_CELLS   = 4;

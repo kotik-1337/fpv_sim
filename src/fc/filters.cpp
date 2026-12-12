@@ -64,7 +64,12 @@ void DynNotch::init(f32 sample_rate, f32 q) {
 
 f32 DynNotch::apply(f32 x, f32 center_hz) {
     const f32 f = clampf(center_hz, NOTCH_MIN_HZ, NOTCH_MAX_HZ);
-    if (std::fabs(f - last_center_) > 5.0f) coefficients(f);
+    if (std::fabs(f - last_center_) > 5.0f) {
+        coefficients(f);
+        // Сброс состояния при смене коэффициентов: иначе Direct Form I
+        // даёт огромные переходные процессы при скачке RPM.
+        x1_ = x2_ = y1_ = y2_ = 0.0f;
+    }
     const f32 y = b0_*x + b1_*x1_ + b2_*x2_ - a1_*y1_ - a2_*y2_;
     x2_ = x1_; x1_ = x;
     y2_ = y1_; y1_ = y;
@@ -80,16 +85,18 @@ void DynNotch::reset() {
 void RpmNotchBank::init(f32 sample_rate) {
     for (u32 a = 0; a < 3; ++a)
         for (u32 m = 0; m < 4; ++m)
-            notch_[a][m].init(sample_rate, 1.5f);
+            notch_[a][m].init(sample_rate, 0.7f);   // Q<1 — широкий, без резонанса
 }
 
 f32 RpmNotchBank::apply(u32 axis, f32 x, const f32 rpm[4]) {
-    f32 y = x;
+    // Параллельная схема: y = x + Σ(notch_i(x) - x). Четыре последовательных
+    // notch'а с перенастраиваемыми коэффициентами расходились.
+    f32 sum = 0.0f;
     for (u32 m = 0; m < 4; ++m) {
         const f32 center = rpm[m] * static_cast<f32>(PROP_BLADES * NOTCH_HARMONIC) / 60.0f;
-        y = notch_[axis][m].apply(y, center);
+        sum += notch_[axis][m].apply(x, center);
     }
-    return y;
+    return sum - 3.0f * x;
 }
 
 void RpmNotchBank::reset() {

@@ -34,6 +34,7 @@ void fc_step(const FCInput* in, FCOutput* out);
 void fc_reset(void);
 void fc_set_pid(const FCConfig* cfg);
 float fc_get_rpm_estimate(uint8_t motor);
+void fc_debug_terms(float p[3], float i[3], float d[3], float f[3]);
 
 #ifdef __cplusplus
 }

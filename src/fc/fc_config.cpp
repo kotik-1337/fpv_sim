@@ -11,7 +11,7 @@ FCConfig fc_config_default() {
     // Yaw 45/80/0 F120. Гains уже переведены во внутренний масштаб BF.
     c.p[0] = 45.0f * BF_PTERM_SCALE;  c.p[1] = 47.0f * BF_PTERM_SCALE;  c.p[2] = 45.0f * BF_PTERM_SCALE;
     c.i[0] = 80.0f * BF_ITERM_SCALE;  c.i[1] = 84.0f * BF_ITERM_SCALE;  c.i[2] = 80.0f * BF_ITERM_SCALE;
-    c.d[0] = 40.0f * BF_DTERM_SCALE;  c.d[1] = 46.0f * BF_DTERM_SCALE;  c.d[2] = 0.0f;
+    c.d[0] = 15.0f * BF_DTERM_SCALE;  c.d[1] = 17.0f * BF_DTERM_SCALE;  c.d[2] = 0.0f;   // снижено сBF 40/46 — наш плант более резкий
     c.f[0] = 120.0f * BF_FF_SCALE;    c.f[1] = 125.0f * BF_FF_SCALE;    c.f[2] = 120.0f * BF_FF_SCALE;
     c.gyro_lpf_hz = 100.0f;      // BF default / optimal
     c.dterm_lpf_hz = 110.0f;     // BF default DTERM LPF
