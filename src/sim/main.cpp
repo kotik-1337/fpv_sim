@@ -1,4 +1,6 @@
-// TASK-02 заменит это на SDL2-окно и главный цикл.
+#include "sim/loop.h"
+
 int main() {
+    fs::sim_run();
     return 0;
 }

@@ -1,0 +1,55 @@
+#include "core/platform.h"
+#include <SDL.h>
+
+namespace fs {
+
+namespace {
+SDL_Window* g_window = nullptr;
+SDL_GLContext g_gl = nullptr;
+}
+
+bool platform_window_init(const WindowDesc& desc) {
+    if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_EVENTS) != 0) return false;
+
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 2);
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 1);
+    SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
+    SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE, 24);
+
+    g_window = SDL_CreateWindow(desc.title,
+        SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
+        static_cast<int>(desc.width), static_cast<int>(desc.height),
+        SDL_WINDOW_OPENGL | SDL_WINDOW_SHOWN);
+    if (!g_window) return false;
+
+    g_gl = SDL_GL_CreateContext(g_window);
+    if (!g_gl) return false;
+
+    SDL_GL_SetSwapInterval(1);   // vsync
+    return true;
+}
+
+void platform_window_shutdown() {
+    if (g_gl) { SDL_GL_DeleteContext(g_gl); g_gl = nullptr; }
+    if (g_window) { SDL_DestroyWindow(g_window); g_window = nullptr; }
+    SDL_Quit();
+}
+
+void platform_window_swap() {
+    if (g_window) SDL_GL_SwapWindow(g_window);
+}
+
+bool platform_window_poll_quit() {
+    SDL_Event e;
+    while (SDL_PollEvent(&e)) {
+        if (e.type == SDL_QUIT) return true;
+        if (e.type == SDL_KEYDOWN && e.key.keysym.sym == SDLK_ESCAPE) return true;
+    }
+    return false;
+}
+
+void platform_window_set_title(const char* title) {
+    if (g_window) SDL_SetWindowTitle(g_window, title);
+}
+
+} // namespace fs

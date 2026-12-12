@@ -9,6 +9,7 @@ bool platform_window_init(const WindowDesc& desc);
 void platform_window_shutdown();
 void platform_window_swap();
 bool platform_window_poll_quit();
+void platform_window_set_title(const char* title);
 
 u64 platform_now_us();
 

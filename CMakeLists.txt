@@ -6,8 +6,18 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_C_EXTENSIONS OFF)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
-# TASK-00/01: SDL2 подключается в TASK-02, пока его нет — опция выключена.
-option(FS_WITH_SDL2 "Link SDL2 (enables in TASK-02)" OFF)
+# TASK-02: SDL2 из локального SDK (open-source SDL2 2.32.10, MinGW-сборка).
+option(FS_WITH_SDL2 "Link SDL2" ON)
+set(FS_SDL2_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/.sdk/SDL2-2.32.10/x86_64-w64-mingw32"
+    CACHE PATH "SDL2 SDK root")
+if(FS_WITH_SDL2)
+  find_path(SDL2_INCLUDE_DIR SDL.h PATHS "${FS_SDL2_ROOT}/include/SDL2" NO_DEFAULT_PATH)
+  find_library(SDL2_LIBRARY NAMES SDL2 PATHS "${FS_SDL2_ROOT}/lib" NO_DEFAULT_PATH)
+  if(NOT SDL2_INCLUDE_DIR OR NOT SDL2_LIBRARY)
+    message(FATAL_ERROR "SDL2 SDK not found. Run: see README.md (SDL2 devel bundle)")
+  endif()
+  add_compile_definitions(SDL_MAIN_HANDLED=1)
+endif()
 
 add_compile_options(
   -Os -flto -ffunction-sections -fdata-sections
@@ -28,9 +38,11 @@ file(GLOB_RECURSE SRC src/*.cpp)
 
 add_executable(ace ${SRC})
 if(FS_WITH_SDL2)
-  find_package(SDL2 REQUIRED)
-  include_directories(${SDL2_INCLUDE_DIRS})
-  target_link_libraries(ace ${SDL2_LIBRARIES})
+  target_include_directories(ace PRIVATE ${SDL2_INCLUDE_DIR})
+  target_link_libraries(ace ${SDL2_LIBRARY} opengl32)
+  add_custom_command(TARGET ace POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+      "${FS_SDL2_ROOT}/bin/SDL2.dll" "$<TARGET_FILE_DIR:ace>")
 endif()
 target_link_libraries(ace m)
 
@@ -43,7 +55,8 @@ foreach(t ${TESTS})
   add_executable(${n} ${t} ${TEST_SRC})
   target_link_libraries(${n} m)
   if(FS_WITH_SDL2)
-    target_link_libraries(${n} ${SDL2_LIBRARIES})
+    target_include_directories(${n} PRIVATE ${SDL2_INCLUDE_DIR})
+    target_link_libraries(${n} ${SDL2_LIBRARY} opengl32)
   endif()
   add_test(NAME ${n} COMMAND ${n})
 endforeach()

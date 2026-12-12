@@ -1,5 +1,6 @@
 build/
 build-*/
+.sdk/
 *.o
 *.obj
 *.exe

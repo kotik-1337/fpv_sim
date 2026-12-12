@@ -13,8 +13,10 @@ PHASE 0 (TASK-00…16): жёстко зашитый профиль 5″ race 4S,
 - **MinGW-w64 GCC 16.2.0** (UCRT, POSIX, SEH): `C:\ProgramData\mingw64\mingw64\bin\`
 - **CMake 4.5.0**: `C:\Program Files\CMake\bin\cmake.exe`
 - **Ninja 1.13.2**: `C:\ProgramData\chocolatey\lib\ninja\tools\ninja.exe`
+- **SDL2 devel 2.32.10** (open-source, MinGW-сборка): `.sdk\SDL2-2.32.10\x86_64-w64-mingw32\`
 
-Установлено через Chocolatey (`choco install vscodium mingw cmake ninja -y`).
+VSCodium/MinGW/CMake/Ninja установлены через Chocolatey (`choco install vscodium mingw cmake ninja -y`);
+SDL2 скачан официальным bundle'ом с GitHub (пакета в Chocolatey нет) и распакован в `.sdk/`.
 Если PATH не обновлён в текущем терминале, используйте полные пути, как в примере ниже.
 
 ## Сборка (нативная)
@@ -24,7 +26,7 @@ PHASE 0 (TASK-00…16): жёстко зашитый профиль 5″ race 4S,
 ```powershell
 $cmake = 'C:/Program Files/CMake/bin/cmake.exe'
 $mx    = 'C:/ProgramData/mingw64/mingw64/bin'
-& $cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release `
+& $cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DFS_WITH_SDL2=ON `
   "-DCMAKE_MAKE_PROGRAM=C:/ProgramData/chocolatey/lib/ninja/tools/ninja.exe" `
   "-DCMAKE_CXX_COMPILER=$mx/g++.exe" "-DCMAKE_C_COMPILER=$mx/gcc.exe" `
   "-DCMAKE_AR=$mx/ar.exe" "-DCMAKE_RANLIB=$mx/ranlib.exe"
