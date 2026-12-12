@@ -41,8 +41,15 @@ Write-Host "== native: build =="
 & $cmake --build (Join-Path $root $BuildDir) -j ([Environment]::ProcessorCount)
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+# Emscripten мог перезаписать PATH без MinGW bin — копируем runtime DLL рядом с exe
+$mingwBin = Split-Path $gxx
+foreach ($dll in @('libgcc_s_seh-1.dll','libstdc++-6.dll','libwinpthread-1.dll')) {
+  $src = Join-Path $mingwBin $dll
+  if (Test-Path $src) { Copy-Item $src (Join-Path (Join-Path $root $BuildDir) $dll) -Force }
+}
+
 Write-Host "== native: ctest =="
-& $ctest --test-dir (Join-Path $root $BuildDir) --output-on-failure
+& $ctest --test-dir (Join-Path $root $BuildDir) --output-on-failure --timeout 30
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 Write-Host "NATIVE OK: $(Join-Path $root $BuildDir)\ace.exe"
