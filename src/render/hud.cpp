@@ -152,7 +152,7 @@ bool hud_init() {
     return g_vbo && g_tex;
 }
 
-void hud_draw(const BodyState& s, const StickSample& in, bool) {
+void hud_draw(const BodyState& s, const StickSample& in, bool armed) {
     // Прозрачный фон: закрашиваем только символы и линии.
     std::memset(g_canvas, 0, sizeof(g_canvas));
 
@@ -186,7 +186,8 @@ void hud_draw(const BodyState& s, const StickSample& in, bool) {
     std::snprintf(buf, sizeof(buf), "THR %3.0f%% CH3 %4d",
                   thr*100.0f, static_cast<int>(in.ch[2]));
     text(6, 78, buf, 255,210,60);
-    text(6, 90, "MODE2 EMU F1 HUD", 120,200,230);
+    text(6, 90, armed ? "MODE2 ARMED SPACE DISARM" : "MODE2 DISARMED SPACE ARM",
+         armed ? (u8)120 : (u8)255, armed ? (u8)230 : (u8)120, (u8)200);
 
     gfx_texture_update(g_tex, g_canvas, CW, CH);
     gfx_depth_test(false);

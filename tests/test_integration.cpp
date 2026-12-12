@@ -28,12 +28,14 @@ static u64 run_simulation() {
     in.rc[1] = 0.03f;
     in.rc[2] = -0.02f;
     in.rc[3] = 0.01f;
+    in.armed = 1;
     FCOutput out{};
 
     for (u32 tick = 0; tick < 10000; ++tick) {
         const BodyState& s = phys_state();
         in.gyro[0] = s.w.x; in.gyro[1] = s.w.y; in.gyro[2] = s.w.z;
         in.vbat = s.vbat;
+        for (u32 m = 0; m < 4; ++m) in.rpm[m] = s.motor[m].rpm();
         in.tick = tick;
         for (u32 k = 0; k < FC_RATIO; ++k) fc_step(&in, &out);
         phys_step(out, PHYS_DT);
@@ -56,6 +58,7 @@ int main() {
     CHECK(a == b);
     CHECK(std::isfinite(phys_state().p.x) && std::isfinite(phys_state().p.z));
     CHECK(phys_state().tick == 10000);
+    CHECK(phys_state().motor[0].rpm() > 500.0f);   // ARMED — холостой ход не нулевой
     std::printf("  integration hash=%016llx\n", static_cast<unsigned long long>(a));
     if (failures) {
         std::printf("test_integration: FAILED (%d)\n", failures);

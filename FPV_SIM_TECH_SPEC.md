@@ -189,6 +189,11 @@
 | `GAMEPAD_POLL_HZ` | `250` (fallback) |
 | `RC_MODE` | **Mode 2** (левый стик THR/YAW, правый PITCH/ROLL) |
 
+**FC defaults (ресерч BF 4.5, 2026-12-13):** PID stock `45/80/40 F120`, `47/84/46 F125`,
+`45/80/0 F120`; Actual rates — 70°/с в центре, 670°/с на полном стике; gyro LPF 100 Гц,
+DTERM LPF 110 Гц; dynamic notch по 3-й гармонике каждого винта; ARM=Space, DISARM=Space,
+dynamic idle ≈1500 RPM. Реализовано в TASK-07a.
+
 **Порядок каналов `StickSample.ch[]` зафиксирован по CRSF/EdgeTX classic:**
 `CH1=Roll, CH2=Pitch, CH3=Throttle, CH4=Yaw`. Эмулятор (TASK-08a), реальный HID (TASK-14)
 и WebHID обязаны отдавать именно этот порядок — `make_fc_input()` в `loop.cpp` мапит его
@@ -1069,6 +1074,13 @@ cmake --build build-wasm -j2
 - **инструкции:** §5.6, §6.6. Источник — официальный репозиторий Betaflight (`src/main/flight/pid.c`, `filters.c`, `rc_controls.c`, `mixes.c`), GPL-заголовок. Порядок моторов брать из `motorMixer`, **не хардкодить** `M1=RR…` из SITL-harness без комментария.
 - **тесты:** `rate_curve`, `mixer`, сравнение с SITL (§8.2).
 - **DoD:** расхождение `pidsum` с SITL < 3%; `ctest -R test_fc` passed.
+
+### TASK-07a — Ресерч BF 4.5 и приведение FC к стоку (2026-12-13)
+- **deps:** TASK-07
+- **outputs:** `include/fc/*`, `src/fc/*`, `include/core/constants.h`, `tests/test_fc.cpp`, `tests/test_controls.cpp`
+- **инструкции:** Actual rates 70→670°/с, PID stock BF 4.5 с масштабами `BF_*_SCALE`, D по гироскопу, FF по setpoint, `pidSumLimit=500`; dynamic notch 3 оси × 4 мотора; ARM/DISARM на Space; dynamic idle ~1500 RPM
+- **тесты:** `fc_actual_rate_dps`, idle/disarm, closed-loop roll (5.86 рад/с против цели 6.46), 11/11
+- **DoD:** дёргания при удержании осей устранены; 0 RPM только при DISARM
 
 ### TASK-08 — Интеграция FC + физики (4 кГц → 1 кГц)
 - **deps:** TASK-05, TASK-06, TASK-07

@@ -2,6 +2,8 @@
 #include "fc/mixer.h"
 #include "fc/fc_config.h"
 #include "fc/fc_api.h"
+#include "fc/rc_curves.h"
+#include "core/constants.h"
 #include "core/constants.h"
 #include <cstdio>
 #include <cmath>
@@ -32,24 +34,29 @@ static void test_closed_loop() {
     FCOutput out{};
     in.rc[0] = 0.45f;
     in.rc[1] = 0.50f;                 // 50% roll
+    in.armed = 1;
     for (u32 tick = 0; tick < 3000; ++tick) {
         const BodyState& s = phys_state();
         in.gyro[0] = s.w.x; in.gyro[1] = s.w.y; in.gyro[2] = s.w.z;
         in.vbat = s.vbat;
+        for (u32 m = 0; m < 4; ++m) in.rpm[m] = s.motor[m].rpm();
         for (u32 k = 0; k < FC_RATIO; ++k) fc_step(&in, &out);
         phys_step(out, PHYS_DT);
     }
     const f32 w_roll = phys_state().w.x;
+    const f32 target_rad = fc_actual_rate_dps(0.5f, BF_CENTER_RATE_DPS,
+                                              BF_MAX_RATE_DPS, 0.0f) * DEG2RAD;
     std::printf("  closed-loop roll: %.3f rad/s (target %.3f)\n",
-                w_roll, 0.5f * 8.0f);
-    CHECK(std::fabs(w_roll) > 1.0f);
-    CHECK(std::fabs(w_roll) < 1.6f * 4.0f);   // без «раскрутки» до 13+ рад/с
+                w_roll, target_rad);
+    CHECK(std::fabs(w_roll) > 0.6f * target_rad);
+    CHECK(std::fabs(w_roll) < 1.5f * target_rad);   // без «раскрутки» до 13+ рад/с
 
     in.rc[1] = 0.0f;
     for (u32 tick = 0; tick < 3000; ++tick) {
         const BodyState& s = phys_state();
         in.gyro[0] = s.w.x; in.gyro[1] = s.w.y; in.gyro[2] = s.w.z;
         in.vbat = s.vbat;
+        for (u32 m = 0; m < 4; ++m) in.rpm[m] = s.motor[m].rpm();
         for (u32 k = 0; k < FC_RATIO; ++k) fc_step(&in, &out);
         phys_step(out, PHYS_DT);
     }

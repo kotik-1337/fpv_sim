@@ -15,9 +15,11 @@ typedef struct FCConfig {
 } FCConfig;
 
 typedef struct FCInput {
-    float gyro[3];
-    float rc[4];
-    float vbat;
+    float gyro[3];       // рад/с, body frame
+    float rc[4];         // throttle 0..1, R/P/Y -1..1 (сырые стики)
+    float vbat;          // В, pack
+    float rpm[4];        // обороты моторов (для dynamic notch и idle)
+    uint8_t armed;       // 0 = DISARMED (моторы 0), 1 = ARMED (есть холостой)
     uint32_t tick;
 } FCInput;
 

@@ -162,3 +162,17 @@
 - Инвертирован знак target и FF по оси yaw на входе FC (`sign = axis==2 ? -1 : 1`); физика и обратная связь по гироскопу не тронуты (иначе был бы положительный feedback)
 - Тест `test_fc`: rc[3]>0 → pidsum[2] < 0 → момент отрицательный → камера вправо
 - Тесты 11/11, WASM 430.5 КБ
+
+## Ресерч Betaflight 4.5 + переделка FC (2026-12-13)
+- Изучены официальные исходники `rc.c`, `controlrate_profile.c`, `pid.c`, `pid.h`, `mixer.c`, `mixer_init.c` и гайд PID Tuning Guide
+- Найдено:
+  - **Рейты (дефолт 4.5):** `RATES_TYPE_ACTUAL`, `rcRates=7` → 70°/с центр, `rates=67` → **670°/с** на полном стике (`applyActualRates`)
+  - **PID сток:** Roll `45/80/40 F120`, Pitch `47/84/46 F125`, Yaw `45/80/0 F120`; масштабы `P×0.032029`, `I×0.244381`, `D×0.000529`, `FF×0.013754`, `pidSumLimit=500`, mixer scaling 1000
+  - **Фильтры:** gyro LPF ~100 Гц, DTERM LPF 110 Гц, DTERM dynamic 75→150 Гц, RPM notch по 3-й гармонике
+  - **Idle:** в BF `DISARMED` → `disarmMotorOutput` (моторы стоят); `ARMED` → минимальный DShot idle или dynamic idle `dyn_idle_min_rpm`
+- Реализовано по выбору пользователя: Space=ARM/DISARM (+R=reset), dynamic idle ~1500 RPM, сток PID + Actual 670°/с, **dynamic notch по RPM каждого мотора**
+- D-член теперь считается по гироскопу (как в BF), FF — по производной setpoint, I-лимит 400, pidsum ±500 → mixer ±0.5
+- Добавлены `FCInput.rpm[4]` и `FCInput.armed`; `RpmNotchBank` (3 оси × 4 винта), `fc_actual_rate_dps()`
+- Результат: closed-loop roll 5.86 рад/с при цели 6.46 рад/с, после отпускания 0 — дёрганий нет
+- WASM: HUD показывает `MODE2 ARMED SPACE DISARM`, `THR 0% CH3 1000`, `RPM 1511×4` — холостой ход работает
+- Тесты 11/11; WASM 431.9 КБ

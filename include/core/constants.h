@@ -28,6 +28,20 @@ constexpr f32 BODY_DRAG_CDA = 0.035f;
 constexpr f32 ANG_DRAG     = 0.0040f;
 constexpr f32 YAW_TORQUE_GAIN = 3.0f;  // {ADDENDUM} усиление реактивного момента винтов (TASK-14a)
 
+// Betaflight 4.5 PID/рейты (ADDENDUM, ресерч 2026-12-12)
+constexpr f32 BF_PTERM_SCALE = 0.032029f;
+constexpr f32 BF_ITERM_SCALE = 0.244381f;
+constexpr f32 BF_DTERM_SCALE = 0.000529f;
+constexpr f32 BF_FF_SCALE   = 0.013754f;
+constexpr f32 BF_PIDSUM_LIMIT = 500.0f;
+constexpr f32 BF_MIXER_SCALING = 1000.0f;
+constexpr f32 BF_CENTER_RATE_DPS = 70.0f;   // rcRates=7 → 70°/с в центре (ACTUAL)
+constexpr f32 BF_MAX_RATE_DPS = 670.0f;     // rates=67 → 670°/с на полном стике
+constexpr f32 IDLE_TARGET_RPM = 1500.0f;    // dynamic idle
+constexpr u32 NOTCH_HARMONIC = 3;           // 3-я гармоника blade-pass
+constexpr f32 NOTCH_MIN_HZ = 80.0f;
+constexpr f32 NOTCH_MAX_HZ = 900.0f;
+
 // ── 2.3 Батарея 4S 1300 mAh ────────────────────────────────────────────
 constexpr u32 BATT_CELLS   = 4;
 constexpr f32 BATT_CAP_AH  = 1.3f;

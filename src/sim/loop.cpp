@@ -25,7 +25,9 @@ FrameStats g_stats = {0, 0, 0, 0, 0, 0, 0, 1.0f};
 FixedStepper g_stepper;
 bool g_vsync = true;
 bool g_hud_visible = true;
+bool g_armed = false;
 bool g_prev_f1 = false;
+bool g_prev_space = false;
 u32 g_bench_seconds = 0;
 IHid* g_hid = nullptr;
 StickSample g_sample{};
@@ -47,6 +49,8 @@ FCInput make_fc_input(const BodyState& s, u32 tick) {
     in.rc[2] = static_cast<f32>(g_sample.ch[1] - 1500) / 500.0f;  // pitch
     in.rc[3] = static_cast<f32>(g_sample.ch[3] - 1500) / 500.0f;  // yaw
     in.vbat = s.vbat;
+    for (u32 i = 0; i < 4; ++i) in.rpm[i] = s.motor[i].rpm();
+    in.armed = g_armed ? 1u : 0u;
     in.tick = tick;
     return in;
 }
@@ -69,6 +73,10 @@ static void sim_frame() {
             phys_reset(Vec3{0,0,1}, Quat{1,0,0,0});
             fc_reset();
         }
+        if (keys && keys[SDL_SCANCODE_SPACE] && !g_prev_space) {
+            g_armed = !g_armed;
+        }
+        g_prev_space = keys ? (keys[SDL_SCANCODE_SPACE] != 0) : false;
         if (keys && keys[SDL_SCANCODE_F1] && !g_prev_f1)
             g_hud_visible = !g_hud_visible;
         g_prev_f1 = keys ? (keys[SDL_SCANCODE_F1] != 0) : false;
@@ -79,6 +87,7 @@ static void sim_frame() {
         const FCInput in = make_fc_input(phys_state(), g_ticks + s);
         FCOutput out{};
         for (u32 k = 0; k < FC_RATIO; ++k) fc_step(&in, &out);
+        if (!g_armed) for (u32 k = 0; k < 4; ++k) out.motor[k] = 0.0f;
         phys_step(out, PHYS_DT);
     }
     g_ticks += steps;
@@ -86,7 +95,7 @@ static void sim_frame() {
 
     glViewport(0, 0, 1280, 720);
     render_draw(phys_state());
-    if (g_hud_visible) hud_draw(phys_state(), g_sample, true);
+    if (g_hud_visible) hud_draw(phys_state(), g_sample, g_armed);
     platform_window_swap();
 
     g_stats.render_ms = static_cast<f32>(timer_now_us() - render_start) * 1e-3f;
@@ -112,8 +121,8 @@ static void sim_frame() {
                         static_cast<f64>(now - g_hud_start);
         char title[200];
         std::snprintf(title, sizeof(title),
-            "ACE FPV | FPS %.0f | ticks %u | V %.1fV | SOC %.0f%% | RPM %4.0f %4.0f",
-            fps, g_ticks, st.vbat, st.soc * 100.0f,
+            "ACE FPV | %s | FPS %.0f | V %.1fV | SOC %.0f%% | RPM %4.0f %4.0f",
+            g_armed ? "ARMED" : "DISARMED", fps, st.vbat, st.soc * 100.0f,
             st.motor[0].rpm(), st.motor[1].rpm());
         platform_window_set_title(title);
         g_hud_start = now;

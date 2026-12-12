@@ -4,16 +4,18 @@
 
 namespace fs {
 
-// Один ось PID с feedforward и защитой from integral windup.
+// Betaflight 4.5 PID: вход и ошибка в °/с, выход уже в масштабе BF
+// (pidSum LIMITED ±500), КНГИ задаются через BF_*_SCALE.
 class PidAxis {
 public:
     PidAxis();
     void init(f32 p, f32 i, f32 d, f32 f, f32 d_lpf_hz, f32 sample_rate);
     void reset();
-    f32 update(f32 target, f32 measured, f32 rc_delta, f32 dt);
+    f32 update(f32 target_dps, f32 gyro_dps, f32 dt);
+    f32 iterm() const;
 private:
     f32 p_, i_, d_, f_;
-    f32 iterm_, prev_error_;
+    f32 iterm_, prev_target_, prev_gyro_;
     BiquadLPF d_lpf_;
 };
 
