@@ -139,3 +139,12 @@
   `.\scripts\build_native.ps1` → exit 0, ctest **27/27 passed** (Windows-ветка не сломана),
   `.\scripts\build_wasm.ps1` → exit 0. Linux-файлы на этой машине не скомпилировать (нет WSL-дистрибутива
   и Linux-sysroot) — код под `#ifdef`, Windows/WASM сборки его не видят; нужна проверка на Linux-хосте.
+
+### [DONE]
+
+- **Ветка:** `agent/agent4-platform-input/A4-04-real-hid-integration`, 4 коммита:
+  `ecbb363` A4-05, `ef173a0` A4-04, `d57dfe8` A4-03, `a153095` A4-02 (+ этот отчёт).
+- **PR:** #37 — https://github.com/kotik-1337/fpv_sim/pull/37 (не мержить: решение оркестратора).
+- **Итоговая проверка:** `.\scripts\build_native.ps1` → exit 0, ctest **27/27 passed**;
+  `.\scripts\build_wasm.ps1` → exit 0; браузер на `127.0.0.1:8765` — сцена ~22 FPS, JS-ошибок нет,
+  мост WebHID проверен синтетическим отчётом.
