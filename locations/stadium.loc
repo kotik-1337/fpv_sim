@@ -1,0 +1,41 @@
+# Stadium «Night Bowl»: чаша с трибунами, 4 прожектора, вертикальная трасса
+# поле → ярусы → dive обратно на поле.
+location "Night Bowl" {
+  schema 1
+  seed 0x0057AD10
+  archetype stadium
+
+  terrain  { mode bowl cell 2.0 height_max 12 base 0 corridor_flat_in 8 corridor_flat_out 14 floor_z 0 ceiling_z 24 }
+  palette  { ground #3f7a2e rock #8a8a8a track #c02a2a accent #f0f0f0 glow #fff2b0 sky #1a2030 fog 0.3 foliage #2e5a22 }
+  lighting { mode night_stadium key_dir 0 0.3 -0.95 key 1.2 ambient 0.2 fog_density 0.01 }
+
+  kit "stadium_modular_v1"
+
+  zone pitch  { rect -50 -30 50 30 floor 0 ceiling 24 theme grass }
+  zone stands { ring 50 70 floor 0 ceiling 18 theme concrete }
+  zone tunnel { rect -8 -44 8 -30 floor 0 ceiling 3.0 tag launch }
+
+  rule seats  { kit stand_block count 200 place stand  zone stands }
+  rule lights { kit floodlight  count 4   place corner zone stands clearance 6.0 }
+  rule boards { kit ad_board    count 24  place wall   zone pitch clearance 1.0 }
+  rule flags  { kit flag_pole   count 12  place floor  zone pitch }
+
+  # Табло — hero-элемент; тоннель — точка launch/check.
+  anchor scoreboard  { pos 0 55 14 normal 0 -1 0 up 0 }
+  anchor tunnel_exit { pos 0 -30 1.5 normal 0 1 0 up 1 }
+
+  route {
+    start (0, -25, 1.0) heading 0
+    sector "field"  { from 0.00 to 0.35 style start }
+    sector "climb"  { from 0.35 to 0.65 style hex }
+    sector "stands" { from 0.65 to 0.85 style ladder }
+    sector "dive"   { from 0.85 to 1.00 style dive }
+    gate start  { at 5   height 1.0  size 3.0 2.4 }
+    gate hex    { at 50  height 4.0  size 2.0 2.0 }
+    gate ladder { at 90  height 8.0  size 2.0 2.0 anchor scoreboard }
+    gate dive   { at 130 height 10.0 size 2.4 2.2 angle 35 }
+    gate check  { at 160 height 2.0  size 4.0 4.0 anchor tunnel_exit }
+  }
+
+  constraints { corridor_clear 2.0 gate_clear 5.0 max_verts 190000 max_gates 34 min_gate_spacing 8 max_turn_deg 90 climb_max_deg 35 }
+}

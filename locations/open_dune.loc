@@ -1,0 +1,39 @@
+# Open Space «Dune Basin»: открытая песчаная котловина, хребты-обрамление,
+# трасса по дну. Archetype задаёт дефолты, явные секции их перекрывают.
+location "Dune Basin" {
+  schema 1
+  seed 0xC0FFEE
+  archetype open
+
+  terrain  { mode heightfield cell 2.0 height_max 25 base -1.0 corridor_flat_in 10 corridor_flat_out 20 }
+  palette  { ground #8a7a52 rock #6b5f4c track #a08a5e accent #e8b23a glow #ffd25a sky #7fa7c9 fog 0.25 }
+  lighting { mode outdoor_day key_dir 0.4 0.3 -0.85 key 1.0 ambient 0.45 }
+
+  kit "open_rocks_v1"
+
+  # Именованные объёмы: всё размещение привязано к зонам, не к шуму.
+  zone basin { circle 0 0 70 floor 0 ceiling 30 theme desert }
+  zone start { circle 0 0 10 floor 0 ceiling 30 tag spawn }
+
+  # Правила пропсов: kit + count + place + zone. Никаких «просто кубов».
+  rule rocks   { kit rock_cluster count 40 place ridge zone basin clearance 4.0 }
+  rule shrubs  { kit desert_shrub count 30 place floor zone basin cluster 6.0 }
+  rule markers { kit track_post   count 24 place track zone basin }
+
+  # Якорь для dive-ворот с обрыва.
+  anchor mesa_a { pos 52 12 6 normal -0.6 0.8 0 up 1 }
+
+  route {
+    start (0, 0, 0.5) heading 0
+    sector "start" { from 0.00 to 0.20 style square }
+    sector "flow"  { from 0.20 to 0.55 style hex }
+    sector "tech"  { from 0.55 to 0.80 style lite }
+    sector "final" { from 0.80 to 1.00 style dive }
+    gate square { at 12  height 1.6 size 2.4 2.2 }
+    gate hex    { at 40  height 3.2 size 2.6 2.6 }
+    gate lite   { at 90  height 1.2 size 1.2 1.2 }
+    gate dive   { at 140 height 5.0 size 2.4 2.2 angle 30 anchor mesa_a }
+  }
+
+  constraints { corridor_clear 2.0 gate_clear 4.0 max_verts 180000 max_gates 36 }
+}

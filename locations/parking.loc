@@ -1,0 +1,39 @@
+# Underground Parking «Sublevel B»: бетонные уровни, сетка колонн, неон.
+location "Sublevel B" {
+  schema 1
+  seed 0x006A2E01
+  archetype garage
+
+  terrain  { mode levels cell 2.0 floor_z 0 ceiling_z 3.2 corridor_flat_in 2 corridor_flat_out 4 }
+  palette  { ground #4a4a4c rock #555555 track #3c3c3e accent #ffcc33 glow #33ddff sky #101014 fog 0.6 metal #9a9a9a }
+  lighting { mode interior key_dir 0 0 -1 key 0.5 ambient 0.15 fog_density 0.02 }
+
+  kit "garage_concrete_v1"
+
+  zone hall  { rect -40 -30 40 30 floor 0 ceiling 3.2 theme concrete }
+  zone ramp  { rect 40 -6 52 6 floor 0 ceiling 6.4 theme concrete tag ramp }
+  zone bay_a { rect -40 -30 -24 -18 floor 0 ceiling 3.2 tag parking }
+
+  # Колонны строго по сетке 8 м; машины только в bay-паттернах; лампы на потолке.
+  rule columns { kit column_square count 120 place grid zone hall grid 8 8 clearance 1.2 }
+  rule cars    { kit car_sedan     count 24  place bay zone bay_a scale_min 0.9 scale_max 1.1 }
+  rule lamps   { kit neon_lamp     count 40  place ceiling zone hall cluster 4.0 }
+  rule vents   { kit vent_duct     count 16  place ceiling zone hall clearance 0.5 }
+
+  anchor ramp_top  { pos 46 0 3.2 normal 0 0 1 up 1 }
+  anchor gate_lamp { pos -30 0 2.4 normal 1 0 0 up 0 }
+
+  route {
+    start (0, 0, 1.2) heading 90
+    sector "entry" { from 0.00 to 0.30 style lite }
+    sector "bays"  { from 0.30 to 0.70 style square }
+    sector "ramp"  { from 0.70 to 1.00 style ring }
+    gate lite   { at 8   height 1.2 size 0.6 0.6 }
+    gate square { at 30  height 1.4 size 1.6 1.6 }
+    gate ring   { at 60  height 1.6 size 2.0 2.0 }
+    gate arch   { at 90  height 1.0 size 1.1 0.6 anchor gate_lamp }
+    gate launch { at 120 height 1.0 size 1.6 1.6 anchor ramp_top }
+  }
+
+  constraints { corridor_clear 1.5 gate_clear 2.5 max_verts 150000 max_gates 30 min_gate_spacing 6 max_turn_deg 90 climb_max_deg 25 }
+}
