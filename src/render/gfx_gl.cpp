@@ -1,5 +1,6 @@
 #include "render/gfx.h"
 #include "core/math.h"
+#include "core/constants.h"
 #include <SDL.h>
 #include <SDL_opengl.h>
 #include <cstdio>
@@ -138,7 +139,7 @@ GLuint g_fbos[8] = {0}, g_extra_tex[8] = {0};
 u32 g_buffer_count = 0, g_fbo_count = 0, g_extra_tex_count = 0;
 GLint g_u_mvp = -1, g_u_light = -1, g_u_tex = -1, g_u_alpha = -1;
 GLint g_post_u_mvp=-1, g_post_u_cur=-1, g_post_u_prev=-1,
-      g_post_u_keep=-1, g_post_u_speed=-1;
+      g_post_u_keep=-1, g_post_u_speed=-1, g_post_u_blur_start=-1;
 static f32 g_alpha = 1.0f;
 
 const char* VS =
@@ -171,15 +172,18 @@ const char* POST_FS =
 "precision mediump float;\n"
 "varying vec2 v_uv;\n"
 "uniform sampler2D u_cur, u_prev;\n"
-"uniform float u_keep, u_speed;\n"
+"uniform float u_keep, u_speed, u_blur_start;\n"
 "void main() {\n"
 "  vec3 cur = texture2D(u_cur, v_uv).rgb;\n"
 "  vec3 prev = texture2D(u_prev, v_uv).rgb;\n"
 "  vec3 c = mix(prev, cur, u_keep);\n"
-"  if (u_speed > 0.2) {\n"
+// A3-11: плавное включение radial blur. Раньше был жёсткий порог (0.2 м/с) и при
+// колебаниях скорости около него яркость экрана скакала на +40% (мерцание).
+"  float w = smoothstep(u_blur_start, u_blur_start * 1.5, u_speed);\n"
+"  if (w > 0.001) {\n"
 "    vec2 dir = (v_uv - vec2(0.5)) * u_speed * 0.004;\n"
-"    c += texture2D(u_cur, v_uv - dir).rgb * 0.25;\n"
-"    c += texture2D(u_cur, v_uv - dir*2.0).rgb * 0.15;\n"
+"    c += (texture2D(u_cur, v_uv - dir).rgb * 0.25 +\n"
+"          texture2D(u_cur, v_uv - dir*2.0).rgb * 0.15) * w;\n"
 "  }\n"
 "  gl_FragColor = vec4(c * (1.0 - 0.25*dot(v_uv-0.5, v_uv-0.5)), 1.0);\n"
 "}\n";
@@ -265,6 +269,7 @@ bool gfx_init(u32, u32) {
                 g_post_u_prev = glGetUniformLocation(g_post_prog, "u_prev");
                 g_post_u_keep = glGetUniformLocation(g_post_prog, "u_keep");
                 g_post_u_speed = glGetUniformLocation(g_post_prog, "u_speed");
+                g_post_u_blur_start = glGetUniformLocation(g_post_prog, "u_blur_start");
             }
             glDeleteShader(pv); glDeleteShader(pf);
         } else {
@@ -368,8 +373,13 @@ void gfx_post_draw(u32 vbo, u32 cur, u32 prev, f32 keep, f32 speed,
     glDisable(GL_BLEND);
     glUseProgram(g_post_prog);
     glUniformMatrix4fv(g_post_u_mvp, 1, GL_FALSE, mvp.m);
-    glUniform1f(g_post_u_keep, clampf(keep, 0.05f, 1.0f));
+    // A3-11: на первом кадре prev-текстура ещё не инициализирована (мусор),
+    // feedback применять не к чему - показываем текущий кадр как есть.
+    static bool first_post = true;
+    glUniform1f(g_post_u_keep, first_post ? 1.0f : clampf(keep, 0.05f, 1.0f));
+    first_post = false;
     glUniform1f(g_post_u_speed, clampf(speed, 0.0f, 30.0f));
+    glUniform1f(g_post_u_blur_start, MB_START_SPEED);
     glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D, cur);
     glActiveTexture(GL_TEXTURE1); glBindTexture(GL_TEXTURE_2D, prev);
     glUniform1i(g_post_u_cur, 0);
