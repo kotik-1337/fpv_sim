@@ -57,6 +57,38 @@ var Module = {
     Module._fs_hid_push(event.timeStamp * 1000, len);
   }
 
+  // A4-16: строки в wasm-память без malloc (TextEncoder → HEAPU8).
+  function writeStr(str, ptr, max) {
+    var bytes = new TextEncoder().encode(str || '');
+    var len = Math.min(bytes.length, max - 1);
+    Module.HEAPU8.set(bytes.subarray(0, len), ptr);
+    Module.HEAPU8[ptr + len] = 0;
+    return len;
+  }
+
+  // A4-16: список подключённых WebHID-устройств → таблица в C (hid_enumerate).
+  function syncDevices() {
+    if (typeof Module._fs_hid_devices_clear !== 'function') return false;
+    Module._fs_hid_devices_clear();
+    var scratch = Module._fs_hid_scratch();
+    for (var i = 0; i < attached.length && i < 8; ++i) {
+      var d = attached[i];
+      var lp = writeStr(d.productName || '', scratch, 64);
+      var lm = writeStr(d.manufacturerName || '', scratch + 64, 32);
+      var ls = writeStr('', scratch + 96, 32);
+      Module._fs_hid_device(i, d.vendorId, d.productId, lp, lm, ls);
+    }
+    Module._fs_hid_rescan();
+    return true;
+  }
+
+  // C-рантайм мог ещё не подняться: короткое повторение синхронизации.
+  var syncRetries = 0;
+  function syncDevicesSoon() {
+    if (syncDevices()) { syncRetries = 0; return; }
+    if (syncRetries++ < 50) setTimeout(syncDevicesSoon, 100);
+  }
+
   function attach(device) {
     if (attached.indexOf(device) !== -1) return;
     attached.push(device);
@@ -64,13 +96,16 @@ var Module = {
     device.addEventListener('disconnect', function () {
       attached = attached.filter(function (d) { return d !== device; });
       setLabel('WebHID: пульт отключён');
+      syncDevicesSoon();
     });
     if (device.opened) {
       setLabel('WebHID: ' + (device.productName || 'пульт') + ' подключён');
+      syncDevicesSoon();
       return;
     }
     device.open().then(function () {
       setLabel('WebHID: ' + (device.productName || 'пульт') + ' подключён');
+      syncDevicesSoon();
     }).catch(function (err) {
       setLabel('WebHID: не удалось открыть — ' + err.message);
     });
@@ -82,9 +117,22 @@ var Module = {
     return;
   }
 
+  // A4-15: подключение/отключение на ходу. Браузер шлёт события, список
+  // устройств в C обновляется, hot plug-менеджер в wasm пересканирует.
+  navigator.hid.addEventListener('connect', function (e) {
+    attach(e.device);
+    syncDevicesSoon();
+  });
+  navigator.hid.addEventListener('disconnect', function (e) {
+    attached = attached.filter(function (d) { return d !== e.device; });
+    setLabel('WebHID: пульт отключён');
+    syncDevicesSoon();
+  });
+
   // Ранее разрешённые устройства открываются без жеста.
   navigator.hid.getDevices().then(function (list) {
     list.forEach(attach);
+    syncDevicesSoon();
   }).catch(function () {});
 
   btn.addEventListener('click', function () {
@@ -93,6 +141,7 @@ var Module = {
     }).then(function (list) {
       if (!list.length) { setLabel('WebHID: пульт не выбран'); return; }
       list.forEach(attach);
+      syncDevicesSoon();
     }).catch(function (err) {
       setLabel('WebHID: ' + err.message);
     });
