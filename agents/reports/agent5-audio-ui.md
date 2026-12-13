@@ -44,4 +44,33 @@ Apply / Reset / Autotune.
 
 ## [DONE]
 
-(заполняется после WASM-проверки)
+- Изменённые файлы: `src/ui/ui.cpp`, `tests/test_ui.cpp`,
+  `agents/verification/A5-12_pid_wasm.jpeg`, `agents/reports/agent5-audio-ui.md`.
+- Экран PID Tuning: сетка 3×4 слайдеров P/I/D/FF × ROL/PIT/YAW в единицах
+  конфигуратора BF (P/I 0..150, D 0..100, FF 0..200), строка LIVE применённых
+  значений, APPLY / RESET / AUTOTUNE, статус и BACK.
+  - APPLY читает живой конфиг `fc_get_config()`, меняет только отличающиеся
+    термы и вызывает `fc_set_pid()`; без изменений — no-op («NO CHANGE»).
+  - RESET грузит дефолты (`fc_config_default()`, P40/I40/D30/FF120) только
+    в слайдеры; в FC пишет APPLY.
+  - AUTOTUNE вызывает тот же `autotune_run()`, что F4 (результат применяется
+    им же, слайдеры перечитываются из FC).
+  - Сессия правки сбрасывается при входе/выходе с экрана.
+- Rates (A5-13) не тронут — заглушка до A5-18.
+- Тесты: `test_ui::test_pid_tuning` — RIGHT/LEFT по фокусу, протяжка мыши
+  70% → 105, clamp за границей → 150, RESET не пишет в FC, APPLY после RESET
+  возвращает дефолты. `build_native.ps1` → exit 0, **27/27 ctest** зелёные
+  (включая `test_bounce`, `test_dynamic`, `test_integration`, `test_rates`).
+- WASM: `build_wasm.ps1` → exit 0; браузер (8765): экран PID открыт
+  клавиатурой (Esc → ↓↓ → Enter), правка P ROL → «EDITED - PRESS APPLY»;
+  консоль без ошибок JS/WebGL (только штатный stderr-лог `[world]`/`[sim]`
+  и предупреждение SDL о deprecated ScriptProcessorNode). Скриншот:
+  `agents/verification/A5-12_pid_wasm.jpeg`. Навигация проверена в WASM
+  канарейкой: PID → BACK (15×↓ + Enter) → Main → QUIT завершает приложение.
+- A2-10: `fc_set_pid()` → `apply_config()` → `PidAxis::init()` → `reset()`,
+  поэтому APPLY обнуляет I-term и фильтры PID — на лету это скачок. UI готов
+  к плавному применению: достаточно, чтобы A2-10 перестал реинициализировать
+  continuous state в `fc_set_pid`. Рекомендация: A5-12 считать принятой
+  вместе с A2-10 (DoD «применяются на лету без скачка»).
+- Коммит: `A5-12: ui: live PID tuning screen`.
+- PR: (см. ниже / создаётся через gh).
