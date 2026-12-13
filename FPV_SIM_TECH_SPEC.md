@@ -1024,7 +1024,29 @@ cmake --build build-wasm -j2
 
 > Порядок строгий. Начинать задачу можно только когда все `deps` имеют статус DONE.
 
+### Матрица статусов (2026-12-13)
+
+> Источник: `IMPLEMENTATION_LOG.md`, `HANDOFF.md`, git-история. Подробности и остатки — `FEATURE_BACKLOG.md`, спеки эпиков — `docs/features/`.
+> Статусы: **DONE** — DoD выполнен; **PARTIAL** — база работает, есть остаток; **TODO** — не начато; **BLOCKED** — гейт/внешняя причина.
+
+| Блок | Задачи | Статус |
+|---|---|---|
+| Core, цикл, WASM-каркас | TASK-00, 01, 02, 02b | DONE |
+| Физика | TASK-03, 04, 05, 06 | DONE |
+| FC | TASK-07, 07a, 07b | DONE |
+| Интеграция + эмулятор пульта | TASK-08, 08a | DONE |
+| Мир и рендер | TASK-09, 11, 11a | DONE |
+| Текстуры | TASK-10 | DONE (MVP: один тайл; atlas → A3-07) |
+| Пост-обработка | TASK-12 | PARTIAL (blob shadow, feedback MB, post-pass; decals/AO/radial/dynamic res → A3-01..03) |
+| Звук | TASK-13 | DONE (WebAudio/CPU → A5-04/05) |
+| Профиль дрона | TASK-14a | DONE (раньше гейта L-17, отклонение зафиксировано) |
+| Реальный пульт | TASK-14 | TODO (эмулятор TASK-08a готов) → A9-03 |
+| HUD/телеметрия/replay | TASK-15 | PARTIAL (HUD и телеметрия готовы; replay, live PID-tune, lap timer) |
+| WASM и приёмка | TASK-16 | PARTIAL (WASM работает; чекбоксы §8.3 не все) |
+| PHASE 2 | TASK-17…20 | BLOCKED (L-17: нужно подтверждение MVP) |
+
 ### TASK-00 — Инициализация репозитория
+- **Статус:** DONE (2026-12-12)
 - **deps:** —
 - **inputs:** этот файл
 - **outputs:** `fpv_sim/` с каталогами §3, `CMakeLists.txt`, `README.md`, `IMPLEMENTATION_LOG.md`, `PROPOSALS.md`, `BLOCKED.md`
@@ -1032,6 +1054,7 @@ cmake --build build-wasm -j2
 - **DoD:** `cmake -S . -B build && cmake --build build` собирает пустой `main.cpp`; `ctest` показывает 0 тестов без ошибки.
 
 ### TASK-01 — Core: типы, математика, PRNG, ringbuf, arena, log
+- **Статус:** DONE (2026-12-12; golden-вектора PCG32 в `tests/vectors.h`)
 - **deps:** TASK-00
 - **outputs:** `include/core/*`, `src/core/*`, `tests/test_core.cpp`, `tests/vectors.h`
 - **инструкции:** реализовать §5.1–5.5 и §4.2–4.5. Сгенерировать golden-вектора PCG32 (seed=1, 5 чисел) и закоммитить. `static_assert` на trivially_copyable.
@@ -1039,6 +1062,7 @@ cmake --build build-wasm -j2
 - **DoD:** `ctest -R test_core` — passed; никаких `new/malloc` в `src/core` (проверить grep).
 
 ### TASK-02 — Главный цикл и таймеры
+- **Статус:** DONE (2026-12-12; native + WASM-таймеры; TASK-02b — WASM shell)
 - **deps:** TASK-01
 - **outputs:** `src/sim/main.cpp`, `src/sim/loop.cpp`, `include/sim/loop.h`, `platform/timer_*.cpp`, `platform/window_sdl.cpp`
 - **инструкции:** §6.1. SDL2 окно 1280×720, GL 2.1 контекст (`SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION,2)`, minor=1). Временный рендер — `glClearColor` + swap. Accumulator — `f64`.
@@ -1046,6 +1070,7 @@ cmake --build build-wasm -j2
 - **DoD:** окно открывается, FPS в заголовке, лог тиков совпадает.
 
 ### TASK-03 — Rigid body + semi-implicit Euler
+- **Статус:** DONE (2026-12-12; допуск free fall ослаблен до 1 см — зафиксировано в IMPLEMENTATION_LOG)
 - **deps:** TASK-02
 - **outputs:** `physics/rigidbody.cpp`, `physics/physics.h`, `tests/test_physics.cpp`
 - **инструкции:** §5.7, §6.2. Пока без аэро — только гравитация + заглушка тяги.
@@ -1053,6 +1078,7 @@ cmake --build build-wasm -j2
 - **DoD:** `ctest -R test_physics` — passed.
 
 ### TASK-04 — Мотор + батарея (просадка АКБ)
+- **Статус:** DONE (2026-12-12; `test_battery_motor`, hover 0.40)
 - **deps:** TASK-03
 - **outputs:** `physics/motor.cpp`, `physics/battery.cpp`, `include/physics/{motor,battery}.h`
 - **инструкции:** §6.3. Таблица OCV интерполируется линейно. `rpm()` = `omega·60/(2π)`.
@@ -1060,6 +1086,7 @@ cmake --build build-wasm -j2
 - **DoD:** все три теста passed; в лог записать `hover throttle = 0.40`.
 
 ### TASK-05 — Аэродинамика (BEMT-lite, propwash, VRS)
+- **Статус:** DONE (2026-12-12; `test_aero`)
 - **deps:** TASK-04
 - **outputs:** `physics/aero.cpp`, `include/physics/aero.h`
 - **инструкции:** §6.4. Таблица `CT[32]` генерируется из `Ct(J)=1-(1-0.35)·J/0.8` (линейно) либо заменяется на измеренную — зафиксировать в комментарии. 6 панелей корпуса.
@@ -1067,6 +1094,7 @@ cmake --build build-wasm -j2
 - **DoD:** `|a_z| < 0.15` на 5-й секунде ховера; propwash влияет на соседний ротор (эффект асимметрии тяги).
 
 ### TASK-06 — Коллизии
+- **Статус:** DONE (2026-12-12; `test_collision`, spatial hash)
 - **deps:** TASK-03, TASK-05
 - **outputs:** `physics/collision.cpp`, `include/physics/{collision,world_query}.h`
 - **инструкции:** §6.5. Spatial hash 4096 bucket, open addressing. Swept sphere vs triangle. 6 сфер дрона.
@@ -1074,6 +1102,7 @@ cmake --build build-wasm -j2
 - **DoD:** тесты passed; `FS_ASSERT` на NaN в `BodyState`.
 
 ### TASK-07 — FC: Betaflight PID + фильтры + mixer + RC curves
+- **Статус:** DONE (2026-12-12; clean-room BF 4.x, GPL-заголовки в `/fc`)
 - **deps:** TASK-01, TASK-04
 - **outputs:** `include/fc/*`, `src/fc/*`, `tests/test_fc.cpp`
 - **инструкции:** §5.6, §6.6. Источник — официальный репозиторий Betaflight (`src/main/flight/pid.c`, `filters.c`, `rc_controls.c`, `mixes.c`), GPL-заголовок. Порядок моторов брать из `motorMixer`, **не хардкодить** `M1=RR…` из SITL-harness без комментария.
@@ -1081,6 +1110,7 @@ cmake --build build-wasm -j2
 - **DoD:** расхождение `pidsum` с SITL < 3%; `ctest -R test_fc` passed.
 
 ### TASK-07a — Ресерч BF 4.5 и приведение FC к стоку (2026-12-13)
+- **Статус:** DONE (2026-12-13)
 - **deps:** TASK-07
 - **outputs:** `include/fc/*`, `src/fc/*`, `include/core/constants.h`, `tests/test_fc.cpp`, `tests/test_controls.cpp`
 - **инструкции:** Actual rates 70→670°/с, PID stock BF 4.5 с масштабами `BF_*_SCALE`, D по гироскопу, FF по setpoint, `pidSumLimit=500`; dynamic notch 3 оси × 4 мотора; ARM/DISARM на Space; dynamic idle ~1500 RPM
@@ -1088,6 +1118,7 @@ cmake --build build-wasm -j2
 - **DoD:** дёргания при удержании осей устранены; 0 RPM только при DISARM
 
 ### TASK-07b — I-term relax + autotune (2026-12-13)
+- **Статус:** DONE (2026-12-13; `test_autotune`, P40/I40/D30)
 - **deps:** TASK-07a
 - **outputs:** `src/fc/pid.cpp`, `src/sim/autotune.cpp`, `include/sim/autotune.h`, `tests/test_autotune.cpp`
 - **инструкции:** high-pass setpoint 20 Гц гасит накопление I при быстрых стиках (bounce-back);
@@ -1096,12 +1127,14 @@ cmake --build build-wasm -j2
 - **DoD:** `test_autotune` ok=1, дефолт P40/I40/D30, перерегулирование ≈1.00, возврат 0
 
 ### TASK-14a — Профиль дрона (2026-12-13)
+- **Статус:** DONE (2026-12-13; выполнен раньше гейта L-17 как основа physics_params — отклонение зафиксировано)
 - **deps:** TASK-04
 - **outputs:** `include/config/drone_profile.h`, `src/config/drone_profile.cpp`, `include/physics/params.h`, `src/physics/params.cpp`
 - **инструкции:** все физические параметры (масса, инерция, плечо, винт, kt/kq, мотор, АКБ, drag, idle, PID) в одной структуре; физика читает `physics_params()`
 - **DoD:** один профиль `5in-race-4S` применяется через `drone_profile_apply()`; база для whoop/7"/15"
 
 ### TASK-08 — Интеграция FC + физики (4 кГц → 1 кГц)
+- **Статус:** DONE (2026-12-12; фактически FC 1 кГц = физика, отклонение зафиксировано)
 - **deps:** TASK-05, TASK-06, TASK-07
 - **outputs:** правки `src/sim/loop.cpp`, `tests/test_determinism.cpp`
 - **инструкции:** §6.1 — 4 подшага FC на физический шаг; gyro из `BodyState::w`; motor → `FCOutput` → физика.
@@ -1109,6 +1142,7 @@ cmake --build build-wasm -j2
 - **DoD:** хэш стабилен между перезапусками.
 
 ### TASK-08a — Эмуляция пульта без «железа» (ДО real HID)
+- **Статус:** DONE (2026-12-12; клавиатурный Mode 2, `test_input`)
 - **deps:** TASK-08
 - **outputs:** `include/platform/hid.h` (+`hid_create_emulator`), `src/platform/input_emulator.cpp`, `tests/test_input.cpp`
 - **причина:** реального RadioMaster Pocket на машине нет, а TASK-14 (raw HID) требует его наличия. Без эмулятора нельзя отладить PID/трассу и получить управляемую картинку.
@@ -1119,6 +1153,7 @@ cmake --build build-wasm -j2
 - **Очередность:** после TASK-08, перед TASK-09 (нужен для лётных тестов трассы).
 
 ### TASK-09 — Процедурная трасса
+- **Статус:** DONE (2026-12-12; `test_track`, bake внутри `track_gen.cpp`)
 - **deps:** TASK-06
 - **outputs:** `world/track_gen.cpp`, `world/geometry_bake.cpp`, `include/world/track.h`
 - **инструкции:** §6.7. Catmull-Rom, 100 гейтов, 400 препятствий, Poisson rejection. Запечь triangle soup для `IWorldQuery`.
@@ -1126,6 +1161,7 @@ cmake --build build-wasm -j2
 - **DoD:** трасса видна как wireframe (временно), коллизии работают.
 
 ### TASK-10 — Процедурные текстуры и atlas
+- **Статус:** DONE (MVP): один процедурный тайл 256²; atlas 1024² и мипмапы не сделаны → A3-07
 - **deps:** TASK-09
 - **outputs:** `world/texture_gen.cpp`, `render/atlas.cpp`
 - **инструкции:** §6.8. 16 тайлов 256² в atlas 1024², padding 4, ручные мипмапы. Без внешних PNG.
@@ -1133,6 +1169,7 @@ cmake --build build-wasm -j2
 - **DoD:** лог времени генерации < 100 мс.
 
 ### TASK-11 — Рендер: батчинг, шейдеры, камера
+- **Статус:** DONE (2026-12-12): GL 2.1 Gouraud, 2 draw call'а; вершина 44 байта вместо 16 → A1-02/A3-05
 - **deps:** TASK-09, TASK-10
 - **outputs:** `render/gfx_gl.cpp`, `render/batch.cpp`, `render/camera.cpp`, `shaders/*`
 - **инструкции:** §4.1–4.2, §6.10. GLSL 110 / ES 100, Gouraud, 16-байтные вершины, `ANGLE_instanced_arrays` с fallback.
@@ -1140,12 +1177,14 @@ cmake --build build-wasm -j2
 - **DoD:** сцена рисуется; draw calls ≤ 40.
 
 ### TASK-11a — Отладочный HUD (сделано вместе с TASK-11)
+- **Статус:** DONE (2026-12-12; F1, стики, телеметрия)
 - **deps:** TASK-11
 - **outputs:** `include/render/hud.h`, `src/render/hud.cpp`, `sim/loop.cpp`, `sim/main.cpp`
 - **инструкции:** программный 5×7 шрифт и крестики двух стиков, roll/pitch/yaw (°/с), скорость, высота, Vbat, ток, SOC, RPM; переключение **F1** или `--hud=0`. Слой рисуется текстурой 512×256 на одном quad'е, без внешних шрифтов
 - **DoD:** HUD виден, отключается, не влияет на физику/FC
 
 ### TASK-12 — Тени, motion blur, пост, динамическое разрешение
+- **Статус:** PARTIAL (2026-12-13, `fad0b3d`): blob shadow, feedback motion blur, fullscreen post-pass. Осталось: decals/AO (A3-01), radial/vignette/CA (A3-02), динамическое разрешение (A3-03)
 - **deps:** TASK-11
 - **outputs:** `render/shadows.cpp`, `render/motionblur.cpp`, `render/post.cpp`
 - **инструкции:** §4.3–4.5, §6.10. Blob shadows, projected decals, baked AO; feedback `MB_KEEP=0.35`, 8 radial taps; vignette/CA/grain в одном passive.
@@ -1153,6 +1192,7 @@ cmake --build build-wasm -j2
 - **DoD:** motion blur виден при скорости > 12 м/с, FPS ≥ 60.
 
 ### TASK-13 — Синтез звука моторов
+- **Статус:** DONE (2026-12-12, `af0435a`): wavetable, wind, impact, SDL 44.1 кГц. Осталось: WebAudio-жест (A5-05), замер CPU (A5-04)
 - **deps:** TASK-08
 - **outputs:** `audio/*`
 - **инструкции:** §6.9. Wavetable 256 sample, 4 mip, 8 harmonics, turbulence, prop chop, wind, impact.
@@ -1160,6 +1200,7 @@ cmake --build build-wasm -j2
 - **DoD:** звук меняется с RPM; 0 аудио-файлов.
 
 ### TASK-14 — Raw HID (Win / Linux / WebHID)
+- **Статус:** TODO: реальный HID не реализован; сейчас работает эмулятор TASK-08a. Задача A9-03 (A4-09/A4-10)
 - **deps:** TASK-02
 - **outputs:** `platform/hid_win.cpp`, `hid_linux.cpp`, `hid_web.cpp`, `hid_fallback_sdl.cpp`, `tests/test_hid.cpp`
 - **инструкции:** §6.11, §2.8, §5.5. EdgeTX VID:PID `1209:4F54`, classic: 8 осей / 24 кнопки / 16-bit, инверсия `2048-value`. Win — hidapi в потоке + QPC; Linux — hidraw/evdev + `EVIOCGRAB` + `CLOCK_MONOTONIC`; WASM — `navigator.hid.requestDevice` по жесту, `inputreport` → `EM_JS` → SPSC.
@@ -1167,6 +1208,7 @@ cmake --build build-wasm -j2
 - **DoD:** пульт управляет стиками без SDL Joystick; fallback работает.
 
 ### TASK-15 — HUD / телеметрия / replay
+- **Статус:** PARTIAL: HUD и телеметрия (Vbat/SOC/RPM/скорость/углы) готовы (TASK-11a); replay (`sim/replay.cpp`), live PID-tune и lap timer не сделаны → TASK-15r, A5-12, A3-06
 - **deps:** TASK-08, TASK-13, TASK-14
 - **outputs:** `sim/telemetry.cpp`, `sim/replay.cpp`, `ui/hud.cpp`
 - **инструкции:** HUD: `vbat`, `soc`, `RPM×4`, `speed`, `lap`, `PID tune` (редактирование в реальном времени через `fc_set_pid`). Replay: `seed + timeline` → детерминированный прогон.
@@ -1174,6 +1216,7 @@ cmake --build build-wasm -j2
 - **DoD:** Просадка АКБ видна в HUD и слышна в звуке.
 
 ### TASK-16 — WASM-сборка и финальная оптимизация
+- **Статус:** PARTIAL: WASM собирается и работает в браузере; чекбоксы §8.3 закрыты не все (нужны TASK-12/14/15) → TASK-16a
 - **deps:** TASK-12, TASK-13, TASK-15
 - **outputs:** `toolchain-emscripten.cmake`, WASM-артефакты, финальный лог
 - **инструкции:** §7.2. `SIM_THREADS=OFF`. Gamepad fallback. Проверить размеры и RAM.
@@ -1185,6 +1228,7 @@ cmake --build build-wasm -j2
 > **Не начинать TASK-17…20, пока TASK-00…16 не отмечены как DONE и пользователь явно не подтвердил прототип.** Нарушение гейта считается нарушением ТЗ (L-17).
 
 #### TASK-17 — DroneProfile: ядро и 8 классов
+- **Статус:** BLOCKED (L-17: нужен подтверждённый MVP). Фундамент TASK-14a уже сделан
 - **deps:** TASK-16 + явное подтверждение MVP пользователем
 - **outputs:** `include/config/drone_profile.h`, `src/config/drone_profile.cpp`, `tests/test_drone_profile.cpp`
 - **инструкции:** §5.13, §6.12. `PROFILES[]` из 8 классов (65 мм … 15"), `drone_profile_validate/derive/hash`. Удалить прямое чтение констант §2 из физики — брать их через `derive`. `PHASE 0`-тест `test_profile::phase0` снимается только здесь.
@@ -1192,6 +1236,7 @@ cmake --build build-wasm -j2
 - **DoD:** 75-мм вуп и 15-дюймовый heavylift запускаются и летают; KT ∝ R⁴, ω_max ∝ 1/D.
 
 #### TASK-18 — Полезная нагрузка и центр масс (CG)
+- **Статус:** BLOCKED (зависит от TASK-17)
 - **deps:** TASK-17
 - **outputs:** правки `src/physics/rigidbody.cpp`, `src/physics/aero.cpp`, `src/config/drone_profile.cpp`
 - **инструкции:** `payload_kg` добавляется к массе и смещает CG: пересчёт точек приложения тяги `r_i` и инерции. Добавить крепление груза как 7-ю коллизионную сферу (сейчас `SPHERE_COUNT=6`).
@@ -1199,6 +1244,7 @@ cmake --build build-wasm -j2
 - **DoD:** груз влияет на физику, звук и телеметрию; нет NaN.
 
 #### TASK-19 — UI-редактор профиля и тюнинг
+- **Статус:** BLOCKED (зависит от TASK-18)
 - **deps:** TASK-18
 - **outputs:** `src/ui/drone_editor.cpp`, правки `src/ui/hud.cpp`
 - **инструкции:** выбор из `PROFILES[]`, редактирование KV/диаметра/шага/массы/АКБ/payload/PID. Предупреждения при T/W вне [1.5;12] и hover-gas вне [0.2;0.7]. Применение = `phys_reset()+fc_reset()`, как в §6.12 п.2.
@@ -1206,6 +1252,7 @@ cmake --build build-wasm -j2
 - **DoD:** пользователь может собрать свой дрон; PHASE 0-запрет снят.
 
 #### TASK-20 — Валидация классов по blackbox
+- **Статус:** BLOCKED (зависит от TASK-19)
 - **deps:** TASK-19
 - **outputs:** `tests/data/README.md` (только описание sources, без бинарников), отчёт в `IMPLEMENTATION_LOG.md`
 - **инструкции:** для 5", 7", 10", 15" найти публичные blackbox-логи/стендовые thrust-тесты, сравнить `pidsum`, `motor`, hover-gas. Зафиксировать отклонения и скорректировать `PID_scale`/`KT` в профилях.
