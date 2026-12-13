@@ -170,3 +170,75 @@ test_ground_penetration: PASS
 
 **PR:** [#9](https://github.com/kotik-1337/fpv_sim/pull/9) — `A2-11: physics: fix ground penetration flicker`.
 Ветка: `agent/agent2-physics-fc/A2-11-collision-penetration`. Мерж в `main` — решение оркестратора.
+
+## A2-01: ground effect (эффект земли)
+
+Ветка: `agent/agent2-physics-fc/A2-01-ground-effect` (worktree `fa97b6/docs-ui`, от `origin/main` `03bb8e3`).
+
+### [PLAN]
+1. Тест-first `tests/test_ground_effect.cpp`:
+   - юнит-свойства `aero_ground_effect(h/R)`: монотонно убывает, `GE(0.5R) > GE(1R) > 1`,
+     `GE(2R) == 1`, конечно при h → 0, без разрывов на границах затухания;
+   - «стенд тяги»: держим высоту deadbeat-коррекцией вертикальной скорости и сравниваем
+     установившееся вертикальное ускорение на h = 0.5R, 1R, 2R и без земли
+     (монотонность «ближе — больше тяга» + затухание ровно на 2R);
+   - свободный полёт у земли: v.z ограничена, конечна, без знакопеременной раскачки;
+   - симметрия по крену: +25° и −25° дают одинаковое вертикальное ускорение.
+2. Реализация `aero_ground_effect()` в `aero.cpp/h`: моментная теория
+   `T/T∞ = 1/(1 − (R/4h)²)`, clamp `GE_MAX = 1.6`, smoothstep-затухание к 1 на `h/R ∈ [1.5, 2]`.
+3. `rigidbody.cpp`: для каждого винта высота его плоскости над поверхностью под ним
+   (вертикальный `sphere_sweep` в `IWorldQuery`, радиус 2 мм, дальность 2R) → множитель
+   к тяге после VRS (propwash/VRS не меняются).
+4. Регрессии: `test_physics`, `test_bounce`, `test_dynamic`, `test_integration`
+   (у них `phys_init(nullptr)` → эффекта земли нет). Полная сборка `.\scripts\build_native.ps1`.
+
+### [PROGRESS]
+
+**Тест-first (до интеграции в rigidbody, красный):**
+
+```
+thrust: a(0.5R)=5.1434 a(1R)=5.1434 a(2R)=5.1434 a(far)=5.1434
+FAIL tests/test_ground_effect.cpp:99: a05 > a1
+FAIL tests/test_ground_effect.cpp:100: a1 > a2
+FAIL tests/test_ground_effect.cpp:102: a05 - a1 > 0.05f
+free: z=0.030 vz=-0.000 max|vz|=0.163 reversals=0
+roll symmetry: a(+25)=2.6305 a(-25)=2.6305
+test_ground_effect: FAILED (3)
+```
+
+Стенд тяги: держим высоту deadbeat-коррекцией вертикальной скорости и меряем
+чистое ускорение `(v_after − v_before)/dt` за шаг. До эффекта земли все высоты равны.
+
+### [DONE]
+
+**Модель:** моментная теория Cheeseman–Bennett `T/T∞ = 1/(1 − (R/4h)²)`, где `h` —
+высота плоскости винта над поверхностью под ним:
+- `GE_MAX = 1.6` (формула уходит в ∞ при h→0), ниже `h/R = 0.4` — clamp;
+- smoothstep-затухание к 1 на `h/R ∈ [1.5, 2]`, при `h/R >= 2` ровно 1 (нет разрыва
+  производной → нет раскачки);
+- применяется к тяге каждого винта после propwash/VRS (их формулы не менялись);
+- высота — вертикальный `sphere_sweep` из центра винта вниз на `2R`, учитываются
+  только поверхности с нормалью вверх (`normal.z > 0.3`), радиус луча 2 мм.
+
+**После (зелёный):**
+
+```
+thrust: a(0.5R)=10.1252 a(1R)=6.1404 a(2R)=5.1434 a(far)=5.1434
+free: z=0.277 vz=-0.193 max|vz|=0.307 reversals=0
+roll symmetry: a(+25)=3.3757 a(-25)=3.3757
+test_ground_effect: PASS
+```
+
+На `0.5R` тяга выше на ~4.98 м/с² (≈ +97% к (тяга−вес) на газе 0.5), на `1R` — на ~0.997 м/с²,
+на `2R` совпадает с полётом без земли бит-в-бит. Свободный полёт у земли: `|v.z| ≤ 0.31`,
+0 реверсов на 100 Гц выборке, без NaN. Крен ±25° — одинаковое вертикальное ускорение.
+
+**Изменённые файлы:**
+- `tests/test_ground_effect.cpp` (новый) — кривая, порядок тяги по высоте, затухание на 2R,
+  отсутствие раскачки, симметрия по крену;
+- `include/physics/aero.h`, `src/physics/aero.cpp` — `aero_ground_effect(h/R)` + параметры;
+- `src/physics/rigidbody.cpp` — высота винта над поверхностью и множитель к тяге.
+
+**Сборка/тесты:** `.\scripts\build_native.ps1` → exit 0, **ctest 21/21 passed**
+(включая `test_ground_effect`, регрессии `test_physics`, `test_bounce`, `test_dynamic`,
+`test_integration`, `test_ground_penetration`). WASM не трогал (задача не касается web/wasm).

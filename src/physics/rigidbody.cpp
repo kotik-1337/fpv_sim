@@ -15,6 +15,7 @@ BodyState g_state;
 BodyState g_last_good;   // BUG-03: карантин состояния при NaN/Inf
 const IWorldQuery* g_world = nullptr;
 const f32 A = physics_params().arm * 0.70710678f;
+constexpr f32 GE_PROBE_R = 0.002f;   // A2-01: радиус луча «высота винта над землёй»
 
 Vec3 arm_pos(u32 i) {
     switch (i) {
@@ -104,6 +105,8 @@ void phys_step(const FCOutput& fc, f32 dt) {
     // 2) Упрощённая BEMT: Ct(J) от обдува соседних винтов + VRS при снижении.
     const f32 v_desc = -v3_dot(g_state.v, up);
     f32 thrust_n[4] = {0,0,0,0};
+    // A2-01: эффект земли — дальность вертикального луча: дальше 2R множитель уже 1.
+    const f32 ge_reach = 2.0f * P.prop_r + GE_PROBE_R;
     for (u32 i = 0; i < 4; ++i) {
         const f32 wash = aero_wash_at(motor_pos[i], motor_pos, up, vi, i);
         f32 J = J_MIN;
@@ -113,6 +116,15 @@ void phys_step(const FCOutput& fc, f32 dt) {
         }
         f32 T = P.kt * omega[i] * omega[i] * aero_ct(J);
         T *= aero_vrs_factor(v_desc, vi[i]);
+        // A2-01: высота плоскости этого винта над поверхностью под ним.
+        // Считаем только «пол» (нормаль вверх), чтобы стены сбоку не давали эффект.
+        if (g_world) {
+            Hit gh;
+            const Vec3 from = motor_pos[i];
+            const Vec3 to = v3_sub(from, Vec3{0.0f, 0.0f, ge_reach});
+            if (g_world->sphere_sweep(from, to, GE_PROBE_R, gh) && gh.normal.z > 0.3f)
+                T *= aero_ground_effect((from.z - gh.point.z) / P.prop_r);
+        }
 
         thrust_n[i] = T;
         const Vec3 force = v3_scale(up, T);
