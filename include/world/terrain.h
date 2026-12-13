@@ -52,10 +52,12 @@ const f32* terrain_heights();
 u32 terrain_hash();
 
 // A3-16d: треугольники земли для запекания в коллизии ([6], 3f).
-// Сетка прорежена шагом TERRAIN_COLLISION_STEP клеток (8 м): без дыр по всей
-// арене, но 2048 треугольников влезают в CollisionWorld::MAX_TRIS = 8192
-// вместе со структурами (полная сетка 128² дала бы 32768). Виток CCW сверху.
-constexpr u32 TERRAIN_COLLISION_STEP = 4;
+// A3-21: шаг 1 клетка (2 м) — коллизионная сетка совпадает с визуальным
+// мешем: дрон не встречает «невидимую землю», а препятствия, посаженные на
+// world_height_at, не оказываются под грубой интерполяцией. Полная сетка
+// 128² = 32768 треугольников; бюджет CollisionWorld::MAX_TRIS поднят
+// (physics/collision.h), память обоснована в отчёте 3f. Виток CCW сверху.
+constexpr u32 TERRAIN_COLLISION_STEP = 1;
 constexpr u32 TERRAIN_COLLISION_TRIS =
     (TERRAIN_CELLS / TERRAIN_COLLISION_STEP) * (TERRAIN_CELLS / TERRAIN_COLLISION_STEP) * 2;
 static_assert(TERRAIN_CELLS % TERRAIN_COLLISION_STEP == 0,

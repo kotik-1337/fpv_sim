@@ -20,6 +20,9 @@
 | 3f | `agent3f-world-collision.md` | мир: merged VBO, запекание коллизий, детерминизм-hash, бюджеты/FPS |
 | 4 | `agent4_platform_input.md` | `platform/hid.h`, `input_emulator`, `timers`, `sim/loop.cpp` (ввод), `scripts/`, `web/` |
 | 5 | `agent5_audio_ui.md` | `include/audio`, `src/audio`, `ui/`, HUD-текст (координация с агентом 3), `README.md` (инструкции пилоту) |
+| 5a | `agent5a-ui-theme.md` | UI: палитра, метрики, масштабирование, измерение текста, layout-хелперы |
+| 5b | `agent5b-ui-text.md` | UI: форматирование чисел/единиц, выравнивание, перенос, BF-style пары |
+| 5c | `agent5c-ui-calibration.md` | UI: логика калибровки стиков (min/max/center, deadband, trim, endpoints, reverse, сериализация) |
 | 6 | `agent6_qa.md` | `tests/`, `audit/`, `HANDOFF.md`, `IMPLEMENTATION_LOG.md`, `BLOCKED.md` |
 | 7 | `agent7_auditor.md` | READ-ONLY весь репозиторий → отчёты `audit/<timestamp>/` |
 | 8 | `agent8_features.md` | `FEATURE_BACKLOG.md`, `docs/features/*`, `FPV_SIM_TECH_SPEC.md` (правки только с апрувом пользователя), роадмап и DoD фич |

@@ -239,6 +239,37 @@ int main() {
         }
     }
 
+    // A3-21: ни одно из 400 препятствий не «закопано» под коллизией террейна.
+    // Вертикальный свип сверху вниз через центр OBB обязан попасть в само
+    // препятствие раньше, чем в террейн: коллизионная сетка земли полная 2 м
+    // и совпадает с визуальным мешем, поэтому «невидимой земли» над
+    // препятствием быть не может.
+    u32 buried_vertical = 0;
+    for (u32 i = 0; i < b.obs_count; ++i) {
+        const Obstacle& o = b.obs[i];
+        f32 top = o.p.z;
+        for (u32 k = 0; k < 8; ++k) {
+            const Vec3 lc = {(k & 1u) ? o.half.x : -o.half.x,
+                             (k & 2u) ? o.half.y : -o.half.y,
+                             (k & 4u) ? o.half.z : -o.half.z};
+            const f32 z = v3_add(o.p, q_rotate(o.q, lc)).z;
+            if (z > top) top = z;
+        }
+        const Vec3 from = {o.p.x, o.p.y, top + 1.0f};
+        const Vec3 to = {o.p.x, o.p.y, o.p.z - o.half.x - o.half.y - o.half.z - 0.5f};
+        if (!cw.sphere_sweep(from, to, DRONE_SPHERE_R, hit) ||
+            hit.user_id != WORLD_COL_ID_OBSTACLE + o.id) {
+            ++buried_vertical;
+            std::printf("  buried obstacle %u id=%u p=(%.1f %.1f %.1f) half=(%.2f %.2f %.2f) "
+                        "hit=%u ground=%.2f\n", i, static_cast<u32>(o.id),
+                        static_cast<double>(o.p.x), static_cast<double>(o.p.y),
+                        static_cast<double>(o.p.z), static_cast<double>(o.half.x),
+                        static_cast<double>(o.half.y), static_cast<double>(o.half.z),
+                        hit.user_id, static_cast<double>(world_height_at(o.p.x, o.p.y)));
+        }
+    }
+    CHECK(buried_vertical == 0);
+
     // ── Террейн [2]: конечность, коридор, стабильность ────────────────
     CHECK(terrain_ready());
     u32 bad_h = 0;
@@ -296,12 +327,12 @@ int main() {
 
     std::printf("  world: gen=%llu us | gates=%u obs=%u sectors=%u | "
                 "verts=%u draw=%u coll=%u (terrain %u obs %u gate %u) "
-                "buried=%u skipped=%u/%u top-blocked=%u (terrain %u) | "
+                "buried=%u top-buried=%u skipped=%u/%u top-blocked=%u (terrain %u) | "
                 "heights %.2f..%.2f corridor %.3f spawn z=%.2f ground=%.2f\n",
                 static_cast<unsigned long long>(dt), a.gate_count, a.obs_count,
                 a.sector_count, baked_a.vert_count, baked_a.draw_calls,
                 baked_a.collision_tris, baked_a.terrain_tris, baked_a.obstacle_tris,
-                baked_a.gate_post_tris, baked_a.obstacles_buried,
+                baked_a.gate_post_tris, baked_a.obstacles_buried, buried_vertical,
                 baked_a.obstacles_skipped, baked_a.gates_skipped,
                 top_blocked, top_blocked_terrain,
                 static_cast<double>(h_min), static_cast<double>(h_max),
