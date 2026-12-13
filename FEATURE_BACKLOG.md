@@ -21,7 +21,7 @@
 | В работе | A9-01 yaw inertia (P0) |
 | Следующее | A9-02 UI+мышь → A9-03 реальный пульт → A9-04 PID/rates UI; ground effect; тесты аудита |
 | Позже / гейт | TASK-17…20 (профили, payload/CG, редактор, blackbox) |
-| Тесты | 15/15 `ctest` (native), WASM ~435 КБ |
+| Тесты | 16/17 `ctest` (native): `tests/test_yaw_inertia.cpp` (A6-09) КРАСНЫЙ до фикса A2-08, остальные 16 зелёные; WASM ~435 КБ |
 
 ---
 
@@ -81,8 +81,8 @@
 
 | Шаг | Задача | Owner | DoD | Статус |
 |---|---|---|---|---|
-| 1 | A6-09: `tests/test_yaw_inertia.cpp` — газ 0.5, yaw 0→0.5→0 (рамп 2.5/с), замер `w.z`/`att_yaw` через 0.2/0.5/1.0/2.0 с | A6 | тест красный до фикса | NEXT (первый) |
-| 2 | A2-08: sign yaw, FF-импульс при return-to-center, iterm relax/clamp; yaw FF гасить сильнее R/P (`feedforwardYawHoldLpf`) | A2 | `w.z` ≤ 0.1 рад/с через 0.3 с после центра | NEXT |
+| 1 | A6-09: `tests/test_yaw_inertia.cpp` — газ 0.5, yaw 0→0.5→0 (рамп 2.5/с), замер `w.z`/`att_yaw` через 0.2/0.5/1.0/2.0 с | A6 | тест красный до фикса (\|w.z\| = 0.212 на +0.3 с) | DONE (красный тест запушен) |
+| 2 | A2-08: sign yaw, FF-импульс при return-to-center, iterm relax/clamp; yaw FF гасить сильнее R/P (`feedforwardYawHoldLpf`) | A2 | `w.z` ≤ 0.1 рад/с через 0.3 с после центра | IN PROGRESS (ветка `agent/agent2-physics-fc/A2-08-yaw-inertia`) |
 | 3 | A2-09: повторить для roll/pitch | A2 | все три оси зелёные | NEXT |
 | 4 | A7-09: независимый прогон; почему `test_dynamic` не ловил (мерил motor delta, не yaw rate) | A7 | отчёт в `audit/<ts>/report.md` | NEXT |
 | 5 | A8-09: занести в бэклог как P0 | A8 | строка A9-01 | DONE |
