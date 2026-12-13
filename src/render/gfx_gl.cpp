@@ -252,8 +252,14 @@ bool gfx_init(u32, u32) {
             glLinkProgram(g_post_prog);
             GLint ok2 = 0;
             glGetProgramiv(g_post_prog, GL_LINK_STATUS, &ok2);
-            if (!ok2) g_post_prog = 0;
-            else {
+            if (!ok2) {
+                // A3-10: линковка молча обнуляла программу → чёрный экран без диагностики
+                char buf[512];
+                glGetProgramInfoLog(g_post_prog, sizeof(buf), nullptr, buf);
+                std::fprintf(stderr, "post program error: %s\n", buf);
+                glDeleteProgram(g_post_prog);
+                g_post_prog = 0;
+            } else {
                 g_post_u_mvp = glGetUniformLocation(g_post_prog, "u_mvp");
                 g_post_u_cur = glGetUniformLocation(g_post_prog, "u_cur");
                 g_post_u_prev = glGetUniformLocation(g_post_prog, "u_prev");
@@ -261,6 +267,11 @@ bool gfx_init(u32, u32) {
                 g_post_u_speed = glGetUniformLocation(g_post_prog, "u_speed");
             }
             glDeleteShader(pv); glDeleteShader(pf);
+        } else {
+            std::fprintf(stderr, "post shader compile failed (vs=%u fs=%u)\n",
+                         static_cast<unsigned>(pv), static_cast<unsigned>(pf));
+            if (pv) glDeleteShader(pv);
+            if (pf) glDeleteShader(pf);
         }
     }
     glEnable(GL_DEPTH_TEST);
@@ -336,7 +347,25 @@ void gfx_set_alpha(f32 alpha) { g_alpha = clampf(alpha, 0.0f, 1.0f); }
 
 void gfx_post_draw(u32 vbo, u32 cur, u32 prev, f32 keep, f32 speed,
                    const Mat4& mvp) {
-    if (!g_post_prog || !vbo) return;
+    if (!g_post_prog || !vbo) {
+        // A3-10: без post-прохода экран оставался чёрным, а HUD каждый кадр
+        // блендился поверх старого (наслоение). Логируем и даём чистое поле.
+        static bool logged = false;
+        if (!logged) {
+            std::fprintf(stderr, "post-pass unavailable: program=%u vbo=%u\n",
+                         static_cast<unsigned>(g_post_prog), static_cast<unsigned>(vbo));
+            logged = true;
+        }
+        gfx_clear();
+        return;
+    }
+    // A3-10: fullscreen quad не тестирует/не пишет глубину. Экранный depth-буфер
+    // нигде не очищается, поэтому при включённом depth-test второй кадр не
+    // проходил GL_LESS (z=0 против 0): post замирал, HUD наслаивался.
+    const GLboolean depth_was = glIsEnabled(GL_DEPTH_TEST);
+    const GLboolean blend_was = glIsEnabled(GL_BLEND);
+    glDisable(GL_DEPTH_TEST);
+    glDisable(GL_BLEND);
     glUseProgram(g_post_prog);
     glUniformMatrix4fv(g_post_u_mvp, 1, GL_FALSE, mvp.m);
     glUniform1f(g_post_u_keep, clampf(keep, 0.05f, 1.0f));
@@ -351,6 +380,12 @@ void gfx_post_draw(u32 vbo, u32 cur, u32 prev, f32 keep, f32 speed,
     glEnableVertexAttribArray(0);
     glEnableVertexAttribArray(2);
     glDrawArrays(GL_TRIANGLES, 0, 6);
+    // Восстанавливаем состояние для HUD/следующего кадра
+    if (blend_was) {
+        glEnable(GL_BLEND);
+        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    }
+    if (depth_was) glEnable(GL_DEPTH_TEST);
 }
 
 void gfx_bind_screen() { glBindFramebuffer(GL_FRAMEBUFFER, 0); }
@@ -372,7 +407,15 @@ u32 gfx_fbo_create(u32 tex, u32 w, u32 h, bool with_depth) {
     }
     const GLenum st = glCheckFramebufferStatus(GL_FRAMEBUFFER);
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
-    return (st == GL_FRAMEBUFFER_COMPLETE) ? static_cast<u32>(fbo) : 0;
+    if (st != GL_FRAMEBUFFER_COMPLETE) {
+        // A3-10: молчаливый 0 маскировал неработающий FBO
+        std::fprintf(stderr, "FBO incomplete: status=0x%04x tex=%u %ux%u depth=%d\n",
+                     static_cast<unsigned>(st), static_cast<unsigned>(tex),
+                     static_cast<unsigned>(w), static_cast<unsigned>(h),
+                     with_depth ? 1 : 0);
+        return 0;
+    }
+    return static_cast<u32>(fbo);
 }
 
 void gfx_bind_fbo(u32 fbo) { glBindFramebuffer(GL_FRAMEBUFFER, fbo); }
