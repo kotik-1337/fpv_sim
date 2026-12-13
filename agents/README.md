@@ -10,6 +10,9 @@
 | 1 | `agent1_core.md` | `include/core`, `src/core`, `sim/stepper`, `CMakeLists.txt` |
 | 2 | `agent2_physics_fc.md` | `include/physics`, `src/physics`, `include/fc`, `src/fc`, `config/` |
 | 3 | `agent3_render_world.md` | `include/render`, `src/render`, `include/world`, `src/world`, `window_sdl.cpp` |
+| 3a | `agent3a-world-terrain.md` | мир: макро-грамматика трассы, секторы, рельеф/heightfield |
+| 3b | `agent3b-world-content.md` | мир: архетипы ворот/препятствий, декорации, палитры, процедурные текстуры/atlas |
+| 3c | `agent3c-world-bake.md` | мир: общий builder-интерфейс, сборка слоёв, merged VBO, запекание коллизий, бюджеты/FPS |
 | 4 | `agent4_platform_input.md` | `platform/hid.h`, `input_emulator`, `timers`, `sim/loop.cpp` (ввод), `scripts/`, `web/` |
 | 5 | `agent5_audio_ui.md` | `include/audio`, `src/audio`, `ui/`, HUD-текст (координация с агентом 3) |
 | 6 | `agent6_qa.md` | `tests/`, `audit/`, `HANDOFF.md`, `IMPLEMENTATION_LOG.md`, `BLOCKED.md` |
@@ -29,3 +32,4 @@
 8. **Агент 7 (аудитор)** публикует находки с ID `A7-NN`, ответ даёт владелец зоны; агент 8 превращает P0/P1 в задачи бэклога.
 9. **Агент 8 (фичи)** задаёт приоритет и DoD; реализация идёт только через владельцев зон 1–5.
 10. **Агент 9 (верификатор)** после каждой выполненной задачи пересобирает native + WASM, прогоняет ctest и проверяет приложение руками; его FAIL блокирует merge.
+11. **Agent 3 координирует 3a/3b/3c**: помощники работают в отдельных worktree, не трогают файлы друг друга (см. таблицу зон), общий builder-контракт мира определяет 3c до старта 3a/3b.
