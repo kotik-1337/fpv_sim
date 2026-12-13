@@ -1,8 +1,24 @@
 #include "platform/hid_hotplug.h"
+#include "core/timer.h"
 
 #include <cstring>
 
 namespace fs {
+
+namespace {
+
+// Одно и то же физическое устройство? index не сравниваем: он меняется от
+// появления соседних устройств, а открытый handle при этом остаётся валиден.
+bool device_same(const HidDeviceInfo& a, const HidDeviceInfo& b) {
+    return a.vid == b.vid && a.pid == b.pid &&
+           std::strcmp(a.product, b.product) == 0 &&
+           std::strcmp(a.manufacturer, b.manufacturer) == 0 &&
+           std::strcmp(a.serial, b.serial) == 0;
+}
+
+HidHotplug* g_manager = nullptr;
+
+} // namespace
 
 int hid_device_compare(const HidDeviceInfo& a, const HidDeviceInfo& b) {
     if (a.vid != b.vid) return a.vid < b.vid ? -1 : 1;
@@ -30,6 +46,22 @@ void hid_devices_sort(HidDeviceInfo* list, u32 n) {
     for (u32 i = 0; i < n; ++i) list[i].index = static_cast<u8>(i);
 }
 
+HidHotplug::HidHotplug(IHidBackend* backend)
+    : backend_(backend), current_(nullptr), selected_(0), count_(0),
+      present_(false), scanned_(false), force_scan_(false), last_scan_us_(0),
+      head_(0), tail_(0) {
+    last_info_ = HidDeviceInfo{};
+    for (u32 i = 0; i < 4; ++i) {
+        events_[i].type = 0;
+        events_[i].info = HidDeviceInfo{};
+    }
+}
+
+HidHotplug::~HidHotplug() {
+    close_current();
+    if (backend_) backend_->shutdown();
+}
+
 u32 HidHotplug::enumerate(HidDeviceInfo* out, u32 max) {
     if (!backend_) return 0;
     // Бэкенд может найти больше, чем HID_DEVICES_MAX; сортируем полный
@@ -49,14 +81,101 @@ bool HidHotplug::select(u8 index) {
     const u32 n = enumerate(tmp, HID_DEVICES_MAX);
     if (index >= n) return false;
     selected_ = index;
+    // Не закрываем устройство здесь: цикл ещё держит указатель до
+    // следующего poll. Следующий poll переоткроет выбранный пульт.
+    force_scan_ = true;
     return true;
 }
 
-namespace {
+u32 HidHotplug::poll(u64 now_us, HidDeviceInfo* info) {
+    if (info) *info = HidDeviceInfo{};
+    if (!backend_) return 0;
+    const bool due = !scanned_ || force_scan_ ||
+                     now_us - last_scan_us_ >= HID_HOTPLUG_SCAN_US ||
+                     backend_->rescan_requested();
+    if (due) {
+        force_scan_ = false;
+        scanned_ = true;
+        last_scan_us_ = now_us;
+        rescan();
+    }
+    Event ev;
+    if (!pop_event(ev)) return 0;
+    if (info) *info = ev.info;
+    return ev.type;
+}
 
-HidHotplug* g_manager = nullptr;
+const char* HidHotplug::device_name() const {
+    if (last_info_.product[0]) return last_info_.product;
+    return present_ ? "hid device" : "no radio";
+}
 
-} // namespace
+void HidHotplug::rescan() {
+    HidDeviceInfo list[HID_DEVICES_MAX];
+    const u32 n = backend_->enumerate(list, HID_DEVICES_MAX);
+    const u32 filled = n < HID_DEVICES_MAX ? n : HID_DEVICES_MAX;
+    hid_devices_sort(list, filled);
+    count_ = n;
+
+    HidDeviceInfo info = HidDeviceInfo{};
+    if (filled) info = list[selected_ < filled ? selected_ : 0];
+    const bool now_present = filled > 0;
+
+    if (now_present && !present_) {
+        present_ = true;
+        last_info_ = info;
+        ensure_open();
+        push_event(HID_EVT_CONNECTED, info);
+    } else if (!now_present && present_) {
+        present_ = false;
+        push_event(HID_EVT_DISCONNECTED, last_info_);
+        close_current();
+        last_info_ = HidDeviceInfo{};
+    } else if (now_present && !device_same(info, last_info_)) {
+        // На том же месте другой пульт: сначала отключение, потом подключение.
+        push_event(HID_EVT_DISCONNECTED, last_info_);
+        close_current();
+        last_info_ = info;
+        ensure_open();
+        push_event(HID_EVT_CONNECTED, info);
+    } else if (now_present) {
+        last_info_ = info;
+        ensure_open();   // повтор, если прошлое открытие не удалось
+    }
+}
+
+void HidHotplug::ensure_open() {
+    if (current_ || count_ == 0 || !backend_) return;
+    IHid* h = backend_->open(selected_);
+    if (!h) return;
+    if (!h->open()) {
+        delete h;
+        return;
+    }
+    current_ = h;
+}
+
+void HidHotplug::close_current() {
+    if (!current_) return;
+    current_->close();
+    delete current_;
+    current_ = nullptr;
+}
+
+void HidHotplug::push_event(u32 type, const HidDeviceInfo& info) {
+    const u32 next = (tail_ + 1) & 3u;
+    if (next == head_) head_ = (head_ + 1) & 3u;   // переполнение: старейшее теряется
+    events_[tail_].type = type;
+    events_[tail_].info = info;
+    tail_ = next;
+}
+
+bool HidHotplug::pop_event(Event& out) {
+    if (head_ == tail_) return false;
+    out = events_[head_];
+    head_ = (head_ + 1) & 3u;
+    return true;
+}
 
 void hid_hotplug_init() {
     if (g_manager) return;
@@ -68,6 +187,8 @@ void hid_hotplug_shutdown() {
     g_manager = nullptr;
 }
 
+IHid* hid_hotplug_input() { return g_manager ? g_manager->current() : nullptr; }
+
 u32 hid_enumerate(HidDeviceInfo* out, u32 max) {
     if (!g_manager) return 0;
     return g_manager->enumerate(out, max);
@@ -75,6 +196,18 @@ u32 hid_enumerate(HidDeviceInfo* out, u32 max) {
 
 bool hid_select_device(u8 index) {
     return g_manager ? g_manager->select(index) : false;
+}
+
+u32 hid_poll_events(HidDeviceInfo* info) {
+    if (info) *info = HidDeviceInfo{};
+    if (!g_manager) return 0;
+    return g_manager->poll(timer_now_us(), info);
+}
+
+bool hid_connected() { return g_manager && g_manager->connected(); }
+
+const char* hid_device_name() {
+    return g_manager ? g_manager->device_name() : "no radio";
 }
 
 } // namespace fs

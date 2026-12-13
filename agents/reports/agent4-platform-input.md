@@ -290,3 +290,31 @@ Hot reload, проверенный прогоном `--loc=watch.loc --loc-watch
   `web/shell.html` синхронизирует список после `getDevices`/`requestDevice`/`disconnect`.
   `tests/test_hid.cpp`: сортировка/index/лимит max, стабильность равных ключей, выбор устройства.
   `.\scripts\build_native.ps1` → 34/34, `.\scripts\build_wasm.ps1` → exit 0.
+- **A4-15 (commit `A4-15: hid: ...`)**: API `HidEventType` (`HID_EVT_CONNECTED = 1`,
+  `HID_EVT_DISCONNECTED = 2`: 0 зарезервирован под «нет события»), `hid_poll_events`,
+  `hid_connected`, `hid_device_name`. `HidHotplug` владеет открытым `IHid` пульта: connect → open,
+  disconnect → close/delete, замена устройства → DISCONNECTED+CONNECTED в очереди; резервный скан
+  раз в 500 мс (`HID_HOTPLUG_SCAN_US`), событие ОС (`IHidBackend::rescan_requested`) обходит интервал.
+  Windows: `WM_DEVICECHANGE` ловит message-only окно внутри HID-слоя (`RegisterDeviceNotificationW`),
+  а не `window_sdl.cpp`: файл окна принадлежит Agent 3 (зона), а SDL-насос и так диспетчеризует чужие
+  окна в их WndProc; плюс 500 мс-скан как гарантия. WebHID: `navigator.hid` connect/disconnect →
+  синхронизация таблицы → `fs_hid_rescan`. Linux: периодический скан (задание разрешает вместо inotify).
+  `sim/loop.cpp`: `init_input()` (пульт из менеджера, иначе fallback gamepad → эмулятор),
+  `update_input_hotplug()` раз в кадр (disconnect: `g_input.clear()` + нейтраль + fallback;
+  connect: открытый пульт), статус в заголовке окна; `InputPipeline`/replay не менялись.
+  `tests/test_hid.cpp`: state machine connect/disconnect/reconnect, 500 мс-гейт и hint,
+  замена устройства (2 события), 10 циклов без утечек (live 0, opens = closes = 10).
+
+### [DONE]
+
+- **Сборка:** `.\scripts\build_native.ps1` → exit 0, ctest **34/34 passed** (включая `test_hid` с
+  6 новыми сценариями); `.\scripts\build_wasm.ps1` → exit 0 (ace.wasm 672.7 KB).
+- **Браузер:** страница `http://127.0.0.1:8766/index.html` (порт 8765 был занят чужим старым
+  сервером) — приложение крутится, JS-исключений нет; экспорты `_fs_hid_devices_clear/_fs_hid_device/
+  _fs_hid_rescan/_fs_hid_scratch` доступны, синтетический вызов таблицы устройств прошёл без ошибок.
+- **Ручной smoke:** `build\ace.exe --bench=1 --no-vsync` без пульта → `[sim] input: keyboard-emulator`,
+  BENCH-строка напечатана, падения нет (hot plug-скан каждые 500 мс работает).
+- **Файлы:** `include/platform/hid.h`, `include/platform/hid_hotplug.h` (новый),
+  `src/platform/hid_hotplug.cpp` (новый), `src/platform/hid_win.cpp`, `src/platform/hid_linux.cpp`,
+  `src/platform/hid_web.cpp`, `src/sim/loop.cpp`, `web/shell.html`, `tests/test_hid.cpp`, этот отчёт.
+- **Ветка:** `agent/agent4-platform-input/A4-15-hotplug-devices`.

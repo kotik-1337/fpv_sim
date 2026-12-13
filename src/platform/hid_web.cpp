@@ -138,6 +138,11 @@ public:
         (void)index;
         return hid_create_web();   // очередь WebHID + внутренний fallback
     }
+    bool rescan_requested() override {
+        const bool r = g_web_rescan;
+        g_web_rescan = false;
+        return r;
+    }
 };
 
 } // namespace

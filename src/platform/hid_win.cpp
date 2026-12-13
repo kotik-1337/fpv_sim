@@ -8,6 +8,7 @@
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <windows.h>
+#include <dbt.h>
 #include <hidsdi.h>
 #include <hidpi.h>
 #include <setupapi.h>
@@ -216,6 +217,41 @@ HANDLE open_index(u8 index) {
                        OPEN_EXISTING, FILE_FLAG_OVERLAPPED, nullptr);
 }
 
+// A4-15: WM_DEVICECHANGE без правки window_sdl.cpp (его зона — Agent 3).
+// Message-only окно живёт в HID-слое; SDL_PollEvent диспетчеризует сообщения
+// чужих окон в их WndProc, поэтому событие доходит до g_rescan_flag.
+// Если окно/сообщения недоступны, остаётся резервный скан раз в 500 мс.
+HWND g_notify_wnd = nullptr;
+bool g_rescan_flag = false;
+
+LRESULT CALLBACK notify_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
+    if (msg == WM_DEVICECHANGE &&
+        (wp == DBT_DEVICEARRIVAL || wp == DBT_DEVICEREMOVECOMPLETE ||
+         wp == DBT_DEVNODES_CHANGED)) {
+        g_rescan_flag = true;
+    }
+    return DefWindowProcW(h, msg, wp, lp);
+}
+
+void ensure_notify_window() {
+    if (g_notify_wnd) return;
+    WNDCLASSW wc;
+    std::memset(&wc, 0, sizeof(wc));
+    wc.lpfnWndProc = notify_proc;
+    wc.hInstance = GetModuleHandleW(nullptr);
+    wc.lpszClassName = L"fs_hid_notify";
+    RegisterClassW(&wc);   // повторная регистрация безопасна
+    g_notify_wnd = CreateWindowExW(0, L"fs_hid_notify", L"", 0, 0, 0, 0, 0,
+                                   HWND_MESSAGE, nullptr, wc.hInstance, nullptr);
+    if (!g_notify_wnd) return;
+    DEV_BROADCAST_DEVICEINTERFACE_W filter;
+    std::memset(&filter, 0, sizeof(filter));
+    filter.dbcc_size = sizeof(filter);
+    filter.dbcc_devicetype = DBT_DEVTYP_DEVICEINTERFACE;
+    HidD_GetHidGuid(&filter.dbcc_classguid);
+    RegisterDeviceNotificationW(g_notify_wnd, &filter, DEVICE_NOTIFY_WINDOW_HANDLE);
+}
+
 // A4-09: неблокирующее чтение 64-байтных отчётов через overlapped ReadFile.
 // Timestamp — QPC сразу после чтения (ТЗ §6.11), в микросекундах.
 class WinHid final : public IHid {
@@ -308,6 +344,18 @@ public:
         return n;
     }
     IHid* open(u8 index) override { return new WinHid(index); }
+    bool rescan_requested() override {
+        ensure_notify_window();
+        const bool r = g_rescan_flag;
+        g_rescan_flag = false;
+        return r;
+    }
+    void shutdown() override {
+        if (g_notify_wnd) {
+            DestroyWindow(g_notify_wnd);
+            g_notify_wnd = nullptr;
+        }
+    }
 };
 
 } // namespace

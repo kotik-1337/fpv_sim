@@ -117,6 +117,18 @@ var Module = {
     return;
   }
 
+  // A4-15: подключение/отключение на ходу. Браузер шлёт события, список
+  // устройств в C обновляется, hot plug-менеджер в wasm пересканирует.
+  navigator.hid.addEventListener('connect', function (e) {
+    attach(e.device);
+    syncDevicesSoon();
+  });
+  navigator.hid.addEventListener('disconnect', function (e) {
+    attached = attached.filter(function (d) { return d !== e.device; });
+    setLabel('WebHID: пульт отключён');
+    syncDevicesSoon();
+  });
+
   // Ранее разрешённые устройства открываются без жеста.
   navigator.hid.getDevices().then(function (list) {
     list.forEach(attach);

@@ -268,6 +268,7 @@ class FakeBackend final : public IHidBackend {
 public:
     HidDeviceInfo devices[4];
     u32 count = 0;
+    bool hint = false;                 // «ОС сообщила об изменении»
     u32 live = 0, opens = 0, closes = 0;
 
     u32 enumerate(HidDeviceInfo* out, u32 max) override {
@@ -280,6 +281,11 @@ public:
     IHid* open(u8 index) override {
         (void)index;
         return new FakeRadio(live, opens, closes);
+    }
+    bool rescan_requested() override {
+        const bool h = hint;
+        hint = false;
+        return h;
     }
 
     void add(const char* product, const char* serial = "") {
@@ -343,6 +349,93 @@ static void test_select_device() {
     CHECK(hp.selected() == 0);
 }
 
+// A4-15: connect → disconnect → reconnect; повторный скан без изменений
+// не порождает событий и не переоткрывает устройство.
+static void test_hotplug_state_machine() {
+    FakeBackend b;
+    HidHotplug hp(&b);
+    HidDeviceInfo info{};
+    CHECK(hp.poll(0, &info) == 0);              // устройств нет
+    b.add("Pocket", "S1");
+    CHECK(hp.poll(1000000, &info) == HID_EVT_CONNECTED);
+    CHECK(std::strcmp(info.product, "Pocket") == 0);
+    CHECK(hp.connected());
+    CHECK(hp.current() != nullptr);
+    CHECK(b.live == 1 && b.opens == 1 && b.closes == 0);
+
+    CHECK(hp.poll(2000000, &info) == 0);        // без изменений
+    CHECK(hp.poll(3000000, &info) == 0);
+    CHECK(b.opens == 1);                        // повторно не открываем
+
+    b.count = 0;                               // пульт выключили
+    CHECK(hp.poll(3500000, &info) == HID_EVT_DISCONNECTED);
+    CHECK(std::strcmp(info.product, "Pocket") == 0);   // последнее известное имя
+    CHECK(!hp.connected());
+    CHECK(hp.current() == nullptr);
+    CHECK(b.live == 0 && b.closes == 1);
+
+    b.add("Pocket", "S1");                     // включили снова
+    CHECK(hp.poll(4000000, &info) == HID_EVT_CONNECTED);
+    CHECK(hp.connected());
+    CHECK(b.opens == 2 && b.live == 1);
+}
+
+// A4-15: резервный скан не чаще 500 мс; событие ОС (hint) обходит интервал.
+static void test_hotplug_scan_interval() {
+    FakeBackend b;
+    HidHotplug hp(&b);
+    HidDeviceInfo info{};
+    CHECK(hp.poll(0, &info) == 0);
+    b.add("Pocket");
+    CHECK(hp.poll(100000, &info) == 0);         // 100 мс после скана — рано
+    CHECK(hp.poll(499999, &info) == 0);
+    CHECK(hp.poll(500000, &info) == HID_EVT_CONNECTED);
+
+    b.count = 0;
+    b.hint = true;                             // WM_DEVICECHANGE / WebHID disconnect
+    CHECK(hp.poll(600000, &info) == HID_EVT_DISCONNECTED);
+}
+
+// A4-15: на месте одного пульта появился другой: сначала отключение,
+// затем подключение (оба события из очереди).
+static void test_hotplug_device_replaced() {
+    FakeBackend b;
+    HidHotplug hp(&b);
+    HidDeviceInfo info{};
+    b.add("Pocket", "S1");
+    CHECK(hp.poll(0, &info) == HID_EVT_CONNECTED);
+    b.remove(0);
+    b.add("Boxer", "S2");
+    CHECK(hp.poll(600000, &info) == HID_EVT_DISCONNECTED);
+    CHECK(std::strcmp(info.product, "Pocket") == 0);
+    CHECK(hp.poll(600000, &info) == HID_EVT_CONNECTED);
+    CHECK(std::strcmp(info.product, "Boxer") == 0);
+    CHECK(hp.connected());
+    CHECK(b.live == 1 && b.opens == 2 && b.closes == 1);
+}
+
+// A4-15: 10 циклов connect/disconnect не оставляют живых IHid и не
+// теряют открытия/закрытия.
+static void test_hotplug_no_leaks() {
+    FakeBackend b;
+    HidHotplug hp(&b);
+    HidDeviceInfo info{};
+    u64 now = 0;
+    for (u32 i = 0; i < 10; ++i) {
+        b.add("Pocket");
+        CHECK(hp.poll(now, &info) == HID_EVT_CONNECTED);
+        b.count = 0;
+        now += 600000;
+        CHECK(hp.poll(now, &info) == HID_EVT_DISCONNECTED);
+        now += 600000;
+    }
+    CHECK(b.live == 0);
+    CHECK(b.opens == 10);
+    CHECK(b.closes == 10);
+    CHECK(!hp.connected());
+    CHECK(hp.current() == nullptr);
+}
+
 int main() {
     test_crsf_parse();
     test_spsc_order_loss();
@@ -356,6 +449,10 @@ int main() {
     test_pipeline_nearest();
     test_enumerate_sort();
     test_select_device();
+    test_hotplug_state_machine();
+    test_hotplug_scan_interval();
+    test_hotplug_device_replaced();
+    test_hotplug_no_leaks();
     if (failures) {
         std::printf("test_hid: FAILED (%d)\n", failures);
         return 1;
