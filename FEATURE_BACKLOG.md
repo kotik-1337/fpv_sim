@@ -104,6 +104,7 @@
 | A8-11 | A9-05 | DOC | P9-postMVP | DONE | P1 | A8 | эпик A9-05 в бэклоге с DoD и владельцами | PR #7, `d4111c8` | — |
 | A8-12 | A9-06 | DOC | P9-postMVP | DONE | P2 | A8 | `docs/features/camera-fov.md` + подзадачи A9-06 | PR #8, `682607a` | — |
 | A7-10 | A7 | DOC | P9-postMVP | DONE | P2 | A7 | документационный аудит опубликован (40 находок A7-100+) | `audit/2026-12-13_13-41-21/report.md`, ветка `agent/agent7-auditor/A7-docs-deep-audit`; в main не влит | — |
+| A8-13 | A8 | DOC | P9-postMVP | DONE | P1 | A8 | Docs-overhaul по A7-10: 37 находок закрыто полностью, 3 частично (A7-122 → A1-08, A7-129, A7-133); бэклог реструктурирован; A9-07 вписан в ТЗ §6.7 | PR #14, `4b1db70` | — |
 
 > **A7-10 — alias-строка (A7-124):** документационный аудит ранее упоминался под ID `A7-09`, который занят yaw-аудитом. `A7-09` остаётся за yaw-аудитом (см. §2.4), docs-аудит ведётся как `A7-10`.
 
@@ -122,9 +123,7 @@
 
 ### 2.3. IN PROGRESS
 
-| ID | Parent | Type | Phase | Status | Prio | Owner | DoD | Evidence | Blocked by |
-|---|---|---|---|---|---|---|---|---|---|
-| A8-13 | A8 | DOC | P9-postMVP | IN PROGRESS | P1 | A8 | Docs-overhaul: A7 P0/P1 закрыты, бэклог реструктурирован, A9-07 вписан в ТЗ | ветка `agent/agent8-features/A8-13-docs-overhaul` | — |
+Нет активных строк.
 
 WIP-лимит: ≤ 4 строк одновременно.
 
