@@ -130,23 +130,85 @@ struct GateSpec {
 };
 GateSpec gate_archetype_spec(u16 archetype);
 
-// ── A3-33: движок правил размещения ──────────────────────────────────
+// ── A3-33/A3-38: движок правил размещения ────────────────────────────
 // Каждый объект появляется из правила с якорем и маской; rng выбирает
-// только вариант внутри правила. Якоря:
-//   ZONE  — открытая зона/площадка сектора (start plaza),
-//   GRID  — регулярная сетка модулей (sweeper),
-//   BAY   — ряды вдоль трассы (chicane),
-//   RIDGE — линия хребта/склона (elevation),
-//   CLUSTER — центр композиции (hero).
+// только вариант внутри правила. Набор анкоров совпадает с перечислением
+// `place` схемы .loc (docs/locations/loc-dsl-guide.md §3.6):
+//   floor · ceiling · wall · grid · bay · stand · ridge · corner ·
+//   track · platform (+ zone/cluster как служебные маски композиций).
+// Порядок первых пяти значений зафиксирован (журнал/статистика A3-33),
+// новые анкоры добавляются в конец.
 enum PropAnchor : u8 {
-    PROP_ANCHOR_ZONE = 0,
-    PROP_ANCHOR_GRID,
-    PROP_ANCHOR_BAY,
-    PROP_ANCHOR_RIDGE,
-    PROP_ANCHOR_CLUSTER,
+    PROP_ANCHOR_ZONE = 0,   // именованная зона/площадка
+    PROP_ANCHOR_GRID,       // регулярная сетка модулей
+    PROP_ANCHOR_BAY,        // ряды/парковочные места
+    PROP_ANCHOR_RIDGE,      // линия хребта/склона
+    PROP_ANCHOR_CLUSTER,    // центр композиции (hero)
+    PROP_ANCHOR_FLOOR,      // плоскость пола/земли
+    PROP_ANCHOR_CEILING,    // плоскость потолка (свисает вниз)
+    PROP_ANCHOR_WALL,       // стена/граница арены (нормаль внутрь)
+    PROP_ANCHOR_CORNER,     // углы пространства
+    PROP_ANCHOR_STAND,      // ярус трибуны
+    PROP_ANCHOR_TRACK,      // полоса вдоль трассы
+    PROP_ANCHOR_PLATFORM,   // ровная площадка на рельефе
     PROP_ANCHOR_COUNT
 };
 const char* prop_anchor_name(u8 anchor);
+
+// Поверхность анкера: определяет, как объект «садится» на якорь.
+enum AnchorSurface : u8 {
+    ANCHOR_SURFACE_FLOOR = 0,   // стоит на полу/земле/ярусе
+    ANCHOR_SURFACE_CEILING,     // крепится к потолку
+    ANCHOR_SURFACE_WALL,        // крепится к стене
+    ANCHOR_SURFACE_FREE        // свободная точка в объёме
+};
+
+// Реестр анкеров: имя, поверхность, обязательный зазор и радиус пятна.
+// Эти данные читают движок размещения и валидатор .loc (A3-31).
+struct AnchorSpec {
+    const char* name;
+    u8 surface;     // AnchorSurface
+    f32 clearance;  // обязательный зазор до соседей/стен, м
+    f32 radius;     // радиус пятна якоря, м
+};
+const AnchorSpec& anchor_spec(u8 anchor);
+
+// Границы пространства локации: пол/потолок/стена/трибуны. Для open-мира
+// потолок и трибуны отсутствуют (флаги), стена = граница арены; для
+// garage/stadium границы задаёт DSL (A3-52) или тест.
+constexpr u8 SPACE_HAS_CEILING = 0x1;
+constexpr u8 SPACE_HAS_WALLS   = 0x2;
+constexpr u8 SPACE_HAS_STANDS  = 0x4;
+
+struct SpaceBounds {
+    f32 floor_z;
+    f32 ceiling_z;
+    f32 wall_radius;
+    f32 stand_r0;
+    f32 stand_r1;
+    f32 stand_h;   // высота яруса
+    u8 flags;
+};
+
+// Границы текущего мира: арена как стена, потолка/трибун в open-мире нет
+// (их включат архетипы parking/stadium, A3-44/A3-48).
+SpaceBounds space_bounds_from_track(const Track& track);
+
+// Кадр анкера: точка, нормаль наружу из поверхности и касательная.
+struct AnchorFrame {
+    Vec3 p;
+    Vec3 normal;
+    Vec3 tangent;
+    u8 surface;   // AnchorSurface
+};
+
+// Предлагает точку анкера от seed-точки (детерминированно, без rng).
+// false = анкер недоступен в этих границах (ceiling без потолка и т.п.).
+bool anchor_frame(u8 anchor, const SpaceBounds& space, Vec3 seed, Vec3 track_t,
+                  AnchorFrame& out);
+
+// Маска допустимой области анкера: точка p принадлежит поверхности/пятну.
+bool anchor_allowed(u8 anchor, const SpaceBounds& space, Vec3 p);
 
 // Иерархия композиции (правило 1-3-9): hero/supporting/filler.
 enum PropTier : u8 {
@@ -168,6 +230,7 @@ struct PlacementStats {
     u32 rejected_slope;      // склон/посадка
     u32 rejected_poisson;    // минимальная дистанция / пересечение OBB
     u32 rejected_arena;      // за ареной или в стартовой зоне
+    u32 rejected_mask;       // точка вне маски/границ анкера
     u32 rejected_budget;    // вершины/лимит Track
     u32 anchors;             // всего якорных слотов
     u32 clusters;            // композиций hero/supporting/filler

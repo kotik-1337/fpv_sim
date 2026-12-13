@@ -33,13 +33,21 @@ DroneProfile drone_profile_default() {
     p.batt_c1 = BATT_C1;
     p.idle_rpm = IDLE_TARGET_RPM;
     p.fc = fc_config_default();
+    // A2-15: по умолчанию пульт не откалиброван (файла калибровки нет).
+    p.radio_cal = cal_default();
+    p.radio_cal_valid = false;
     return p;
 }
 
 void drone_profile_apply(const DroneProfile& p) {
     g_current = p;
-    physics_params_set(p);
-    fc_set_pid(&p.fc);
+    // A2-15: невалидная калибровка не должна включать управление пультом.
+    if (g_current.radio_cal_valid && !cal_validate(g_current.radio_cal)) {
+        g_current.radio_cal = cal_default();
+        g_current.radio_cal_valid = false;
+    }
+    physics_params_set(g_current);
+    fc_set_pid(&g_current.fc);
 }
 
 const DroneProfile& drone_profile_current() { return g_current; }

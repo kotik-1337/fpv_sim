@@ -20,7 +20,9 @@ namespace fs {
 // Ошибки несут файл:строку и причину (LocError).
 //
 // Детерминизм: loc_hash() хэширует поля побитно (FNV-1a64), без padding
-// структур и без зависимости от порядка объявления секций.
+// структур. Порядок объявления не влияет для именованных множеств
+// (zone/anchor/pin: хэшируются в каноническом порядке по имени) и влияет
+// для последовательностей (rule/gate/sector: порядок применения и маршрута).
 
 constexpr u32 LOC_SCHEMA_VERSION = 1;
 
@@ -37,12 +39,17 @@ constexpr u32 LOC_MAX_ZONES   = 16;
 constexpr u32 LOC_MAX_RULES   = 24;
 constexpr u32 LOC_MAX_ANCHORS = 16;
 constexpr u32 LOC_MAX_SECTORS = 8;
-constexpr u32 LOC_MAX_GATES   = 64;
+constexpr u32 LOC_MAX_GATES   = 100;   // == лимит Gate в Track (§5.9)
 constexpr u32 LOC_MAX_PINS    = 16;
 constexpr u32 LOC_MAX_LINT    = 32;
 
 constexpr u32 LOC_RULE_COUNT_MAX   = 400;  // бюджет пропсов на локацию
 constexpr u32 LOC_SECTOR_THEME_MAX = 4;    // число палитр секторов (3e)
+constexpr u32 LOC_MATERIAL_NAME_COUNT = 16;  // == WORLD_MAT_TILE_COUNT (3e)
+constexpr u32 LOC_KIT_NAME_COUNT = 3;        // зарегистрированные модульные киты
+
+// Предел «разумного» числа в свободных координатах (м/град): защита от inf.
+constexpr f32 LOC_NUM_MAX = 1.0e6f;
 
 // ── Архетипы локаций ──────────────────────────────────────────────────
 enum LocArchetype : u32 {
@@ -100,15 +107,15 @@ struct LocZone {
     f32 floor;
     f32 ceiling;
     u32 overlap;          // 1 = пересечение с другими зонами разрешено
-    char theme[LOC_TAG_MAX];
-    char tag[LOC_TAG_MAX];
+    char theme[LOC_TAG_MAX];   // свободная метка стиля (пользовательский тег)
+    char tag[LOC_TAG_MAX];     // роль зоны (spawn/ramp/…): свободная метка
     u32 line;
 };
 
 // Правило размещения пропсов (исполняет 3b / A3-38).
 struct LocRule {
     char name[LOC_IDENT_MAX];
-    char kit[LOC_IDENT_MAX];
+    char kit[LOC_IDENT_MAX];      // свободное имя пропс-кита (реестр A3-41/45/49)
     u32 count;
     u32 place;            // LocPlace
     char zone[LOC_IDENT_MAX];      // пусто = вся арена
@@ -131,10 +138,10 @@ struct LocAnchor {
 };
 
 struct LocSector {
-    char name[LOC_IDENT_MAX];
+    char name[LOC_IDENT_MAX];     // уникально
     f32 from, to;         // нормированная длина трассы [0,1]
-    char style[LOC_IDENT_MAX];
-    i32 palette;          // -1 = наследовать у архетипа
+    char style[LOC_IDENT_MAX];    // тип ворот или пусто (свободная метка запрещена)
+    i32 palette;          // -1 = наследовать у архетипа (можно задать явно)
     u32 line;
 };
 
@@ -143,11 +150,13 @@ struct LocGate {
     f32 at;                       // позиция вдоль трассы, м (как в примере спеки)
     f32 height;                   // высота центра проёма над полом/трассой, м
     f32 size_w, size_h;           // габариты проёма, м
-    f32 angle;                    // наклон (dive), град
+    f32 angle;                    // наклон, град: только dive, 20..40
     char anchor[LOC_IDENT_MAX];   // пусто = якорь не задан
     u32 line;
 };
 
+// Резерв схемы 1: точка хранится и хэшируется, но в генерации мира не
+// участвует (задел под ручные исключения/редактор).
 struct LocPin {
     char name[LOC_IDENT_MAX];
     Vec3 pos;
@@ -212,6 +221,7 @@ struct LocationDesc {
     f32 min_gate_spacing;
     f32 max_turn_deg;
     f32 climb_max_deg;
+    f32 track_length;     // длина трассы, м; 0 = неизвестна (gate.at не сверяется)
 
     u32 source_lines;     // для диагностики/лога
 };
@@ -273,6 +283,9 @@ const char* loc_archetype_name(u32 archetype);
 const char* loc_terrain_mode_name(u32 mode);
 const char* loc_lighting_mode_name(u32 mode);
 const char* loc_place_name(u32 place);
+// Реестры имён (порядок фиксирован): материал = WorldMaterial (3e), кит = kit_defaults.
+const char* loc_material_name(u32 index);   // nullptr вне [0, LOC_MATERIAL_NAME_COUNT)
+const char* loc_kit_name(u32 index);        // nullptr вне [0, LOC_KIT_NAME_COUNT)
 
 // ── Lint (A3-31): стиль-предупреждения, не блокируют загрузку ─────────
 enum LocLintLevel : u32 {

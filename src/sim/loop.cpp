@@ -6,6 +6,7 @@
 #include "core/constants.h"
 #include "core/math.h"
 #include "platform/hid.h"
+#include "platform/hid_hotplug.h"
 #include "platform/input_queue.h"
 #include "platform/mouse.h"
 #include "fc/fc_api.h"
@@ -23,6 +24,8 @@
 #include "ui/ui.h"
 #include "sim/autotune.h"
 #include "config/drone_profile.h"
+#include "config/radio_calibration.h"
+#include "ui/calibration.h"
 #include "audio/synth.h"
 #include <SDL.h>
 #include <SDL_opengl.h>
@@ -55,6 +58,7 @@ u32 g_scene_tex[2] = {0,0}, g_scene_fbo[2] = {0,0}, g_post_vbo = 0;
 u32 g_frame_idx = 0;
 u32 g_bench_seconds = 0;
 IHid* g_hid = nullptr;
+IHid* g_fallback = nullptr;   // A4-15: наш запасной источник (gamepad → эмулятор)
 StickSample g_sample{};
 // A4-05: HID-выборка с timestamp кладётся в SPSC-очередь, а физический шаг
 // забирает из неё ближайший по времени образец (ТЗ §6.1). Потребитель один —
@@ -81,6 +85,8 @@ WorldVertex g_world_verts[MAX_VERTS];
 WorldBuilder g_world_builder;
 bool g_world_active = false;   // true = мир A9-07, false = старый fallback
 bool g_radio_connected = false;   // A4-04: источник ввода — не клавиатурный эмулятор
+char g_radio_status[96] = {0};    // A4-15: последнее событие пульта для заголовка
+u64 g_radio_status_until = 0;
 Vec3 g_spawn = {0.0f, 0.0f, 1.0f};
 Quat g_spawn_q = {1.0f, 0.0f, 0.0f, 0.0f};
 
@@ -104,10 +110,25 @@ FCInput make_fc_input(const BodyState& s, u32 tick) {
         in.gyro[a] = (a == 0) ? s.w.x : ((a == 1) ? s.w.y : s.w.z);
     }
     // CRSF/EdgeTX classic: CH1=Roll, CH2=Pitch, CH3=Throttle, CH4=Yaw (Mode 2).
-    in.rc[0] = static_cast<f32>(g_sample.ch[2] - 1000) / 1000.0f;  // throttle
-    in.rc[1] = static_cast<f32>(g_sample.ch[0] - 1500) / 500.0f;  // roll
-    in.rc[2] = static_cast<f32>(g_sample.ch[1] - 1500) / 500.0f;  // pitch
-    in.rc[3] = static_cast<f32>(g_sample.ch[3] - 1500) / 500.0f;  // yaw
+    // A2-15: к реальному пульту применяется сохранённая калибровка; без неё
+    // пульт не управляет (гейт; экран калибровки — A5-25). Клавиатурный
+    // эмулятор уже отдаёт нормированные 1000..2000 — его не калибруем.
+    const DroneProfile& prof = drone_profile_current();
+    if (g_radio_connected && !prof.radio_cal_valid && !g_replay_playing) {
+        in.rc[0] = in.rc[1] = in.rc[2] = in.rc[3] = 0.0f;   // нейтраль до калибровки
+    } else if ((g_radio_connected || g_replay_playing) && prof.radio_cal_valid) {
+        f32 rc[CAL_AXES];
+        cal_apply(prof.radio_cal, g_sample, rc);
+        in.rc[0] = rc[CAL_THROTTLE];
+        in.rc[1] = rc[CAL_ROLL];
+        in.rc[2] = rc[CAL_PITCH];
+        in.rc[3] = rc[CAL_YAW];
+    } else {
+        in.rc[0] = static_cast<f32>(g_sample.ch[2] - 1000) / 1000.0f;  // throttle
+        in.rc[1] = static_cast<f32>(g_sample.ch[0] - 1500) / 500.0f;  // roll
+        in.rc[2] = static_cast<f32>(g_sample.ch[1] - 1500) / 500.0f;  // pitch
+        in.rc[3] = static_cast<f32>(g_sample.ch[3] - 1500) / 500.0f;  // yaw
+    }
     in.vbat = s.vbat;
     for (u32 i = 0; i < 4; ++i) in.rpm[i] = s.motor[i].rpm();
     in.armed = g_armed ? 1u : 0u;
@@ -147,35 +168,75 @@ void sample_neutral(StickSample& s) {
     for (u32 i = 4; i < 8; ++i) s.ch[i] = 1500;
 }
 
-// A4-04: источник стиков по приоритету: реальный пульт (raw HID) → SDL
-// Gamepad → клавиатурный эмулятор. FCInput не меняется: каждый источник
-// отдаёт StickSample в порядке CRSF Mode 2. radio=true только для не-эмулятора.
-IHid* create_input(bool& radio) {
-    radio = false;
-    IHid* h = nullptr;
-#ifdef __EMSCRIPTEN__
-    h = hid_create_web();   // A4-03: WebHID + внутренний Gamepad/клавиатура
-#else
-    h = hid_create_native();
-#endif
+// A4-15: fallback-цепочка (SDL Gamepad → клавиатурный эмулятор) остаётся во
+// владении главного цикла; пультом владеет hot plug-менеджер (hid_hotplug).
+IHid* create_fallback_input() {
+    IHid* h = hid_create_fallback();
     if (h && !h->open()) {
         delete h;
         h = nullptr;
     }
     if (!h) {
-        h = hid_create_fallback();
-        if (h && !h->open()) {
-            delete h;
-            h = nullptr;
-        }
-    }
-    if (h) {
-        radio = true;
-    } else {
         h = hid_create_emulator();
         if (h) h->open();
     }
     return h;
+}
+
+void set_radio_status(const char* what, const HidDeviceInfo& info) {
+    const char* name = info.product[0] ? info.product : "hid";
+    std::snprintf(g_radio_status, sizeof(g_radio_status), "%s %s", what, name);
+    g_radio_status_until = timer_now_us() + 5000000ull;
+}
+
+// A4-15: начальный ввод: пульт из hot plug-менеджера, иначе fallback.
+// Вызывается после инициализации окна (fallback использует SDL).
+void init_input() {
+    hid_hotplug_init();
+    HidDeviceInfo info{};
+    hid_poll_events(&info);
+    if (hid_connected()) {
+        g_hid = hid_hotplug_input();
+        g_radio_connected = true;
+        set_radio_status("radio:", info);
+    }
+    if (!g_hid) {
+        g_fallback = create_fallback_input();
+        g_hid = g_fallback;
+    }
+    if (g_hid) std::fprintf(stderr, "[sim] input: %s\n", g_hid->name());
+}
+
+// A4-15: hot plug раз в кадр. Событие только уведомляет: состояние ввода
+// всегда перечитывается из менеджера. При отключении очередь ввода
+// очищается, стики уходят в нейтраль до первого образца fallback.
+void update_input_hotplug() {
+    HidDeviceInfo info{};
+    const u32 ev = hid_poll_events(&info);
+    if (!ev) return;
+    if (ev == HID_EVT_DISCONNECTED) {
+        g_input.clear();
+        sample_neutral(g_sample);
+        set_radio_status("radio off", info);
+    } else {
+        set_radio_status("radio on", info);
+    }
+    g_radio_connected = hid_connected();
+    if (g_radio_connected) {
+        if (IHid* h = hid_hotplug_input()) g_hid = h;
+    } else {
+        if (!g_fallback) g_fallback = create_fallback_input();
+        g_hid = g_fallback;
+    }
+}
+
+// A4-15: пульт принадлежит менеджеру, fallback — циклу; удаляем каждого
+// владельца ровно один раз.
+void shutdown_input() {
+    hid_hotplug_shutdown();
+    g_hid = nullptr;
+    delete g_fallback;
+    g_fallback = nullptr;
 }
 
 // A4-14: подпись файла локации для hot reload. Берём mtime+size: секундной
@@ -302,6 +363,11 @@ static void sim_frame() {
 
     // A4-14: hot reload `.loc` в dev-режиме (--loc-watch).
     if (g_loc_watch) maybe_reload_location(now);
+
+    // A4-15: hot plug пульта до UI и физики: disconnect → нейтраль/fallback,
+    // connect → открытый пульт (replay ввод не использует, но состояние
+    // обновляется для индикации).
+    update_input_hotplug();
 
     const u64 render_start = now;
     u32 win_w = 1280, win_h = 720;
@@ -510,6 +576,10 @@ static void sim_frame() {
             const size_t n = std::strlen(title);
             std::snprintf(title + n, sizeof(title) - n, " | %s", g_loc_status);
         }
+        if (g_radio_status[0] && now < g_radio_status_until) {
+            const size_t n = std::strlen(title);
+            std::snprintf(title + n, sizeof(title) - n, " | %s", g_radio_status);
+        }
         platform_window_set_title(title);
         g_hud_start = now;
         g_frames = 0;
@@ -594,12 +664,23 @@ void sim_run() {
     // TASK-12: fullscreen quad в NDC + два FBO для feedback blur
     create_frame_gl();
     hud_init();
-    drone_profile_apply(drone_profile_default());   // загрузка профиля 5" + PID
+    // A2-15: профиль 5" + PID + сохранённая калибровка пульта. Нет калибровки →
+    // реальный пульт не управляет до калибровки (гейт; UI-экран — A5-25).
+    {
+        DroneProfile profile = drone_profile_default();
+        profile.radio_cal_valid = radio_cal_load(profile.radio_cal);
+        drone_profile_apply(profile);
+        if (profile.radio_cal_valid) {
+            std::fprintf(stderr, "[radio] калибровка загружена: %s\n", radio_cal_path());
+        } else {
+            std::fprintf(stderr, "[radio] калибровки нет (%s): пульт не управляет до калибровки\n",
+                         radio_cal_path());
+        }
+    }
     audio_init();                                   // TASK-13 (может упасть без жеста — не фатально)
     phys_reset(g_spawn, g_spawn_q);
     sample_neutral(g_sample);
-    g_hid = create_input(g_radio_connected);
-    if (g_hid) std::fprintf(stderr, "[sim] input: %s\n", g_hid->name());
+    init_input();
 
     g_last = timer_now_us();
     g_hud_start = g_last;
@@ -638,8 +719,7 @@ void sim_run() {
 #endif
     render_shutdown();
     audio_shutdown();
-    delete g_hid;
-    g_hid = nullptr;
+    shutdown_input();
 }
 
 const FrameStats& sim_stats() { return g_stats; }

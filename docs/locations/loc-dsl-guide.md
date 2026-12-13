@@ -14,7 +14,7 @@
 
 1. **Скопируй пример своего архетипа** (`open_dune.loc` / `parking.loc` / `stadium.loc`) в `locations/<имя>.loc` и переименуй `location "…"`.
 2. **Выбери архетип**: `archetype open | garage | stadium` — он задаёт дефолты terrain/palette/lighting/kit/constraints. Явное всегда перекрывает дефолт.
-3. **Опиши пространство**: `zone` (объёмы) → `rule` (что и где ставить) → `anchor` (точки для ворот/пропсов). Зоны объявляй **до** правил, которые на них ссылаются.
+3. **Опиши пространство**: `zone` (объёмы) → `rule` (что и где ставить) → `anchor` (точки для ворот/пропсов). Порядок объявления не важен: ссылки проверяются на валидации.
 4. **Проложи трассу**: `route { start (x,y,z) heading deg  sector …  gate … }`. Секторы должны непрерывно покрывать `[0,1]`, ворота — идти по возрастанию `at`.
 5. **Задай бюджеты** в `constraints` и проверь файл (§11). Ошибка всегда печатается как `файл:строка: причина`.
 
@@ -56,8 +56,8 @@ location "My Place" {
 | Комментарии | `#` до конца строки. |
 | Исключение `#` | `#` + ровно 6 hex-цифр + разделитель (пробел, `{`, `}`, `,`, `[`, `]`, `(`, `)` или конец файла) — это **цвет** `#RRGGBB`, а не комментарий. |
 | Идентификаторы | `[A-Za-z_][A-Za-z0-9_]*`: ключи, enum-значения, имена. Дефис и точка запрещены (`open-rocks` → ошибка; пиши `open_rocks`). |
-| Числа | Десятичные: `12`, `-1.0`, `+2`, `0.5`, `1.5e-3`. Обязательна цифра до точки: `.5` невалидно. |
-| Hex-числа | `0xC0FFEE`, `0X1F` — только без знака. Больше 32 бит молча обрезается по модулю 2³². |
+| Числа | Десятичные: `12`, `-1.0`, `+2`, `0.5`, `1.5e-3`. Обязательна цифра до точки: `.5` невалидно. Целочисленные поля требуют точной записи без `.` и экспоненты. |
+| Hex-числа | `0xC0FFEE`, `0X1F` — только без знака. Больше 32 бит → `RANGE` (без молчаливого обрезания). |
 | Цвета | Ровно `#RRGGBB` (hex, регистр не важен). `0x8a7a52` цветом **не является** — это hex-число. |
 | Строки | `"…"` в одну строку; `\"` не закрывает строку; в именах `\n` превращается в пробел, остальные escape-пары сохраняют второй символ. |
 | Булевы | `0`/`1` или `true`/`false`, `on`/`off`. |
@@ -117,7 +117,8 @@ gate_kv     = "at", num | "height", num | "size", num, num
             | "angle", num | "anchor", name ;
 constraints_kv = "corridor_clear", num | "gate_clear", num
             | "max_verts", int | "max_gates", int
-            | "min_gate_spacing", num | "max_turn_deg", num | "climb_max_deg", num ;
+            | "min_gate_spacing", num | "max_turn_deg", num | "climb_max_deg", num
+            | "track_length", num ;
 
 bool        = "0" | "1" | "true" | "false" | "on" | "off" ;
 place       = "floor" | "ceiling" | "wall" | "grid" | "bay"
@@ -212,7 +213,7 @@ num         = ["+"|"-"], digit+, [".", digit*], [("e"|"E"), ["+"|"-"], digit+] ;
 | `tag` | name ≤ 31 | — | `""` | Роль зоны (`spawn`, `ramp`, `parking`, …). |
 | `overlap` | bool | — | `0` | `1` = пересечение с другими зонами разрешено. |
 
-Ровно одна форма на зону: `rect`, `circle` и `ring` делят один слот, вторая форма → `DUPLICATE`. Имя зоны уникально (≤ 23 симв.).
+Ровно одна форма на зону: `rect`, `circle` и `ring` делят один слот, вторая форма → `DUPLICATE`. Имя зоны уникально (≤ 23 симв.). Зона должна лежать внутри мира: `floor ≥ terrain floor_z`, `ceiling ≤ terrain ceiling_z`. Вложенные зоны (например, стартовая площадка внутри бассейна) требуют явного `overlap 1`, иначе пересечение → `SEMANTIC`.
 
 ### 3.6. `rule` — правило размещения пропсов (A3-38)
 
@@ -221,12 +222,12 @@ num         = ["+"|"-"], digit+, [".", digit*], [("e"|"E"), ["+"|"-"], digit+] ;
 | `kit` | name ≤ 23 | — | — | **Обязателен**: имя пропс-модуля. |
 | `count` | int | [0, 400] | `1` | Сколько пропсов; сумма по всем правилам ≤ 400. |
 | `place` | enum | `floor` · `ceiling` · `wall` · `grid` · `bay` · `stand` · `ridge` · `corner` · `track` · `platform` | `floor` | Якорь размещения (см. §6). |
-| `zone` | name | — | `""` = вся арена | Маска-зона; зона должна существовать **и быть объявлена выше**. |
+| `zone` | name | — | `""` = вся арена | Маска-зона; зона должна существовать (порядок объявления не важен: ссылки разрешаются после разбора). |
 | `grid dx dy` | 2 num | [0, 1000] | `0 0` | Шаг регулярной сетки для `place grid`. |
 | `jitter` | num | [0, 1000] | `0` | Случайное смещение в пределах маски. |
 | `scale_min` | num | [0.001, 1000] | `1.0` | Мин. масштаб; `scale_min ≤ scale_max`. |
 | `scale_max` | num | [0.001, 1000] | `1.0` | Макс. масштаб. |
-| `material` | name | — | `""` = материал кита | Переопределение материала. |
+| `material` | enum | имена `WorldMaterial` (см. §3.12) | `""` = материал кита | Переопределение материала. |
 | `cluster` | num | [0, 1000] | `0` | Радиус кластера (Poisson + cluster kernel). |
 | `clearance` | num | [0, 1000] | `0` | Обязательный зазор вокруг пропса. |
 
@@ -242,27 +243,27 @@ num         = ["+"|"-"], digit+, [".", digit*], [("e"|"E"), ["+"|"-"], digit+] ;
 
 `route` может содержать только `start`, `sector` и `gate` (другое → `UNKNOWN_KEY`).
 
-**`start (x, y, z) heading deg`** — один раз на локацию. Задаёт позицию спавна и направление. Ключевое слово `heading` и число после него обязательны. Нет `start`, но есть `gate` → `SEMANTIC`.
+**`start (x, y, z) heading deg`** — один раз на локацию. Задаёт позицию спавна и направление. Ключевое слово `heading` и число после него обязательны; `heading` ∈ [-360, 360]. Нет `start`, но есть `gate` → `SEMANTIC`.
 
-**`sector <имя> { … }`** (≤ 8):
+**`sector <имя> { … }`** (≤ 8, имена уникальны):
 
 | Ключ | Тип | Диапазон | Дефолт | Влияние |
 |---|---|---|---|---|
 | `from` | num | [0,1] | `0` | Начало сектора по нормированной длине трассы. |
 | `to` | num | [0,1] | `0` | Конец; `from < to`. Фактически `from`/`to` обязательны. |
-| `style` | name | — | `""` | Метка стиля сектора (свободная строка, не проверяется по таксономии ворот). |
-| `palette` | int | 0…3 | `-1` = наследовать | Палитра сектора (3e), `LOC_SECTOR_THEME_MAX = 4`. |
+| `style` | enum | тип ворот (§3.11) или `""` | `""` | Стиль сектора: одно из 13 имён ворот. |
+| `palette` | int | -1…3 | `-1` = наследовать | Палитра сектора (3e); `-1` можно писать явно, `LOC_SECTOR_THEME_MAX = 4`. |
 
 Семантика покрытия: если секторы есть, первый начинается с `0`, каждый следующий начинается там, где кончился предыдущий (±1e-4), последний кончается на `1`.
 
-**`gate <тип> { … }`** (≤ 64 в парсере, `Track` допускает 100):
+**`gate <тип> { … }`** (≤ 100, как `Track`):
 
 | Ключ | Тип | Диапазон | Дефолт | Влияние |
 |---|---|---|---|---|
-| `at` | num | [0, 1e6] м | `0` | Позиция вдоль трассы; монотонно не убывает, дистанция до предыдущего ≥ `min_gate_spacing`. |
-| `height` | num | [0, 100] м | `1.5` | Высота центра проёма над полом/трассой. |
+| `at` | num | [0, 1e6] м | `0` | Позиция вдоль трассы; монотонно не убывает, дистанция до предыдущего ≥ `min_gate_spacing`; при заданном `track_length` — не больше него. |
+| `height` | num | [0, 100] м | `1.5` | Высота центра проёма над полом; проём целиком в пределах `floor_z..ceiling_z` мира. |
 | `size w h` | 2 num | [0.01, 100] м | `2.0 2.0` | Габариты проёма. |
-| `angle` | num | [-90, 90]° | `0` | Наклон (dive). |
+| `angle` | num | [-90, 90]° | `0` | Наклон: только для `dive`, 20–40°; другим типам нельзя. |
 | `anchor` | name | — | `""` | Привязка к якорю; неизвестный якорь → `SEMANTIC`. Якорь может быть объявлен и после `route` (проверка на валидации). |
 
 ### 3.9. `pin` — точная точка
@@ -280,6 +281,7 @@ num         = ["+"|"-"], digit+, [".", digit*], [("e"|"E"), ["+"|"-"], digit+] ;
 | `min_gate_spacing` | num | [0, 500] | `8` | Мин. дистанция между соседними воротами (действует по умолчанию 8 м!). |
 | `max_turn_deg` | num | [0, 180] | `70` · `90` · `90` | Макс. поворот между воротами. |
 | `climb_max_deg` | num | [0, 90] | `30` · `25` · `35` | Макс. угол набора высоты. |
+| `track_length` | num | [0, 100000] | `0` = неизвестна | Длина трассы, м: `gate.at ≤ track_length`; задай для проверки маршрута. |
 
 ### 3.11. Каталог ворот (13 типов схемы 1)
 
@@ -305,8 +307,10 @@ num         = ["+"|"-"], digit+, [".", digit*], [("e"|"E"), ["+"|"-"], digit+] ;
 
 | Где | Значение | Статус |
 |---|---|---|
-| `kit` верхнего уровня | `open_rocks_v1`, `garage_concrete_v1`, `stadium_modular_v1` | Зарезервированы дефолтами архетипов (`loc_defaults`). |
-| `rule kit`, `material` | свободный идентификатор ≤ 23 симв. | Каталог пропс-китов создают A3-41 (open), A3-45 (parking), A3-49 (stadium). В схеме 1 имена **не проверяются по реестру**: опечатка не будет поймана. Бери имена из примеров и спеки эпика. |
+| `kit` верхнего уровня | `open_rocks_v1`, `garage_concrete_v1`, `stadium_modular_v1` | Реестр закрыт: неизвестное имя → `ENUM` (`loc_kit_name`, дефолты архетипов). |
+| `rule kit` | свободный идентификатор ≤ 23 симв. | Каталог пропс-китов создают A3-41 (open), A3-45 (parking), A3-49 (stadium). Имена **не проверяются по реестру** (пользовательские киты): опечатка не будет поймана. |
+| `rule material` | имя `WorldMaterial`: `ground`, `ground_rock`, `track`, `concrete`, `brick`, `metal`, `gate`, `gate_flag`, `tunnel`, `obstacle`, `rock`, `wood`, `foliage`, `drone`, `marker`, `hazard` | Проверяется по реестру 3e → иначе `ENUM`. |
+| `zone theme` / `zone tag` | свободная метка ≤ 31 симв. | Пользовательские теги: не проверяются, читаются слоями как подсказки. |
 | Примеры имён в `locations/*.loc` | `rock_cluster`, `desert_shrub`, `track_post`, `column_square`, `car_sedan`, `neon_lamp`, `vent_duct`, `stand_block`, `floodlight`, `ad_board`, `flag_pole` | Декларативные: реализация в задачах китов A3-41/45/49. |
 
 ### 3.13. Жёсткие лимиты
@@ -322,7 +326,7 @@ num         = ["+"|"-"], digit+, [".", digit*], [("e"|"E"), ["+"|"-"], digit+] ;
 | Правил | 24 | `LOC_MAX_RULES` |
 | Якорей | 16 | `LOC_MAX_ANCHORS` |
 | Секторов | 8 | `LOC_MAX_SECTORS` |
-| Ворот | 64 (парсер) / 100 (`Track`) / `max_gates` | `LOC_MAX_GATES` |
+| Ворот | 100 (парсер) / 100 (`Track`) / `max_gates` | `LOC_MAX_GATES` |
 | `pin` | 16 | `LOC_MAX_PINS` |
 | Пропсов суммарно | 400 | `LOC_RULE_COUNT_MAX` |
 | Палитр сектора | 4 | `LOC_SECTOR_THEME_MAX` |
@@ -392,7 +396,7 @@ num         = ["+"|"-"], digit+, [".", digit*], [("e"|"E"), ["+"|"-"], digit+] ;
 13
 14   # Именованные объёмы: всё размещение привязано к зонам, не к шуму.
 15   zone basin { circle 0 0 70 floor 0 ceiling 30 theme desert }
-16   zone start { circle 0 0 10 floor 0 ceiling 30 tag spawn }
+16   zone start { circle 0 0 10 floor 0 ceiling 30 tag spawn overlap 1 }
 17
 18   # Правила пропсов: kit + count + place + zone. Никаких «просто кубов».
 19   rule rocks   { kit rock_cluster count 40 place ridge zone basin clearance 4.0 }
@@ -414,7 +418,7 @@ num         = ["+"|"-"], digit+, [".", digit*], [("e"|"E"), ["+"|"-"], digit+] ;
 35     gate dive   { at 140 height 5.0 size 2.4 2.2 angle 30 anchor mesa_a }
 36   }
 37
-38   constraints { corridor_clear 2.0 gate_clear 4.0 max_verts 180000 max_gates 36 }
+38   constraints { corridor_clear 2.0 gate_clear 4.0 max_verts 180000 max_gates 36 track_length 420 }
 39 }
 ```
 
@@ -429,7 +433,7 @@ num         = ["+"|"-"], digit+, [".", digit*], [("e"|"E"), ["+"|"-"], digit+] ;
 | 10 | `lighting`: `fog_density` не задан → 0. |
 | 12 | `kit` — строка; совпадает с дефолтом open. |
 | 15 | `zone basin`: `circle x=0 y=0 r=70`, объём `floor 0 … ceiling 30`, тема `desert`; `tag` пуст, `overlap 0`. |
-| 16 | `zone start`: круг r=10, тег `spawn`. |
+| 16 | `zone start`: круг r=10, тег `spawn`; вложена в `basin` → `overlap 1`. |
 | 19 | `rule rocks`: 40 скальных кластеров, якорь `ridge`, маска `basin`, зазор 4 м. |
 | 20 | `rule shrubs`: 30 кустов на `floor` в `basin`, кластер 6 м. |
 | 21 | `rule markers`: 24 столбика на `track` в `basin`; `count` явно. |
@@ -448,7 +452,7 @@ num         = ["+"|"-"], digit+, [".", digit*], [("e"|"E"), ["+"|"-"], digit+] ;
 4    seed 0x006A2E01
 5    archetype garage
 6
-7    terrain  { mode levels cell 2.0 floor_z 0 ceiling_z 3.2 corridor_flat_in 2 corridor_flat_out 4 }
+7    terrain  { mode levels cell 2.0 floor_z 0 ceiling_z 6.4 corridor_flat_in 2 corridor_flat_out 4 }
 8    palette  { ground #4a4a4c rock #555555 track #3c3c3e accent #ffcc33 glow #33ddff sky #101014 fog 0.6 metal #9a9a9a }
 9    lighting { mode interior key_dir 0 0 -1 key 0.5 ambient 0.15 fog_density 0.02 }
 10
@@ -456,7 +460,7 @@ num         = ["+"|"-"], digit+, [".", digit*], [("e"|"E"), ["+"|"-"], digit+] ;
 12
 13   zone hall  { rect -40 -30 40 30 floor 0 ceiling 3.2 theme concrete }
 14   zone ramp  { rect 40 -6 52 6 floor 0 ceiling 6.4 theme concrete tag ramp }
-15   zone bay_a { rect -40 -30 -24 -18 floor 0 ceiling 3.2 tag parking }
+15   zone bay_a { rect -40 -30 -24 -18 floor 0 ceiling 3.2 tag parking overlap 1 }
 16
 17   # Колонны строго по сетке 8 м; машины только в bay-паттернах; лампы на потолке.
 18   rule columns { kit column_square count 120 place grid zone hall grid 8 8 clearance 1.2 }
@@ -479,7 +483,7 @@ num         = ["+"|"-"], digit+, [".", digit*], [("e"|"E"), ["+"|"-"], digit+] ;
 35     gate launch { at 120 height 1.0 size 1.6 1.6 anchor ramp_top }
 36   }
 37
-38   constraints { corridor_clear 1.5 gate_clear 2.5 max_verts 150000 max_gates 30 min_gate_spacing 6 max_turn_deg 90 climb_max_deg 25 }
+38   constraints { corridor_clear 1.5 gate_clear 2.5 max_verts 150000 max_gates 30 min_gate_spacing 6 max_turn_deg 90 climb_max_deg 25 track_length 280 }
 39 }
 ```
 
@@ -491,8 +495,8 @@ num         = ["+"|"-"], digit+, [".", digit*], [("e"|"E"), ["+"|"-"], digit+] ;
 | 8 | 8 цветов; `foliage` не задан → дефолт garage `#223322`. |
 | 9 | `interior`, свет сверху вниз, `fog_density 0.02`. |
 | 13 | `hall`: прямоугольник −40..40 × −30..30, высота 0..3.2. |
-| 14 | `ramp`: пандус 40..52 × −6..6, потолок 6.4 (выше `terrain ceiling_z` 3.2 — валидатор это пока не сверяет, §10). |
-| 15 | `bay_a`: парковочные места −40..−24 × −30..−18. |
+| 14 | `ramp`: пандус 40..52 × −6..6, потолок 6.4; `terrain ceiling_z` тоже 6.4, иначе зона вышла бы за мир (§10). |
+| 15 | `bay_a`: парковочные места −40..−24 × −30..−18; внутри `hall` → `overlap 1`. |
 | 18 | Колонны: 120 шт. по сетке 8×8 м в `hall`, зазор 1.2 м. |
 | 19 | Машины: 24 шт., якорь `bay`, только в `bay_a`, масштаб 0.9–1.1. |
 | 20 | Лампы: 40 шт. на потолок `hall`, кластер 4 м. |
@@ -521,7 +525,7 @@ num         = ["+"|"-"], digit+, [".", digit*], [("e"|"E"), ["+"|"-"], digit+] ;
 12   kit "stadium_modular_v1"
 13
 14   zone pitch  { rect -50 -30 50 30 floor 0 ceiling 24 theme grass }
-15   zone stands { ring 50 70 floor 0 ceiling 18 theme concrete }
+15   zone stands { ring 50 70 floor 0 ceiling 18 theme concrete overlap 1 }
 16   zone tunnel { rect -8 -44 8 -30 floor 0 ceiling 3.0 tag launch }
 17
 18   rule seats  { kit stand_block count 200 place stand  zone stands }
@@ -539,14 +543,14 @@ num         = ["+"|"-"], digit+, [".", digit*], [("e"|"E"), ["+"|"-"], digit+] ;
 30     sector "climb"  { from 0.35 to 0.65 style hex }
 31     sector "stands" { from 0.65 to 0.85 style ladder }
 32     sector "dive"   { from 0.85 to 1.00 style dive }
-33     gate start  { at 5   height 1.0  size 3.0 2.4 }
+33     gate start  { at 5   height 1.2  size 3.0 2.4 }
 34     gate hex    { at 50  height 4.0  size 2.0 2.0 }
 35     gate ladder { at 90  height 8.0  size 2.0 2.0 anchor scoreboard }
 36     gate dive   { at 130 height 10.0 size 2.4 2.2 angle 35 }
 37     gate check  { at 160 height 2.0  size 4.0 4.0 anchor tunnel_exit }
 38   }
 39
-40   constraints { corridor_clear 2.0 gate_clear 5.0 max_verts 190000 max_gates 34 min_gate_spacing 8 max_turn_deg 90 climb_max_deg 35 }
+40   constraints { corridor_clear 2.0 gate_clear 5.0 max_verts 190000 max_gates 34 min_gate_spacing 8 max_turn_deg 90 climb_max_deg 35 track_length 360 }
 41 }
 ```
 
@@ -558,7 +562,7 @@ num         = ["+"|"-"], digit+, [".", digit*], [("e"|"E"), ["+"|"-"], digit+] ;
 | 9 | `metal` не задан → дефолт stadium `#b0b0b0`. |
 | 10 | `night_stadium`, свет почти сверху (−Z), туман 0.01. |
 | 14 | Поле: −50..50 × −30..30, высота до 24. |
-| 15 | Трибуны: кольцо r 50..70, высота 0..18. |
+| 15 | Трибуны: кольцо r 50..70, высота 0..18; перекрывается с полем → `overlap 1`. |
 | 16 | Тоннель: 8×14 м коридор у края поля, тег `launch`. |
 | 18 | 200 блоков трибун на якорь `stand` в кольце трибун. |
 | 19 | 4 прожектора по углам (`corner`) трибун, зазор 6 м. |
@@ -609,7 +613,7 @@ location "My Open" {
   kit "open_rocks_v1"
 
   zone arena { circle 0 0 70 floor 0 ceiling 30 theme desert }
-  zone start { circle 0 0 10 floor 0 ceiling 30 tag spawn }
+  zone start { circle 0 0 10 floor 0 ceiling 30 tag spawn overlap 1 }
 
   rule rocks   { kit rock_cluster count 40 place ridge zone arena clearance 4.0 }
   rule shrubs  { kit desert_shrub count 30 place floor zone arena cluster 6.0 }
@@ -627,7 +631,7 @@ location "My Open" {
     gate dive   { at 120 height 5.0 size 2.4 2.2 angle 30 anchor mesa_a }
   }
 
-  constraints { corridor_clear 2.0 gate_clear 4.0 max_verts 180000 max_gates 36 }
+  constraints { corridor_clear 2.0 gate_clear 4.0 max_verts 180000 max_gates 36 track_length 420 }
 }
 ```
 
@@ -711,7 +715,7 @@ location "My Open" {
 | `SYNTAX` | Недопустимый символ, плохое число, незакрытая строка | `недопустимый символ ';'`; `незакрытая строка` | Убери `;`; закрой кавычку; число начинай с цифры (`0.5`, не `.5`). |
 | `UNEXPECTED` | Неожиданный токен: не тот тип значения, лишний текст | `ожидалось число для 'cell'`; `лишний текст после '}'` | Сверь тип значения по §3; после финальной `}` не должно быть текста. |
 | `UNKNOWN_KEY` | Опечатка ключа/блока/элемента route | `неизвестный ключ 'hieght_max' в блоке terrain (допустимо: …)` | Возьми ключ из списка в сообщении. |
-| `DUPLICATE` | Ключ дважды в блоке; две секции; две зоны/правила/якоря/pin с одним именем; две формы зоны | `дубль секции 'terrain'`; `дубль имени зоны 'hall'` | Удали повтор; у зоны ровно одна форма. |
+| `DUPLICATE` | Ключ дважды в блоке; две секции; две зоны/правила/якоря/pin/сектора с одним именем; две формы зоны | `дубль секции 'terrain'`; `дубль имени зоны 'hall'` | Удали повтор; у зоны ровно одна форма. |
 | `RANGE` | Число вне диапазона; слишком длинное имя | `'cell' вне диапазона [0.25, 32]: 0.1` | Подставь значение из диапазона §3. |
 | `ENUM` | Недопустимое enum-значение | `недопустимое значение 'mountain' для 'mode' (допустимо: flat, heightfield, bowl, levels)` | Используй одно из перечисленных. |
 | `REQUIRED` | Нет `schema`; у зоны нет формы; у правила нет `kit`; у якоря нет `pos` | `обязательное поле 'schema' не задано` | Добавь обязательное поле. |
@@ -741,6 +745,13 @@ location "My Open" {
 | `lighting key_dir нулевой/нечисловой` | `key_dir 0 0 0` | Задай направление. |
 | `правило 'x': нужно 0 < scale_min <= scale_max` | Перепутаны масштабы | `scale_min ≤ scale_max`. |
 | `зона 'x': rect требует x1 >= x0 и y1 >= y0` | Углы в обратном порядке | Упорядочь координаты. |
+| `дубль имени сектора 'x'` | Два `sector` с одним именем | Переименуй сектор. |
+| `зона 'b' пересекается с 'a' (разреши явно: overlap 1)` | Зоны перекрываются, а `overlap` не задан | Добавь `overlap 1` или раздвинь зоны. |
+| `зона 'x' [..] выходит за пределы мира [..]` | Зона выше `ceiling_z` или ниже `floor_z` | Уменьши зону или подними `terrain ceiling_z`. |
+| `ворота 'x': верх проёма … выше потолка мира …` | Ворота не влезают по высоте | Уменьши `height`/`size` или подними `ceiling_z`. |
+| `ворота 'x': at … больше длины трассы …` | `track_length` меньше маршрута | Подними `track_length` или сдвинь ворота. |
+| `ворота dive: angle … вне [20, 40]°` / `angle допустим только для dive` | Наклон не по типу | 20–40° только для `dive`. |
+| `недопустимое значение 'x' для 'kit'/'style'/'material'` | Опечатка в реестре | Возьми имя из §3.11/§3.12. |
 
 ---
 
@@ -764,21 +775,15 @@ Lint не блокирует загрузку. Испускает до 32 соо
 
 Честный список того, что валидатор **пока не ловит** (проверено по `loc_dsl.cpp`). Не полагайся на проверку этих мест вручную:
 
-1. **Имена секторов не проверяются на дубли** (в отличие от зон/правил/якорей/pin).
-2. **`heading` не ограничен** — любое число, включая переполнение (`1e999` → inf).
-3. **`gate.at` не сверяется с длиной трассы и секторами**, `height` не сверяется с сектором (спека §1.5 обещает «height в пределах сектора» — это будущая задача).
-4. **`overlap` не проверяется**: пересечения зон фактически не валидируются.
-5. **Зоны не сверяются с `floor_z`/`ceiling_z` террейна** (зона может выходить за потолок).
-6. **Асимметрия ссылок:** `rule zone` проверяется при разборе (зона обязана быть выше), `gate anchor` — при валидации (якорь можно ниже).
-7. **`kit`, `style`, `material`, `theme`, `tag` — свободные строки**: опечатки не ловятся.
-8. **Порядок повторяющихся блоков влияет на хэш** (`zone`/`rule`/`anchor`/`gate`/`pin` вставляются в массивы в порядке объявления), хотя одиночные секции можно переставлять свободно.
-9. **Hex > 32 бит обрезается по модулю 2³²**, а десятичные числа > 2²⁴ теряют точность (f32): для seed пиши hex.
-10. **`palette -1` у сектора нельзя написать явно** (`read_int` отклоняет минус): −1 существует только как дефолт «наследовать».
-11. **Парсер ворот ограничен 64**, хотя `Track` допускает 100 и `max_gates` может быть 100.
-12. **`pin` хранится, но в генерации мира не участвует** (схема 1).
-13. **`angle` не привязан к типу ворот**: `dive` может быть 0°, `square` — 90°; диапазон dive 20–40° из спеки не проверяется.
-14. **Нет include/шаблонов/констант**: палитры и constraints дублируются в каждом файле.
-15. **Комментарий, начинающийся с 6 hex-цифр**, читается как цвет (§1).
+1. **`heading` ограничен ±360°**, но не нормализуется: 360 и 0 по смыслу совпадают.
+2. **`gate.at` сверяется с длиной трассы только при заданном `track_length`** (0 = неизвестна); `height` сверяется с `floor_z`/`ceiling_z` мира, а не с сектором (у сектора нет высот).
+3. **Целочисленные поля принимают только точную запись** без `.` и экспоненты (`1e3` → `RANGE`); hex > 32 бит → `RANGE` (молчаливого обрезания нет).
+4. **Свободные строки `rule kit`, `zone theme`, `zone tag`** не проверяются по реестру (пользовательские метки); `kit`, `style`, `material` проверяются.
+5. **Порядок `rule`/`gate`/`sector` влияет на хэш** (порядок применения и маршрут); `zone`/`anchor`/`pin` хэшируются канонически по имени.
+6. **`pin` зарезервирован**: хранится и хэшируется, в генерации мира не участвует.
+7. **`angle` допустим только у `dive` (20–40°)**: наклон прочих ворот схема 1 не поддерживает.
+8. **Нет include/шаблонов/констант**: палитры и constraints дублируются в каждом файле.
+9. **Комментарий, начинающийся с 6 hex-цифр**, читается как цвет (§1).
 
 ---
 
@@ -824,7 +829,7 @@ Hot reload (A4-14): правка `.loc` → пересборка < 1 с; оши�
 - [ ] `test_loc_dsl` зелёный; новых ошибок/lint-предупреждений нет (кроме осознанных).
 - [ ] Секторы непрерывно покрывают [0,1]; ворота монотонны по `at`; зазоры ≥ `min_gate_spacing`.
 - [ ] `gate_count ≤ max_gates`; сумма `rule count` ≤ 400; зоны/правила/якоря в лимитах.
-- [ ] Все `rule zone` ссылаются на объявленные выше зоны; все `gate anchor` существуют.
+- [ ] Ссылки (`rule zone`, `gate anchor`) разрешаются после разбора: порядок объявления не важен.
 - [ ] Коридор трассы свободен; пропсы не в потолке/стене/коридоре; hero-лендмарк есть.
 - [ ] Палитра ≤ 5 значимых цветов; accent ≠ glow; grayscale-читаемость.
 - [ ] Нет случайного равномерного скаттера: каждый пропс из правила с якорем и маской.
@@ -851,7 +856,7 @@ location "My Location" {
 
   # 1) Объёмы-маски (до правил!).
   zone arena { circle 0 0 70 floor 0 ceiling 30 theme desert }
-  zone start { circle 0 0 10 floor 0 ceiling 30 tag spawn }
+  zone start { circle 0 0 10 floor 0 ceiling 30 tag spawn overlap 1 }
 
   # 2) Правила: kit + count + place + zone (+ маски).
   rule rocks   { kit rock_cluster count 40 place ridge zone arena clearance 4.0 }
@@ -873,7 +878,7 @@ location "My Location" {
   }
 
   # 5) Бюджеты.
-  constraints { corridor_clear 2.0 gate_clear 4.0 max_verts 180000 max_gates 36 }
+  constraints { corridor_clear 2.0 gate_clear 4.0 max_verts 180000 max_gates 36 track_length 420 }
 }
 ```
 

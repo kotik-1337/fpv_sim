@@ -32,4 +32,38 @@ IHid* hid_create_emulator();     // TASK-08a: клавиатура
 // Порядок каналов CRSF/EdgeTX classic: CH1=Roll, CH2=Pitch, CH3=Throttle, CH4=Yaw.
 bool hid_parse_crsf_report(const u8* data, u32 len, u64 t_us, u8 seq, StickSample& out);
 
+// ── A4-15/A4-16: список устройств, выбор пульта и hot plug ──────────────
+
+// A4-16: описание найденного пульта для UI и выбора конкретного устройства.
+struct HidDeviceInfo {
+    u16  vid, pid;
+    char product[64];
+    char manufacturer[32];
+    char serial[32];
+    u8   index;          // позиция в стабильно отсортированном списке
+};
+
+// A4-16: перечисляет найденные пульты (VID/PID из constants.h) в стабильном
+// порядке (vid, pid, manufacturer, product, serial) и нумерует index.
+// Возвращает общее число найденных, в out пишется не больше max.
+// Без инициализированного менеджера (до hid_hotplug_init) — 0.
+u32 hid_enumerate(HidDeviceInfo* out, u32 max);
+
+// A4-16: выбирает пульт по index из hid_enumerate для open(). false = такого
+// index нет. Если пульт уже подключён, он переоткроется на следующем poll.
+bool hid_select_device(u8 index);
+
+// A4-15: события hot plug. Значения начинаются с 1: 0 = «нет события»,
+// поэтому hid_poll_events() возвращает 0, когда очередь событий пуста.
+enum HidEventType { HID_EVT_CONNECTED = 1, HID_EVT_DISCONNECTED = 2 };
+
+// A4-15: забирает одно событие подключения/отключения пульта; info
+// заполняется описанием устройства (при отключении — последним известным).
+// При HID_EVT_CONNECTED пульт уже открыт (hid_hotplug_input), при
+// HID_EVT_DISCONNECTED — уже закрыт. Вызывается раз в кадр главным циклом.
+u32 hid_poll_events(HidDeviceInfo* info);
+
+bool hid_connected();            // A4-15: пульт найден и открыт
+const char* hid_device_name();   // A4-15: имя устройства для UI/HUD
+
 } // namespace fs

@@ -1,4 +1,5 @@
 #include "world/loc_dsl.h"
+#include "world/texture_gen.h"
 #include <cmath>
 #include <cstdarg>
 #include <cstdio>
@@ -35,6 +36,8 @@ struct Token {
     u32 len;
     f32 num;
     u32 hex;
+    i64 int_value;    // точное целое, если is_integer
+    bool is_integer;  // запись без '.' и экспоненты и влезает в i64
 };
 
 struct Lexer {
@@ -143,6 +146,28 @@ f32 parse_decimal(const char* s, u32 n) {
     return static_cast<f32>(neg ? -v : v);
 }
 
+// Точное целое из span числа: принимается только запись без '.' и
+// экспоненты, влезающая в i64. Иначе is_integer остаётся false, и
+// целочисленные читатели вернут RANGE вместо молчаливого округления f32.
+void lex_exact_integer(const char* s, u32 n, Token& t) {
+    u32 i = 0;
+    bool neg = false;
+    if (i < n && (s[i] == '-' || s[i] == '+')) {
+        neg = (s[i] == '-');
+        ++i;
+    }
+    u64 acc = 0;
+    for (; i < n; ++i) {
+        if (!is_digit_ch(s[i])) return;   // дробь/экспонента
+        const u32 dig = static_cast<u32>(s[i] - '0');
+        if (acc > (0xFFFFFFFFFFFFFFFFull - dig) / 10) return;
+        acc = acc * 10 + dig;
+    }
+    if (acc > 0x7FFFFFFFFFFFFFFFull) return;
+    t.is_integer = true;
+    t.int_value = neg ? -static_cast<i64>(acc) : static_cast<i64>(acc);
+}
+
 bool lex_next(Lexer& lx, Token& t, LocError& err) {
     // Пробелы и комментарии.
     for (;;) {
@@ -160,6 +185,8 @@ bool lex_next(Lexer& lx, Token& t, LocError& err) {
     t.len = 0;
     t.num = 0.0f;
     t.hex = 0;
+    t.int_value = 0;
+    t.is_integer = false;
 
     if (lx.pos >= lx.len) {
         t.kind = TOK_EOF;
@@ -242,9 +269,20 @@ bool lex_next(Lexer& lx, Token& t, LocError& err) {
             lex_advance(lx);   // 0
             lex_advance(lx);   // x
             u32 v = 0;
+            bool over = false;
             while (is_hex_ch(lex_peek(lx))) {
-                v = (v << 4) | hex_value(lex_peek(lx));
+                const u32 dig = hex_value(lex_peek(lx));
+                if (v > (0xFFFFFFFFu - dig) / 16) over = true;
+                else v = (v << 4) | dig;
                 lex_advance(lx);
+            }
+            if (over) {
+                err.code = LOC_ERR_RANGE;
+                err.line = t.line;
+                err.col = t.col;
+                std::snprintf(err.message, LOC_MSG_MAX,
+                              "hex-число больше 32 бит (без молчаливого обрезания)");
+                return false;
             }
             t.kind = TOK_HEX;
             t.hex = v;
@@ -271,6 +309,7 @@ bool lex_next(Lexer& lx, Token& t, LocError& err) {
         t.kind = TOK_NUMBER;
         t.len = lx.pos - start;
         t.num = parse_decimal(lx.text + start, t.len);
+        lex_exact_integer(lx.text + start, t.len, t);
         return true;
     }
 
@@ -311,6 +350,9 @@ void format_msg(char* dst, u32 cap, const char* fmt, va_list ap) {
 }
 
 bool failf(Parser& p, LocErrorCode code, u32 line, u32 col, const char* fmt, ...) {
+    // Ошибка лексера уже зафиксирована в p.err: не перезаписываем её
+    // вторичным «ожидалось …».
+    if (p.failed) return false;
     p.failed = true;
     p.err->code = code;
     p.err->line = line;
@@ -385,7 +427,12 @@ bool read_num(Parser& p, f32& out, const char* field) {
     if (p.tok.kind != TOK_NUMBER)
         return failf(p, LOC_ERR_UNEXPECTED, p.tok.line, p.tok.col,
                      "ожидалось число для '%s'", field);
-    out = p.tok.num;
+    const f32 v = p.tok.num;
+    if (!std::isfinite(v) || std::fabs(v) > LOC_NUM_MAX)
+        return failf(p, LOC_ERR_RANGE, p.tok.line, p.tok.col,
+                     "'%s' вне допустимого диапазона ±%g: %g", field,
+                     static_cast<double>(LOC_NUM_MAX), static_cast<double>(v));
+    out = v;
     advance(p);
     return true;
 }
@@ -394,13 +441,34 @@ bool read_int(Parser& p, u32& out, const char* field) {
     if (p.tok.kind != TOK_NUMBER)
         return failf(p, LOC_ERR_UNEXPECTED, p.tok.line, p.tok.col,
                      "ожидалось целое число для '%s'", field);
-    const f32 v = p.tok.num;
-    if (v < 0.0f || v != std::floor(v) || v > 4294967295.0f)
+    if (!p.tok.is_integer)
         return failf(p, LOC_ERR_RANGE, p.tok.line, p.tok.col,
-                     "'%s' вне диапазона целых: %g", field,
-                     static_cast<double>(v));
-    out = static_cast<u32>(v);
+                     "'%s' должно быть целым без точки/экспоненты", field);
+    if (p.tok.int_value < 0 || p.tok.int_value > 0xFFFFFFFFll)
+        return failf(p, LOC_ERR_RANGE, p.tok.line, p.tok.col,
+                     "'%s' вне диапазона u32: %lld", field,
+                     static_cast<long long>(p.tok.int_value));
+    out = static_cast<u32>(p.tok.int_value);
     advance(p);
+    return true;
+}
+
+bool read_i32_range(Parser& p, i32& out, const char* field, i32 lo, i32 hi) {
+    if (p.tok.kind != TOK_NUMBER)
+        return failf(p, LOC_ERR_UNEXPECTED, p.tok.line, p.tok.col,
+                     "ожидалось целое число для '%s'", field);
+    if (!p.tok.is_integer)
+        return failf(p, LOC_ERR_RANGE, p.tok.line, p.tok.col,
+                     "'%s' должно быть целым без точки/экспоненты", field);
+    const i64 v = p.tok.int_value;
+    const u32 line = p.tok.line;
+    const u32 col = p.tok.col;
+    advance(p);
+    if (v < static_cast<i64>(lo) || v > static_cast<i64>(hi))
+        return failf(p, LOC_ERR_RANGE, line, col,
+                     "'%s' вне диапазона [%d, %d]: %lld", field, lo, hi,
+                     static_cast<long long>(v));
+    out = static_cast<i32>(v);
     return true;
 }
 
@@ -425,22 +493,26 @@ bool read_int_range(Parser& p, u32& out, const char* field, u32 lo, u32 hi) {
     if (p.tok.kind != TOK_NUMBER)
         return failf(p, LOC_ERR_UNEXPECTED, p.tok.line, p.tok.col,
                      "ожидалось целое число для '%s'", field);
-    const f32 v = p.tok.num;
+    if (!p.tok.is_integer)
+        return failf(p, LOC_ERR_RANGE, p.tok.line, p.tok.col,
+                     "'%s' должно быть целым без точки/экспоненты", field);
+    if (p.tok.int_value < 0 || p.tok.int_value > 0xFFFFFFFFll)
+        return failf(p, LOC_ERR_RANGE, p.tok.line, p.tok.col,
+                     "'%s' вне диапазона u32: %lld", field,
+                     static_cast<long long>(p.tok.int_value));
+    const u32 v = static_cast<u32>(p.tok.int_value);
     const u32 line = p.tok.line;
     const u32 col = p.tok.col;
-    if (v < 0.0f || v != std::floor(v) || v > 4294967295.0f)
-        return failf(p, LOC_ERR_RANGE, line, col,
-                     "'%s' вне диапазона целых: %g", field,
-                     static_cast<double>(v));
-    out = static_cast<u32>(v);
     advance(p);
-    if (out < lo || out > hi)
+    if (v < lo || v > hi)
         return failf(p, LOC_ERR_RANGE, line, col,
-                     "'%s' вне диапазона [%u, %u]: %u", field, lo, hi, out);
+                     "'%s' вне диапазона [%u, %u]: %u", field, lo, hi, v);
+    out = v;
     return true;
 }
 
-bool read_hex_u32(Parser& p, u32& out, const char* field) {    if (p.tok.kind == TOK_HEX) {
+bool read_hex_u32(Parser& p, u32& out, const char* field) {
+    if (p.tok.kind == TOK_HEX) {
         out = p.tok.hex;
         advance(p);
         return true;
@@ -483,8 +555,9 @@ bool read_ident_text(Parser& p, char* dst, u32 cap, const char* field) {
 }
 
 bool read_bool(Parser& p, u32& out, const char* field) {
-    if (p.tok.kind == TOK_NUMBER && (p.tok.num == 0.0f || p.tok.num == 1.0f)) {
-        out = static_cast<u32>(p.tok.num);
+    if (p.tok.kind == TOK_NUMBER && p.tok.is_integer &&
+        (p.tok.int_value == 0 || p.tok.int_value == 1)) {
+        out = static_cast<u32>(p.tok.int_value);
         advance(p);
         return true;
     }
@@ -556,6 +629,16 @@ const char* const PLACE_NAMES[LOC_PLACE_COUNT] = {
 const char* const GATE_TYPE_NAMES[13] = {
     "square", "champ", "hex", "ring", "arch", "lite", "micro",
     "dive", "launch", "flags", "start", "ladder", "check"};
+// Модульные киты верхнего уровня (дефолты архетипов, loc_defaults).
+const char* const KIT_NAMES[LOC_KIT_NAME_COUNT] = {
+    "open_rocks_v1", "garage_concrete_v1", "stadium_modular_v1"};
+// Имена WorldMaterial в его порядке (world/texture_gen.h, владелец 3e).
+const char* const MATERIAL_NAMES[LOC_MATERIAL_NAME_COUNT] = {
+    "ground", "ground_rock", "track", "concrete", "brick", "metal",
+    "gate", "gate_flag", "tunnel", "obstacle", "rock", "wood",
+    "foliage", "drone", "marker", "hazard"};
+static_assert(WORLD_MAT_TILE_COUNT == LOC_MATERIAL_NAME_COUNT,
+              "реестр имён материалов должен совпадать с WorldMaterial");
 
 const char* const TERRAIN_KEYS[8] = {
     "mode", "cell", "height_max", "base",
@@ -573,9 +656,32 @@ const char* const RULE_KEYS[11] = {
 const char* const ANCHOR_KEYS[3] = {"pos", "normal", "up"};
 const char* const SECTOR_KEYS[4] = {"from", "to", "style", "palette"};
 const char* const GATE_KEYS[5] = {"at", "height", "size", "angle", "anchor"};
-const char* const CONSTRAINT_KEYS[7] = {
+const char* const CONSTRAINT_KEYS[8] = {
     "corridor_clear", "gate_clear", "max_verts", "max_gates",
-    "min_gate_spacing", "max_turn_deg", "climb_max_deg"};
+    "min_gate_spacing", "max_turn_deg", "climb_max_deg", "track_length"};
+
+i32 find_cstr(const char* s, const char* const* names, u32 n) {
+    for (u32 i = 0; i < n; ++i)
+        if (std::strcmp(s, names[i]) == 0) return static_cast<i32>(i);
+    return -1;
+}
+
+// Проверка значения по реестру имён: пусто разрешено флагом allow_empty.
+bool check_registry(Parser& p, const char* value, const char* field,
+                    const char* const* names, u32 n, bool allow_empty,
+                    u32 line) {
+    if (!value[0]) {
+        if (allow_empty) return true;
+        return failf(p, LOC_ERR_REQUIRED, line, 0,
+                     "'%s' не может быть пустым", field);
+    }
+    if (find_cstr(value, names, n) >= 0) return true;
+    char allowed[LOC_MSG_MAX];
+    join_names(names, n, allowed, LOC_MSG_MAX);
+    return failf(p, LOC_ERR_ENUM, line, 0,
+                 "недопустимое значение '%s' для '%s' (допустимо: %s)",
+                 value, field, allowed);
+}
 
 // ── Блоки ────────────────────────────────────────────────────────────
 
@@ -811,7 +917,13 @@ bool parse_rule(Parser& p, LocationDesc& d) {
             case 5: if (!read_num_range(p, r.jitter, "jitter", 0.0f, 1000.0f)) return false; break;
             case 6: if (!read_num_range(p, r.scale_min, "scale_min", 0.001f, 1000.0f)) return false; break;
             case 7: if (!read_num_range(p, r.scale_max, "scale_max", 0.001f, 1000.0f)) return false; break;
-            case 8: if (!read_ident_text(p, r.material, LOC_IDENT_MAX, "material")) return false; break;
+            case 8: {
+                const u32 line = p.tok.line;
+                if (!read_ident_text(p, r.material, LOC_IDENT_MAX, "material")) return false;
+                if (!check_registry(p, r.material, "material", MATERIAL_NAMES,
+                                    LOC_MATERIAL_NAME_COUNT, true, line)) return false;
+                break;
+            }
             case 9: if (!read_num_range(p, r.cluster, "cluster", 0.0f, 1000.0f)) return false; break;
             default: if (!read_num_range(p, r.clearance, "clearance", 0.0f, 1000.0f)) return false; break;
         }
@@ -900,11 +1012,17 @@ bool parse_sector_block(Parser& p, LocSector& s) {
         switch (k) {
             case 0: if (!read_num(p, s.from, "from")) return false; break;
             case 1: if (!read_num(p, s.to, "to")) return false; break;
-            case 2: if (!read_ident_text(p, s.style, LOC_IDENT_MAX, "style")) return false; break;
+            case 2: {
+                const u32 line = p.tok.line;
+                if (!read_ident_text(p, s.style, LOC_IDENT_MAX, "style")) return false;
+                if (!check_registry(p, s.style, "style", GATE_TYPE_NAMES, 13,
+                                    true, line)) return false;
+                break;
+            }
             default: {
-                u32 v = 0;
-                if (!read_int(p, v, "palette")) return false;
-                s.palette = static_cast<i32>(v);
+                if (!read_i32_range(p, s.palette, "palette", -1,
+                                    static_cast<i32>(LOC_SECTOR_THEME_MAX) - 1))
+                    return false;
                 break;
             }
         }
@@ -965,7 +1083,7 @@ bool parse_start_item(Parser& p, LocationDesc& d) {
         return failf(p, LOC_ERR_UNEXPECTED, p.tok.line, p.tok.col,
                      "ожидалось 'heading' после start (...)");
     advance(p);
-    if (!read_num(p, d.route_heading, "heading")) return false;
+    if (!read_num_range(p, d.route_heading, "heading", -360.0f, 360.0f)) return false;
     d.route_has_start = 1;
     return true;
 }
@@ -987,6 +1105,10 @@ bool parse_route(Parser& p, LocationDesc& d) {
             s.palette = -1;
             advance(p);
             if (!read_ident_text(p, s.name, LOC_IDENT_MAX, "sector")) return false;
+            for (u32 i = 0; i < d.sector_count; ++i)
+                if (std::strcmp(d.sectors[i].name, s.name) == 0)
+                    return failf(p, LOC_ERR_DUPLICATE, s.line, 0,
+                                 "дубль имени сектора '%s'", s.name);
             if (!parse_sector_block(p, s)) return false;
             d.sectors[d.sector_count++] = s;
         } else if (tok_is(p.tok, "gate")) {
@@ -1022,8 +1144,8 @@ bool parse_constraints(Parser& p, LocationDesc& d) {
         if (p.tok.kind != TOK_IDENT)
             return failf(p, LOC_ERR_UNEXPECTED, p.tok.line, p.tok.col,
                          "ожидалось имя ключа в блоке constraints");
-        const i32 k = find_key(p.tok, CONSTRAINT_KEYS, 7);
-        if (k < 0) return unknown_key(p, "constraints", CONSTRAINT_KEYS, 7);
+        const i32 k = find_key(p.tok, CONSTRAINT_KEYS, 8);
+        if (k < 0) return unknown_key(p, "constraints", CONSTRAINT_KEYS, 8);
         const u32 bit = 1u << static_cast<u32>(k);
         if (seen & bit)
             return failf(p, LOC_ERR_DUPLICATE, p.tok.line, p.tok.col,
@@ -1037,7 +1159,8 @@ bool parse_constraints(Parser& p, LocationDesc& d) {
             case 3: if (!read_int_range(p, d.max_gates, "max_gates", 0, 100)) return false; break;
             case 4: if (!read_num_range(p, d.min_gate_spacing, "min_gate_spacing", 0.0f, 500.0f)) return false; break;
             case 5: if (!read_num_range(p, d.max_turn_deg, "max_turn_deg", 0.0f, 180.0f)) return false; break;
-            default: if (!read_num_range(p, d.climb_max_deg, "climb_max_deg", 0.0f, 90.0f)) return false; break;
+            case 6: if (!read_num_range(p, d.climb_max_deg, "climb_max_deg", 0.0f, 90.0f)) return false; break;
+            default: if (!read_num_range(p, d.track_length, "track_length", 0.0f, 100000.0f)) return false; break;
         }
     }
     advance(p);
@@ -1167,6 +1290,8 @@ bool parse_document(Parser& p, LocationDesc& d) {
                 if (!parse_lighting(p, d)) return false;
             } else if (bit == SEEN_KIT) {
                 if (!read_ident_text(p, d.kit, LOC_KIT_MAX, "kit")) return false;
+                if (!check_registry(p, d.kit, "kit", KIT_NAMES, LOC_KIT_NAME_COUNT,
+                                    false, line)) return false;
             } else if (bit == SEEN_ROUTE) {
                 if (!parse_route(p, d)) return false;
             } else {
@@ -1301,6 +1426,12 @@ const char* loc_lighting_mode_name(u32 mode) {
 const char* loc_place_name(u32 place) {
     return place < LOC_PLACE_COUNT ? PLACE_NAMES[place] : "?";
 }
+const char* loc_material_name(u32 index) {
+    return index < LOC_MATERIAL_NAME_COUNT ? MATERIAL_NAMES[index] : nullptr;
+}
+const char* loc_kit_name(u32 index) {
+    return index < LOC_KIT_NAME_COUNT ? KIT_NAMES[index] : nullptr;
+}
 
 void loc_defaults(LocationDesc& out, u32 archetype) {
     out = LocationDesc{};
@@ -1345,6 +1476,7 @@ void loc_defaults(LocationDesc& out, u32 archetype) {
     out.min_gate_spacing = 8.0f;
     out.max_turn_deg = 70.0f;
     out.climb_max_deg = 30.0f;
+    out.track_length = 0.0f;   // неизвестна: сверка gate.at отключена
 
     switch (out.archetype) {
         case LOC_ARCH_GARAGE:
@@ -1455,6 +1587,74 @@ bool loc_parse_file(const char* path, LocationDesc& out, LocError& err) {
     return true;
 }
 
+namespace {
+
+// ── Геометрия зон для валидации пересечений (A3-31b) ──────────────────
+// ring всегда центрирован в (0,0): в грамматике у него нет центра.
+
+f32 rect_dist_min(f32 x, f32 y, const LocZone& r) {
+    const f32 dx = (x < r.p[0]) ? r.p[0] - x : ((x > r.p[2]) ? x - r.p[2] : 0.0f);
+    const f32 dy = (y < r.p[1]) ? r.p[1] - y : ((y > r.p[3]) ? y - r.p[3] : 0.0f);
+    return std::sqrt(dx * dx + dy * dy);
+}
+
+f32 rect_dist_max_from_origin(const LocZone& r) {
+    const f32 xs[2] = {r.p[0], r.p[2]};
+    const f32 ys[2] = {r.p[1], r.p[3]};
+    f32 m = 0.0f;
+    for (u32 i = 0; i < 2; ++i)
+        for (u32 j = 0; j < 2; ++j) {
+            const f32 dd = std::sqrt(xs[i] * xs[i] + ys[j] * ys[j]);
+            if (dd > m) m = dd;
+        }
+    return m;
+}
+
+// Пересечение следов зон в плане; касание границ не считается.
+bool zone_footprints_overlap(const LocZone& a, const LocZone& b) {
+    if (a.shape == LOC_ZONE_RECT && b.shape == LOC_ZONE_RECT)
+        return a.p[0] < b.p[2] && b.p[0] < a.p[2] &&
+               a.p[1] < b.p[3] && b.p[1] < a.p[3];
+    if (a.shape == LOC_ZONE_CIRCLE && b.shape == LOC_ZONE_CIRCLE) {
+        const f32 dx = a.p[0] - b.p[0];
+        const f32 dy = a.p[1] - b.p[1];
+        const f32 rr = a.p[2] + b.p[2];
+        return dx * dx + dy * dy < rr * rr;
+    }
+    if (a.shape == LOC_ZONE_RING && b.shape == LOC_ZONE_RING)
+        return a.p[0] < b.p[1] && b.p[0] < a.p[1];
+    if (a.shape == LOC_ZONE_RECT && b.shape == LOC_ZONE_CIRCLE)
+        return rect_dist_min(b.p[0], b.p[1], a) < b.p[2];
+    if (a.shape == LOC_ZONE_CIRCLE && b.shape == LOC_ZONE_RECT)
+        return rect_dist_min(a.p[0], a.p[1], b) < a.p[2];
+    if (a.shape == LOC_ZONE_RECT && b.shape == LOC_ZONE_RING) {
+        const f32 dmin = rect_dist_min(0.0f, 0.0f, a);
+        const f32 dmax = rect_dist_max_from_origin(a);
+        return dmax > b.p[0] && dmin < b.p[1];
+    }
+    if (a.shape == LOC_ZONE_RING && b.shape == LOC_ZONE_RECT)
+        return zone_footprints_overlap(b, a);
+    if (a.shape == LOC_ZONE_RING && b.shape == LOC_ZONE_CIRCLE) {
+        const f32 dist = std::sqrt(b.p[0] * b.p[0] + b.p[1] * b.p[1]);
+        const f32 lo = dist > b.p[2] ? dist - b.p[2] : 0.0f;
+        const f32 hi = dist + b.p[2];
+        return hi > a.p[0] && lo < a.p[1];
+    }
+    if (a.shape == LOC_ZONE_CIRCLE && b.shape == LOC_ZONE_RING)
+        return zone_footprints_overlap(b, a);
+    return false;
+}
+
+// Вырожденная по высоте зона (floor == ceiling) проверяется только в 2D.
+bool zone_vertical_overlap(const LocZone& a, const LocZone& b) {
+    const bool a_vol = a.ceiling > a.floor;
+    const bool b_vol = b.ceiling > b.floor;
+    if (!a_vol || !b_vol) return true;
+    return a.floor < b.ceiling && b.floor < a.ceiling;
+}
+
+} // namespace
+
 bool loc_validate(const LocationDesc& d, LocError& err) {
     error_clear(err);
 
@@ -1554,6 +1754,21 @@ bool loc_validate(const LocationDesc& d, LocError& err) {
         if (z.ceiling < z.floor)
             return verr(err, LOC_ERR_SEMANTIC, z.line,
                         "зона '%s': ceiling меньше floor", z.name);
+        if (z.floor < d.floor_z || z.ceiling > d.ceiling_z)
+            return verr(err, LOC_ERR_SEMANTIC, z.line,
+                        "зона '%s' [%g, %g] выходит за пределы мира [%g, %g]",
+                        z.name, static_cast<double>(z.floor),
+                        static_cast<double>(z.ceiling),
+                        static_cast<double>(d.floor_z),
+                        static_cast<double>(d.ceiling_z));
+        for (u32 j = 0; j < i; ++j) {
+            const LocZone& o = d.zones[j];
+            if (z.overlap || o.overlap) continue;
+            if (zone_footprints_overlap(z, o) && zone_vertical_overlap(z, o))
+                return verr(err, LOC_ERR_SEMANTIC, z.line,
+                            "зона '%s' пересекается с '%s' (разреши явно: overlap 1)",
+                            z.name, o.name);
+        }
     }
 
     // ── Rules ──
@@ -1580,6 +1795,10 @@ bool loc_validate(const LocationDesc& d, LocError& err) {
         if (r.place >= LOC_PLACE_COUNT)
             return verr(err, LOC_ERR_ENUM, r.line,
                         "правило '%s': недопустимый place %u", r.name, r.place);
+        if (r.material[0] &&
+            find_cstr(r.material, MATERIAL_NAMES, LOC_MATERIAL_NAME_COUNT) < 0)
+            return verr(err, LOC_ERR_ENUM, r.line,
+                        "правило '%s': неизвестный материал '%s'", r.name, r.material);
         if (r.zone[0] && find_zone(d, r.zone) < 0)
             return verr(err, LOC_ERR_SEMANTIC, r.line,
                         "правило '%s' ссылается на неизвестную зону '%s'",
@@ -1611,17 +1830,34 @@ bool loc_validate(const LocationDesc& d, LocError& err) {
                         "якорь '%s': нулевая нормаль", a.name);
     }
 
+    // ── Route: старт ──
+    if (d.route_has_start) {
+        if (!finite3(d.route_start))
+            return verr(err, LOC_ERR_RANGE, 0, "route start: нечисловая позиция");
+        if (!std::isfinite(d.route_heading) ||
+            d.route_heading < -360.0f || d.route_heading > 360.0f)
+            return verr(err, LOC_ERR_RANGE, 0, "route heading %g вне [-360, 360]",
+                        static_cast<double>(d.route_heading));
+    }
+
     // ── Route: секторы покрывают [0,1] непрерывно ──
     for (u32 i = 0; i < d.sector_count; ++i) {
         const LocSector& s = d.sectors[i];
         if (!s.name[0]) return verr(err, LOC_ERR_REQUIRED, s.line, "сектор без имени");
+        for (u32 j = 0; j < i; ++j)
+            if (std::strcmp(s.name, d.sectors[j].name) == 0)
+                return verr(err, LOC_ERR_DUPLICATE, s.line,
+                            "дубль имени сектора '%s'", s.name);
         if (s.from >= s.to || s.from < 0.0f || s.to > 1.0f)
             return verr(err, LOC_ERR_SEMANTIC, s.line,
                         "сектор '%s': нужен 0 <= from < to <= 1 (%g..%g)", s.name,
                         static_cast<double>(s.from), static_cast<double>(s.to));
-        if (s.palette >= static_cast<i32>(LOC_SECTOR_THEME_MAX))
+        if (s.style[0] && find_cstr(s.style, GATE_TYPE_NAMES, 13) < 0)
+            return verr(err, LOC_ERR_ENUM, s.line,
+                        "сектор '%s': неизвестный style '%s'", s.name, s.style);
+        if (s.palette < -1 || s.palette >= static_cast<i32>(LOC_SECTOR_THEME_MAX))
             return verr(err, LOC_ERR_RANGE, s.line,
-                        "сектор '%s': palette %d вне [0, %u)", s.name, s.palette,
+                        "сектор '%s': palette %d вне [-1, %u)", s.name, s.palette,
                         LOC_SECTOR_THEME_MAX);
         if (i == 0) {
             if (s.from > 1e-4f)
@@ -1657,6 +1893,11 @@ bool loc_validate(const LocationDesc& d, LocError& err) {
         if (!std::isfinite(g.at) || g.at < 0.0f)
             return verr(err, LOC_ERR_RANGE, g.line,
                         "ворота '%s': at должен быть >= 0", g.type);
+        if (d.track_length > 0.0f && g.at > d.track_length)
+            return verr(err, LOC_ERR_RANGE, g.line,
+                        "ворота '%s': at %g больше длины трассы %g", g.type,
+                        static_cast<double>(g.at),
+                        static_cast<double>(d.track_length));
         if (!std::isfinite(g.height) || g.height < 0.0f || g.height > 100.0f)
             return verr(err, LOC_ERR_RANGE, g.line,
                         "ворота '%s': height %g вне [0, 100]", g.type,
@@ -1665,6 +1906,27 @@ bool loc_validate(const LocationDesc& d, LocError& err) {
             g.size_w <= 0.0f || g.size_h <= 0.0f)
             return verr(err, LOC_ERR_RANGE, g.line,
                         "ворота '%s': size должен быть > 0", g.type);
+        {
+            const f32 bottom = d.floor_z + g.height - g.size_h * 0.5f;
+            const f32 top = d.floor_z + g.height + g.size_h * 0.5f;
+            if (bottom < d.floor_z - 1e-3f)
+                return verr(err, LOC_ERR_SEMANTIC, g.line,
+                            "ворота '%s': низ проёма %g ниже пола мира %g", g.type,
+                            static_cast<double>(bottom), static_cast<double>(d.floor_z));
+            if (top > d.ceiling_z + 1e-3f)
+                return verr(err, LOC_ERR_SEMANTIC, g.line,
+                            "ворота '%s': верх проёма %g выше потолка мира %g", g.type,
+                            static_cast<double>(top), static_cast<double>(d.ceiling_z));
+        }
+        if (std::strcmp(g.type, "dive") == 0) {
+            if (g.angle < 20.0f || g.angle > 40.0f)
+                return verr(err, LOC_ERR_SEMANTIC, g.line,
+                            "ворота dive: angle %g вне [20, 40]°",
+                            static_cast<double>(g.angle));
+        } else if (g.angle != 0.0f) {
+            return verr(err, LOC_ERR_SEMANTIC, g.line,
+                        "ворота '%s': angle допустим только для dive", g.type);
+        }
         if (g.anchor[0] && find_anchor(d, g.anchor) < 0)
             return verr(err, LOC_ERR_SEMANTIC, g.line,
                         "ворота '%s' ссылаются на неизвестный якорь '%s'",
@@ -1716,9 +1978,30 @@ bool loc_validate(const LocationDesc& d, LocError& err) {
         return verr(err, LOC_ERR_RANGE, 0, "constraints max_turn_deg вне [0, 180]");
     if (!std::isfinite(d.climb_max_deg) || d.climb_max_deg < 0.0f || d.climb_max_deg > 90.0f)
         return verr(err, LOC_ERR_RANGE, 0, "constraints climb_max_deg вне [0, 90]");
+    if (!std::isfinite(d.track_length) || d.track_length < 0.0f || d.track_length > 100000.0f)
+        return verr(err, LOC_ERR_RANGE, 0, "constraints track_length вне [0, 100000]");
 
     return true;
 }
+
+namespace {
+
+// Канонический порядок именованного множества: индексы по возрастанию имени.
+// Имена уникальны (валидатор), поэтому порядок однозначен.
+void canonical_order(const char* const* names, u32 n, u32* order) {
+    for (u32 i = 0; i < n; ++i) order[i] = i;
+    for (u32 i = 1; i < n; ++i) {
+        const u32 key = order[i];
+        u32 j = i;
+        while (j > 0 && std::strcmp(names[order[j - 1]], names[key]) > 0) {
+            order[j] = order[j - 1];
+            --j;
+        }
+        order[j] = key;
+    }
+}
+
+} // namespace
 
 u64 loc_hash(const LocationDesc& d) {
     u64 h = HASH_OFFSET;
@@ -1756,16 +2039,23 @@ u64 loc_hash(const LocationDesc& d) {
     hash_str(h, d.kit);
 
     hash_u32(h, d.zone_count);
-    for (u32 i = 0; i < d.zone_count; ++i) {
-        const LocZone& z = d.zones[i];
-        hash_str(h, z.name);
-        hash_u32(h, z.shape);
-        for (u32 k = 0; k < 4; ++k) hash_f32(h, z.p[k]);
-        hash_f32(h, z.floor);
-        hash_f32(h, z.ceiling);
-        hash_u32(h, z.overlap);
-        hash_str(h, z.theme);
-        hash_str(h, z.tag);
+    {
+        // Именованное множество: порядок объявления не влияет.
+        const char* names[LOC_MAX_ZONES];
+        u32 order[LOC_MAX_ZONES];
+        for (u32 i = 0; i < d.zone_count; ++i) names[i] = d.zones[i].name;
+        canonical_order(names, d.zone_count, order);
+        for (u32 n = 0; n < d.zone_count; ++n) {
+            const LocZone& z = d.zones[order[n]];
+            hash_str(h, z.name);
+            hash_u32(h, z.shape);
+            for (u32 k = 0; k < 4; ++k) hash_f32(h, z.p[k]);
+            hash_f32(h, z.floor);
+            hash_f32(h, z.ceiling);
+            hash_u32(h, z.overlap);
+            hash_str(h, z.theme);
+            hash_str(h, z.tag);
+        }
     }
 
     hash_u32(h, d.rule_count);
@@ -1787,12 +2077,19 @@ u64 loc_hash(const LocationDesc& d) {
     }
 
     hash_u32(h, d.anchor_count);
-    for (u32 i = 0; i < d.anchor_count; ++i) {
-        const LocAnchor& a = d.anchors[i];
-        hash_str(h, a.name);
-        hash_vec3(h, a.pos);
-        hash_vec3(h, a.normal);
-        hash_u32(h, a.up);
+    {
+        // Именованное множество: порядок объявления не влияет.
+        const char* names[LOC_MAX_ANCHORS];
+        u32 order[LOC_MAX_ANCHORS];
+        for (u32 i = 0; i < d.anchor_count; ++i) names[i] = d.anchors[i].name;
+        canonical_order(names, d.anchor_count, order);
+        for (u32 n = 0; n < d.anchor_count; ++n) {
+            const LocAnchor& a = d.anchors[order[n]];
+            hash_str(h, a.name);
+            hash_vec3(h, a.pos);
+            hash_vec3(h, a.normal);
+            hash_u32(h, a.up);
+        }
     }
 
     hash_u32(h, d.route_has_start);
@@ -1822,9 +2119,16 @@ u64 loc_hash(const LocationDesc& d) {
     }
 
     hash_u32(h, d.pin_count);
-    for (u32 i = 0; i < d.pin_count; ++i) {
-        hash_str(h, d.pins[i].name);
-        hash_vec3(h, d.pins[i].pos);
+    {
+        // Именованное множество: порядок объявления не влияет.
+        const char* names[LOC_MAX_PINS];
+        u32 order[LOC_MAX_PINS];
+        for (u32 i = 0; i < d.pin_count; ++i) names[i] = d.pins[i].name;
+        canonical_order(names, d.pin_count, order);
+        for (u32 n = 0; n < d.pin_count; ++n) {
+            hash_str(h, d.pins[order[n]].name);
+            hash_vec3(h, d.pins[order[n]].pos);
+        }
     }
 
     hash_f32(h, d.corridor_clear);
@@ -1834,6 +2138,7 @@ u64 loc_hash(const LocationDesc& d) {
     hash_f32(h, d.min_gate_spacing);
     hash_f32(h, d.max_turn_deg);
     hash_f32(h, d.climb_max_deg);
+    hash_f32(h, d.track_length);
     return h;
 }
 

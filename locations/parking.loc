@@ -4,7 +4,7 @@ location "Sublevel B" {
   seed 0x006A2E01
   archetype garage
 
-  terrain  { mode levels cell 2.0 floor_z 0 ceiling_z 3.2 corridor_flat_in 2 corridor_flat_out 4 }
+  terrain  { mode levels cell 2.0 floor_z 0 ceiling_z 6.4 corridor_flat_in 2 corridor_flat_out 4 }
   palette  { ground #4a4a4c rock #555555 track #3c3c3e accent #ffcc33 glow #33ddff sky #101014 fog 0.6 metal #9a9a9a }
   lighting { mode interior key_dir 0 0 -1 key 0.5 ambient 0.15 fog_density 0.02 }
 
@@ -12,7 +12,7 @@ location "Sublevel B" {
 
   zone hall  { rect -40 -30 40 30 floor 0 ceiling 3.2 theme concrete }
   zone ramp  { rect 40 -6 52 6 floor 0 ceiling 6.4 theme concrete tag ramp }
-  zone bay_a { rect -40 -30 -24 -18 floor 0 ceiling 3.2 tag parking }
+  zone bay_a { rect -40 -30 -24 -18 floor 0 ceiling 3.2 tag parking overlap 1 }
 
   # Колонны строго по сетке 8 м; машины только в bay-паттернах; лампы на потолке.
   rule columns { kit column_square count 120 place grid zone hall grid 8 8 clearance 1.2 }
@@ -35,5 +35,5 @@ location "Sublevel B" {
     gate launch { at 120 height 1.0 size 1.6 1.6 anchor ramp_top }
   }
 
-  constraints { corridor_clear 1.5 gate_clear 2.5 max_verts 150000 max_gates 30 min_gate_spacing 6 max_turn_deg 90 climb_max_deg 25 }
+  constraints { corridor_clear 1.5 gate_clear 2.5 max_verts 150000 max_gates 30 min_gate_spacing 6 max_turn_deg 90 climb_max_deg 25 track_length 280 }
 }

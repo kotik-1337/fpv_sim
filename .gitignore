@@ -1,5 +1,7 @@
 build/
 build-*/
+ace_radio.cal
+ace_radio.cal.tmp
 .sdk/
 web/ace.js
 web/ace.wasm

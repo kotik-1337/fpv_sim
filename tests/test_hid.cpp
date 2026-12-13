@@ -1,4 +1,5 @@
 #include "platform/hid.h"
+#include "platform/hid_hotplug.h"
 #include "platform/input_queue.h"
 #include "core/ringbuf.h"
 #include <cstdio>
@@ -234,6 +235,207 @@ static void test_pipeline_nearest() {
     CHECK(!p.pop(2600, s));
 }
 
+namespace {
+
+// A4-16: фейковый IHid пульта: считает живые экземпляры и open/close,
+// чтобы тест ловил утечки и двойные закрытия.
+class FakeRadio final : public IHid {
+public:
+    FakeRadio(u32& live, u32& opens, u32& closes)
+        : live_(live), opens_(opens), closes_(closes), opened_(false) {
+        ++live_;
+    }
+    ~FakeRadio() override {
+        close();
+        --live_;
+    }
+    bool open() override { opened_ = true; ++opens_; return true; }
+    void close() override {
+        if (opened_) { opened_ = false; ++closes_; }
+    }
+    bool poll(StickSample& out) override { out = sample(0); return true; }
+    const char* name() const override { return "fake-radio"; }
+private:
+    u32& live_;
+    u32& opens_;
+    u32& closes_;
+    bool opened_;
+};
+
+// A4-16: фейковый платформенный бэкенд: список устройств задаётся тестом,
+// реальный пульт и ОС не нужны.
+class FakeBackend final : public IHidBackend {
+public:
+    HidDeviceInfo devices[4];
+    u32 count = 0;
+    bool hint = false;                 // «ОС сообщила об изменении»
+    u32 live = 0, opens = 0, closes = 0;
+
+    u32 enumerate(HidDeviceInfo* out, u32 max) override {
+        u32 w = 0;
+        for (u32 i = 0; i < count; ++i) {
+            if (w < max) out[w++] = devices[i];
+        }
+        return count;
+    }
+    IHid* open(u8 index) override {
+        (void)index;
+        return new FakeRadio(live, opens, closes);
+    }
+    bool rescan_requested() override {
+        const bool h = hint;
+        hint = false;
+        return h;
+    }
+
+    void add(const char* product, const char* serial = "") {
+        if (count >= 4) return;
+        HidDeviceInfo& d = devices[count++];
+        std::memset(&d, 0, sizeof(d));
+        d.vid = 0x1209;
+        d.pid = 0x4F54;
+        std::snprintf(d.product, sizeof(d.product), "%s", product);
+        std::snprintf(d.manufacturer, sizeof(d.manufacturer), "RadioMaster");
+        std::snprintf(d.serial, sizeof(d.serial), "%s", serial);
+    }
+    void remove(u32 index) {
+        for (u32 i = index; i + 1 < count; ++i) devices[i] = devices[i + 1];
+        --count;
+    }
+};
+
+} // namespace
+
+// A4-16: enumerate сортирует список и нумерует index; max ограничивает
+// только запись, а не общее число найденных.
+static void test_enumerate_sort() {
+    FakeBackend b;
+    b.add("Zulu", "s3");
+    b.add("Alpha", "s1");
+    b.add("Mike", "s2");
+    HidHotplug hp(&b);
+    HidDeviceInfo list[4];
+    CHECK(hp.enumerate(list, 4) == 3);
+    CHECK(std::strcmp(list[0].product, "Alpha") == 0);
+    CHECK(std::strcmp(list[1].product, "Mike") == 0);
+    CHECK(std::strcmp(list[2].product, "Zulu") == 0);
+    for (u32 i = 0; i < 3; ++i) CHECK(list[i].index == i);
+    CHECK(hp.enumerate(list, 2) == 3);            // всего 3, заполнено 2
+    CHECK(std::strcmp(list[1].product, "Mike") == 0);
+
+    // Равные ключи сохраняют исходный порядок (стабильная сортировка).
+    FakeBackend t;
+    t.add("Same", "first");
+    t.add("Same", "second");
+    HidHotplug hp2(&t);
+    CHECK(hp2.enumerate(list, 4) == 2);
+    CHECK(std::strcmp(list[0].serial, "first") == 0);
+    CHECK(std::strcmp(list[1].serial, "second") == 0);
+}
+
+// A4-16: выбор устройства валидируется по текущему списку и не сбрасывается
+// неудачным выбором.
+static void test_select_device() {
+    FakeBackend b;
+    HidHotplug hp(&b);
+    CHECK(!hp.select(0));            // список пуст
+    b.add("Alpha");
+    b.add("Zulu");
+    CHECK(hp.select(1));
+    CHECK(hp.selected() == 1);
+    CHECK(!hp.select(2));            // такого index нет
+    CHECK(hp.selected() == 1);
+    CHECK(hp.select(0));
+    CHECK(hp.selected() == 0);
+}
+
+// A4-15: connect → disconnect → reconnect; повторный скан без изменений
+// не порождает событий и не переоткрывает устройство.
+static void test_hotplug_state_machine() {
+    FakeBackend b;
+    HidHotplug hp(&b);
+    HidDeviceInfo info{};
+    CHECK(hp.poll(0, &info) == 0);              // устройств нет
+    b.add("Pocket", "S1");
+    CHECK(hp.poll(1000000, &info) == HID_EVT_CONNECTED);
+    CHECK(std::strcmp(info.product, "Pocket") == 0);
+    CHECK(hp.connected());
+    CHECK(hp.current() != nullptr);
+    CHECK(b.live == 1 && b.opens == 1 && b.closes == 0);
+
+    CHECK(hp.poll(2000000, &info) == 0);        // без изменений
+    CHECK(hp.poll(3000000, &info) == 0);
+    CHECK(b.opens == 1);                        // повторно не открываем
+
+    b.count = 0;                               // пульт выключили
+    CHECK(hp.poll(3500000, &info) == HID_EVT_DISCONNECTED);
+    CHECK(std::strcmp(info.product, "Pocket") == 0);   // последнее известное имя
+    CHECK(!hp.connected());
+    CHECK(hp.current() == nullptr);
+    CHECK(b.live == 0 && b.closes == 1);
+
+    b.add("Pocket", "S1");                     // включили снова
+    CHECK(hp.poll(4000000, &info) == HID_EVT_CONNECTED);
+    CHECK(hp.connected());
+    CHECK(b.opens == 2 && b.live == 1);
+}
+
+// A4-15: резервный скан не чаще 500 мс; событие ОС (hint) обходит интервал.
+static void test_hotplug_scan_interval() {
+    FakeBackend b;
+    HidHotplug hp(&b);
+    HidDeviceInfo info{};
+    CHECK(hp.poll(0, &info) == 0);
+    b.add("Pocket");
+    CHECK(hp.poll(100000, &info) == 0);         // 100 мс после скана — рано
+    CHECK(hp.poll(499999, &info) == 0);
+    CHECK(hp.poll(500000, &info) == HID_EVT_CONNECTED);
+
+    b.count = 0;
+    b.hint = true;                             // WM_DEVICECHANGE / WebHID disconnect
+    CHECK(hp.poll(600000, &info) == HID_EVT_DISCONNECTED);
+}
+
+// A4-15: на месте одного пульта появился другой: сначала отключение,
+// затем подключение (оба события из очереди).
+static void test_hotplug_device_replaced() {
+    FakeBackend b;
+    HidHotplug hp(&b);
+    HidDeviceInfo info{};
+    b.add("Pocket", "S1");
+    CHECK(hp.poll(0, &info) == HID_EVT_CONNECTED);
+    b.remove(0);
+    b.add("Boxer", "S2");
+    CHECK(hp.poll(600000, &info) == HID_EVT_DISCONNECTED);
+    CHECK(std::strcmp(info.product, "Pocket") == 0);
+    CHECK(hp.poll(600000, &info) == HID_EVT_CONNECTED);
+    CHECK(std::strcmp(info.product, "Boxer") == 0);
+    CHECK(hp.connected());
+    CHECK(b.live == 1 && b.opens == 2 && b.closes == 1);
+}
+
+// A4-15: 10 циклов connect/disconnect не оставляют живых IHid и не
+// теряют открытия/закрытия.
+static void test_hotplug_no_leaks() {
+    FakeBackend b;
+    HidHotplug hp(&b);
+    HidDeviceInfo info{};
+    u64 now = 0;
+    for (u32 i = 0; i < 10; ++i) {
+        b.add("Pocket");
+        CHECK(hp.poll(now, &info) == HID_EVT_CONNECTED);
+        b.count = 0;
+        now += 600000;
+        CHECK(hp.poll(now, &info) == HID_EVT_DISCONNECTED);
+        now += 600000;
+    }
+    CHECK(b.live == 0);
+    CHECK(b.opens == 10);
+    CHECK(b.closes == 10);
+    CHECK(!hp.connected());
+    CHECK(hp.current() == nullptr);
+}
+
 int main() {
     test_crsf_parse();
     test_spsc_order_loss();
@@ -245,6 +447,12 @@ int main() {
     test_pipeline_real_path();
     test_pipeline_overflow();
     test_pipeline_nearest();
+    test_enumerate_sort();
+    test_select_device();
+    test_hotplug_state_machine();
+    test_hotplug_scan_interval();
+    test_hotplug_device_replaced();
+    test_hotplug_no_leaks();
     if (failures) {
         std::printf("test_hid: FAILED (%d)\n", failures);
         return 1;
