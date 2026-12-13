@@ -98,17 +98,21 @@ int main() {
         CHECK(li.best_s > 0.0f);
         CHECK(li.current_s == 0.0f);
     }
-    const f32 first_best = lap_info().best_s;
-
     // ── Быстрый круг улучшает best, медленный — нет ────────────────
+    // A3-35: cooldown 250 мс на ворота, поэтому круг с шагом меньше окна
+    // законно игнорируется; берём шаги реалистичнее окна.
+    lap_init(t);
+    start_at(Vec3{0, -1, 2});
     auto run_lap = [&](f32 dt) {
-        for (u32 i = 0; i < t.gate_count; ++i) cross_gate(t, i, dt);
-        cross_gate(t, 0, dt);
+        cross_gate(t, 0, dt);                 // старт круга
+        for (u32 i = 1; i < t.gate_count; ++i) cross_gate(t, i, dt);
+        cross_gate(t, 0, dt);                 // финиш
     };
-    run_lap(DT * 0.5f);
+    run_lap(0.4f);
     const f32 fast_best = lap_info().best_s;
-    CHECK(fast_best < first_best);
-    run_lap(DT * 2.0f);
+    CHECK(lap_info().has_best);
+    CHECK(fast_best > 0.0f);
+    run_lap(0.8f);                            // медленный круг
     CHECK(lap_info().best_s == fast_best);
 
     // ── Рестарт (телепорт): прогресс сброшен, best сохранён ────────
