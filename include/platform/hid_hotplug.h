@@ -74,7 +74,7 @@ private:
     };
 
     void rescan();
-    void ensure_open();
+    bool ensure_open();   // true = устройство было открыто этим вызовом
     void close_current();
     void push_event(u32 type, const HidDeviceInfo& info);
     bool pop_event(Event& out);

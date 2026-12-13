@@ -1,5 +1,103 @@
 # Agent 6 (QA) — отчёт
 
+## A6-21: независимые QA-тесты радиоканала (hot plug, гейт, калибровка, персистентность)
+
+Ветка: `agent/agent6-qa/A6-21-radio-tests` (worktree `agent3e`, от `origin/main` `e23fb89`).
+
+### [PLAN]
+- Новый `tests/test_radio_qa.cpp` (CMake подхватывает `tests/test_*.cpp`); авторские
+  `test_hid`/`test_ui`/`test_calibration`/`test_radio_calibration` не трогать, не дублировать.
+- Hot plug на фейковом бэкенде: переполнение списка устройств, несуществующий/устаревший index,
+  отказ `open`, переполнение кольца событий, владение handle (open/close), nullptr-входы,
+  глобальный `hid_*` API до `hid_hotplug_init`.
+- Гейт ввода: без калибровки реальный пульт → нейтраль Mode 2; после калибровки → `cal_apply`;
+  эмулятор и replay не гейтятся. Гейт живёт в анонимном namespace `loop.cpp`, поэтому реальный TU
+  компилируется в тест через include под `fs::fs` (продуктовый код не меняется) — это закрывает
+  остаточный пробел, зафиксированный в A6-16.
+- Калибровка: NaN/Inf, min==max, инверсия каждой оси, граница deadband, газ отдельно от остальных,
+  асимметричные/узкие endpoints, инварианты каналов, захват окна.
+- Персистентность: нет файла, битая версия, обрезанный blob, NaN-подобный payload, round-trip, reset,
+  read-only файл, граница длины пути.
+- `.\scripts\build_native.ps1` → exit 0, все ctest зелёные; отчёт, commit, push, PR через `gh.exe`.
+
+### [PROGRESS]
+
+Таблица кейсов (`tests/test_radio_qa.cpp`): все проверки теста PASS, строки «finding» –
+обнаруженные дефекты продуктового кода (тест их фиксирует диагностикой, не красным ассертом,
+чтобы ctest оставался зелёным; красное доказательство A6-21-1 приложено ниже).
+
+| # | Кейс | Что проверено | Вердикт |
+|---|---|---|---|
+| 1 | CRSF длина | len 18 = минимум, 17 и nullptr → отказ, `out` не меняется, buttons 0xFFFF | PASS |
+| 2 | CRSF raw | весь 16-битный raw: выход 1000..2000, монотонность, опорные 2048→1500, клипы | PASS |
+| 3 | Hot plug, устаревший index | выбранное устройство исчезло, остальные есть | **FAIL (A6-21-1)** |
+| 4 | Hot plug, переполнение списка | enumerate 12 при заполненных 8, select(9) | **FAIL (A6-21-2)** |
+| 5 | Hot plug, отказ open | CONNECTED-событие без открытого устройства, повтор | **FAIL (A6-21-3)** |
+| 6 | Hot plug, кольцо событий | 5 замен подряд, переполнение 4-слотового кольца, последнее событие = текущее | PASS |
+| 7 | Hot plug, владение | select того же index не переоткрывает; другого → DISC+CONN; деструктор закрывает ровно раз | PASS |
+| 8 | Hot plug, nullptr | `info=nullptr`, `backend=nullptr`, `device_name` до/после connect | PASS |
+| 9 | Глобальный API до init | `hid_enumerate/select/poll/connected/name/hotplug_input` — безопасные значения | PASS |
+| 10 | Калибровка NaN/Inf | все оси, ±Inf, 1e30, неверная ось → конечный результат в диапазоне | PASS |
+| 11 | Калибровка min==max | невалидна, но apply конечен; битые (перевёрнутые/узкие) endpoints → нейтраль | PASS |
+| 12 | Инверсия осей | каждая ось по отдельности, соседние не затронуты, двойная инверсия | PASS |
+| 13 | Deadband граница | ровно ±db → 0, ±db+0.5 → маленькое ненулевое; clamp по меньшей стороне центра | PASS |
+| 14 | Газ отдельно | center не влияет, reverse до deadband, trim сдвигает idle и зажимается, db 500 | PASS |
+| 15 | Асимметричные endpoints | 950..2050: ±1 на краях, 0 в центре, монотонность; диапазон < 100 us → нейтраль | PASS |
+| 16 | Инварианты калибровки | 6 калибровок × 18 raw: нет NaN/Inf, газ [0,1], оси [-1,1]; `cal_apply_raw/cal_apply` = `cal_apply_axis` | PASS |
+| 17 | Захват окна | begin 0/15/16/513 → target 16/16/16/512; clamp 800..2200; полное окно | PASS |
+| 18 | Захват пусто/неполно | finish/apply отказывают, `out` очищается; частичное применение осей | PASS |
+| 19 | Захват min==max | стик не двигался → moved_mask 0, apply не трогает калибровку | PASS |
+| 20 | Файл, round-trip | захваченная калибровка, точный размер, `.tmp` убран, перезапись, reset | PASS |
+| 21 | Файл, порча | чужая версия, обрезанный blob, версия payload, NaN-подобный 0x7FFF, битый reverse_mask; `cal` не меняется | PASS |
+| 22 | Файл, края | невалидную не сохраняем (старый файл цел), нет каталога, путь 259/260, read-only reset = false | PASS |
+| 23 | Мастер + hot plug | отключение в середине захвата: нет краха/утечки, окно дошло до REVIEW, SAVE не было | PASS (см. A6-21-4) |
+| 24 | Гейт закрыт | пульт без калибровки: любой стик → rc 0; rc 0 == `cal_apply` нейтрали (1000/1500/1500/1500) | PASS |
+| 25 | Гейт открыт | пульт + калибровка → `cal_apply`; порядок Mode 2: rc[0]=THR, [1]=ROLL, [2]=PITCH, [3]=YAW | PASS |
+| 26 | Эмулятор | не гейтится и не калибруется ни с калибровкой, ни без | PASS |
+| 27 | Replay | не гейтится без калибровки (даже при подключённом пульте); с калибровкой → `cal_apply` | PASS |
+| 28 | Инварианты гейта | 160 комбинаций (4 калибровки × пульт × replay × калиброван): диапазоны; закрытый гейт = ровно 0 | PASS |
+| 29 | Гейт и файл | `radio_cal_commit` открывает гейт, `radio_cal_clear` закрывает | PASS |
+
+### Находки
+
+- **A6-21-1 (BUG, P2; владелец Agent 4, platform/input).** `HidHotplug::rescan()` клампит index
+  только для `info` (`list[selected_ < filled ? selected_ : 0]`), а `ensure_open()` передаёт в
+  `backend_->open(selected_)` устаревший `selected_`. Если выбранное устройство исчезло, а другие
+  остались, менеджер шлёт CONNECTED на оставшееся устройство, но пытается открыть несуществующий
+  index → `current_ == nullptr`, `connected() == false` навсегда (повтор `open` каждые 500 мс).
+  Repro (`test_hotplug_selected_index_stale`): 2 устройства → `select(1)` → poll (открыт B) →
+  убрать B → poll: DISC → poll: CONNECTED(A), но `open(1)` при count=1 → `WinHid::open` =
+  INVALID_HANDLE. Вывод теста:
+  `hotplug stale index: selected=1 devices=1 connected=0 last_open=1`.
+  Красное доказательство при ожидании `connected()==true`:
+  `FAIL tests/test_radio_qa.cpp:260: hp.connected()` / `test_radio_qa: FAILED (1)` / EXIT=1.
+  Фикс: при rescan клампить `selected_` к `filled ? filled - 1 : 0`.
+- **A6-21-2 (BUG low; владелец Agent 4).** `select(index)` валидирует по общему числу `n` из
+  `enumerate()`, а открыть можно только index из заполненного среза (≤ `HID_DEVICES_MAX`).
+  Контракт enumerate допускает `n > max` (комментарий в `hid_hotplug.cpp`), поэтому `select(9)`
+  возвращает true, но `open(9)` невозможен. Вывод: `hotplug overflow: select(9)=1 selected=9
+  last_open=9 connected=0`. Фикс: `if (index >= n || index >= HID_DEVICES_MAX) return false;`.
+- **A6-21-3 (BUG low; владелец Agent 4).** `HID_EVT_CONNECTED` отправляется до/без успешного
+  `open` (обещание `hid.h`: «При HID_EVT_CONNECTED пульт уже открыт»), а последующий успешный
+  повторный open не порождает события, хотя `update_input_hotplug()` обновляет
+  `g_radio_connected` только по событию. Вывод: `hotplug open failure: event=CONNECTED
+  connected=0 opens=0`, затем poll без события → connected=1. Последствие: главный цикл может
+  остаться на fallback при уже открытом пульте.
+- **A6-21-4 (наблюдение, не блокер; владельцы Agent 5 UI + Agent 4).** Мастер калибровки не
+  привязан к hot plug: при отключении пульта в середине захвата цикл переключается на fallback,
+  а `radio_cal_feed()` продолжает принимать его семплы (в тесте окно завершилось, дошло до
+  REVIEW). Нет краха/утечки и без SAVE ничего не сохраняется, но пользователь может сохранить
+  калибровку, снятую с эмулятора, думая, что это пульт. Решение (отменять мастер по disconnect)
+  за владельцами.
+
+### [DONE]
+- Изменённые файлы: `tests/test_radio_qa.cpp` (новый), `agents/reports/agent6-qa.md`.
+- Сборка: `.\scripts\build_native.ps1` → exit 0; ctest **36/36 passed** (`test_radio_qa` 0.08 с).
+  Обязательные регрессии `test_bounce`, `test_dynamic`, `test_integration`, `test_physics` зелёные.
+- Ветка: `agent/agent6-qa/A6-21-radio-tests`; коммит `A6-21: qa: independent radio pipeline tests`.
+- PR: [#56](https://github.com/kotik-1337/fpv_sim/pull/56) `A6-21: qa: independent radio pipeline tests`
+  (создан через `gh.exe`, не смержен).
+
 ## A6-15: приёмочные тесты процедурного мира (A9-07)
 
 Ветка: `agent/agent6-qa/A6-15-world-tests` (worktree `docs-ui`, от `origin/main` `1e1d2c2`).
