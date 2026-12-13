@@ -71,8 +71,12 @@ static void test_world_golden() {
     // A3-54 (3f): collision_hash пересчитан — стойки ворот в коллизии теперь
     // строятся по полному v2-type (gate_archetype_spec(g.type)), а не по
     // легаси-архетипу g.type & 3. Merged VBO не изменился (LED/анкеры уже в main).
-    CHECK(baked.hash == 0xa02e9f4f07d88b8fULL);
-    CHECK(baked.collision_hash == 0xd327bee5u);
+    // A3-40 (3d): оба значения пересчитаны после осознанной смены рельефа
+    // Open Space (долина вдоль трассы, хребты-обрамление, мезы с плоскими
+    // площадками и обрывами, материалы трава/камень/обрыв). Структурные
+    // проверки ниже не менялись; детерминизм проверяет test_world.
+    CHECK(baked.hash == 0xabbbf18f5361129fULL);
+    CHECK(baked.collision_hash == 0xa31d4803u);
     CHECK(baked.collision_tris == 37968u);
 
     // Бюджеты: 32768 террейн (полная 2-м сетка) + 4800 препятствия + 400 ворота.
