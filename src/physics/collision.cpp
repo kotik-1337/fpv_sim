@@ -132,16 +132,33 @@ bool CollisionWorld::sphere_sweep(Vec3 from, Vec3 to, f32 radius, Hit& out) cons
             u32 node = bucket_head_[hash_cell(x,y,z)];
             while (node != 0xFFFFFFFFu) {
                 const Tri& t = tris_[node_tri_[node]];
-                f32 hit_t = 2.0f;
+                f32 hit_t = NO_HIT;
                 Vec3 hit_n = t.n;
+                Vec3 hit_p = t.a;
 
-                // 1) пересечение плоскости треугольника
-                const f32 den = v3_dot(t.n, d);
-                if (std::fabs(den) > 1e-8f) {
-                    const f32 tt = (v3_dot(t.n, t.a) - v3_dot(t.n, from)) / den;
-                    if (tt >= 0.0f && tt <= 1.0f) {
-                        const Vec3 p = v3_add(from, v3_scale(d, tt));
-                        if (point_in_tri(p, t.a, t.b, t.c)) hit_t = tt;
+                // 1) плоскость треугольника с учётом радиуса сферы (A2-11):
+                //    контакт наступает, когда |знаковое расстояние центра| == radius,
+                //    а не когда центр пересекает плоскость (иначе сфера успевала
+                //    провалиться в текстуры на целый радиус до коррекции).
+                const f32 d0 = v3_dot(t.n, v3_sub(from, t.a));
+                const f32 d1 = v3_dot(t.n, v3_sub(to, t.a));
+                if (std::fabs(d0) <= radius) {
+                    // уже касаемся в начале шага (покой/повторный контакт)
+                    const Vec3 proj = v3_sub(from, v3_scale(t.n, d0));
+                    if (point_in_tri(proj, t.a, t.b, t.c)) { hit_t = 0.0f; hit_p = proj; }
+                } else {
+                    const f32 side = (d0 > 0.0f) ? 1.0f : -1.0f;
+                    const f32 den = d0 - d1;
+                    if (std::fabs(den) > 1e-12f) {
+                        const f32 tt = (d0 - side * radius) / den;
+                        if (tt >= 0.0f && tt <= 1.0f) {
+                            const Vec3 ctr = v3_add(from, v3_scale(d, tt));
+                            const Vec3 proj = v3_sub(ctr, v3_scale(t.n, side * radius));
+                            if (point_in_tri(proj, t.a, t.b, t.c)) {
+                                hit_t = tt;
+                                hit_p = proj;
+                            }
+                        }
                     }
                 }
 
@@ -153,16 +170,20 @@ bool CollisionWorld::sphere_sweep(Vec3 from, Vec3 to, f32 radius, Hit& out) cons
                     closest_seg_seg(from, to, vs[e], ve[e], s, u);
                     const Vec3 pa = v3_add(from, v3_scale(d, s));
                     const Vec3 pb = v3_add(vs[e], v3_scale(v3_sub(ve[e], vs[e]), u));
-                    if (v3_len2(v3_sub(pa, pb)) <= radius * radius && s < hit_t) {
+                    const Vec3 diff = v3_sub(pa, pb);
+                    if (v3_len2(diff) <= radius * radius && s < hit_t) {
                         hit_t = s;
-                        hit_n = t.n;
+                        hit_p = pb;
+                        // нормаль контакта — от ребра к центру сферы
+                        const f32 dl = v3_len(diff);
+                        hit_n = (dl > 1e-6f) ? v3_scale(diff, 1.0f / dl) : t.n;
                     }
                 }
 
                 if (hit_t < best.t) {
                     best.hit = true;
                     best.t = hit_t;
-                    best.point = v3_add(from, v3_scale(d, hit_t));
+                    best.point = hit_p;
                     best.normal = hit_n;
                     best.user_id = t.id;
                 }
@@ -196,44 +217,54 @@ bool CollisionWorld::closest_point(Vec3 p, Vec3& out, Vec3& normal, u32& id) con
     return found;
 }
 
-void CollisionWorld::resolve(BodyState& s, Vec3 offset, const Hit& hit) {
-    Vec3 n = hit.normal;
-    if (v3_dot(n, s.v) > 0.0f) n = v3_neg(n);   // нормаль против движения
+void CollisionWorld::resolve(BodyState& s, Vec3 offset, f32 radius, const Hit& hit) {
+    const Vec3 c = v3_add(s.p, offset);              // центр сферы в world
+    const Vec3 n = hit.normal;
+    // A2-11: знаковое расстояние от центра сферы до поверхности вдоль нормали.
+    const f32 dist = v3_dot(v3_sub(c, hit.point), n);
 
+    // Импульс: нормаль ориентируем против относительной скорости точки контакта.
     const Vec3 w_world = q_rotate(s.q, s.w);
     const Vec3 rel = v3_add(s.v, v3_cross(w_world, offset));
-    const f32 vn = v3_dot(rel, n);
-    if (vn >= 0.0f) return;
+    Vec3 ni = n;
+    if (v3_dot(ni, rel) > 0.0f) ni = v3_neg(ni);
+    const f32 vn = v3_dot(rel, ni);
 
-    // BUG-01: используем runtime-параметры профиля, а не константы PHASE 0
-    const PhysicsParams& P = physics_params();
-    const f32 r2 = v3_len2(offset);
-    const f32 i_min = std::min(P.ix, std::min(P.iy, P.iz));
-    const f32 denom = 1.0f / P.mass + r2 / i_min;
-    const f32 j = -(1.0f + RESTITUTION) * vn / denom;
+    if (vn < 0.0f) {
+        // BUG-01: используем runtime-параметры профиля, а не константы PHASE 0
+        const PhysicsParams& P = physics_params();
+        const f32 r2 = v3_len2(offset);
+        const f32 i_min = std::min(P.ix, std::min(P.iy, P.iz));
+        const f32 denom = 1.0f / P.mass + r2 / i_min;
+        const f32 j = -(1.0f + RESTITUTION) * vn / denom;
 
-    s.v = v3_add(s.v, v3_scale(n, j / P.mass));
+        s.v = v3_add(s.v, v3_scale(ni, j / P.mass));
 
-    const Vec3 ang_world = v3_cross(offset, v3_scale(n, j));
-    const Quat qc = q_conj(s.q);
-    const Vec3 ang_body = q_rotate(qc, ang_world);
-    s.w = v3_add(s.w, Vec3{ang_body.x / P.ix,
-                           ang_body.y / P.iy,
-                           ang_body.z / P.iz});
+        const Vec3 ang_world = v3_cross(offset, v3_scale(ni, j));
+        const Quat qc = q_conj(s.q);
+        const Vec3 ang_body = q_rotate(qc, ang_world);
+        s.w = v3_add(s.w, Vec3{ang_body.x / P.ix,
+                               ang_body.y / P.iy,
+                               ang_body.z / P.iz});
 
-    // Трение по касательной
-    const Vec3 vt = v3_sub(rel, v3_scale(n, vn));
-    const f32 vt_len = v3_len(vt);
-    if (vt_len > 1e-5f) {
-        const Vec3 tangent = v3_scale(vt, -1.0f / vt_len);
-        const f32 jt = std::min(FRICTION_MU * j, vt_len * P.mass / denom);
-        s.v = v3_add(s.v, v3_scale(tangent, jt / P.mass));
+        // Трение по касательной
+        const Vec3 vt = v3_sub(rel, v3_scale(ni, vn));
+        const f32 vt_len = v3_len(vt);
+        if (vt_len > 1e-5f) {
+            const Vec3 tangent = v3_scale(vt, -1.0f / vt_len);
+            const f32 jt = std::min(FRICTION_MU * j, vt_len * P.mass / denom);
+            s.v = v3_add(s.v, v3_scale(tangent, jt / P.mass));
+        }
     }
 
-    // BUG-14: выталкиваем на реальную глубину проникновения центральной сферы
-    const f32 d = v3_len(v3_sub(s.p, hit.point));
-    const f32 depth = std::max(0.001f, DRONE_SPHERE_R - d);
-    s.p = v3_add(s.p, v3_scale(n, depth + 1e-4f));
+    // BUG-14/A2-11: выталкивание на реальную глубину проникновения этой сферы.
+    // Делаем всегда, даже при vn >= 0: иначе покоящийся дрон не выталкивается
+    // и медленно тонет в геометрии, а затем «выстреливает» вверх.
+    const f32 depth = radius - std::fabs(dist);
+    if (depth > 0.0f) {
+        const Vec3 push = (dist >= 0.0f) ? n : v3_neg(n);
+        s.p = v3_add(s.p, v3_scale(push, depth + 1e-4f));
+    }
 }
 
 u32 CollisionWorld::triangle_count() const { return count_; }

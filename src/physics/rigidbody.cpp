@@ -171,12 +171,17 @@ void phys_step(const FCOutput& fc, f32 dt) {
 
     // Коллизии: 6 сфер, swept-тест от предыдущего до текущего положения.
     if (g_world) {
+        const Vec3 p_int = g_state.p;   // положение после интеграции, до коррекций
         for (u32 i = 0; i < SPHERE_COUNT; ++i) {
-            const Vec3 from = v3_add(prev_p, q_rotate(prev_q, sphere_offset(i)));
+            // Коррекция предыдущих сфер сдвигает всё тело: сдвигаем и начало
+            // свипа, иначе сфера «прочёсывает» поверхность фантомно.
+            const Vec3 dp = v3_sub(g_state.p, p_int);
+            const Vec3 from = v3_add(v3_add(prev_p, dp), q_rotate(prev_q, sphere_offset(i)));
             const Vec3 to = v3_add(g_state.p, q_rotate(g_state.q, sphere_offset(i)));
             Hit h;
-            if (g_world->sphere_sweep(from, to, sphere_radius(i), h)) {
-                CollisionWorld::resolve(g_state, v3_sub(to, g_state.p), h);
+            const f32 r = sphere_radius(i);
+            if (g_world->sphere_sweep(from, to, r, h)) {
+                CollisionWorld::resolve(g_state, v3_sub(to, g_state.p), r, h);
             }
         }
     }
