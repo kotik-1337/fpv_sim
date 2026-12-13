@@ -118,7 +118,9 @@
   `test_lap`, `test_lap_seq` зелёные.
 - Ветка: `agent/agent6-qa/A6-19-gate-tests`; коммит
   `A6-19: qa: independent gate and lap tests`.
-- PR: см. ниже (создан через `C:\Program Files\GitHub CLI\gh.exe`, не смержен).
+- PR: [#61](https://github.com/kotik-1337/fpv_sim/pull/61)
+  `A6-19: qa: independent gate and lap tests` (создан через
+  `C:\Program Files\GitHub CLI\gh.exe`, не смержен).
 
 ## A6-21: независимые QA-тесты радиоканала (hot plug, гейт, калибровка, персистентность)
 
