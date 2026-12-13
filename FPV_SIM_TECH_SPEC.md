@@ -1428,6 +1428,22 @@ cmake --build build-wasm -j2
 
 ---
 
+## ПРИЛОЖЕНИЕ K — ЛОКАЦИИ И ТРАССЫ 2.0 (A9-09)
+
+> **Спека:** `docs/features/world-locations.md`. **Реестр:** `FEATURE_BACKLOG.md` → A9-09. **Ресерч:** `audit/2026-12-13_19-16-46/track-design-research.md` (A7-11). **Гейт приёмки:** `G-LOCATIONS`.
+
+Эпик A9-09 расширяет §6.7 от одного архетипа мира до системы локаций и трасс:
+
+- **DSL `.loc`** — текстовый рецепт (не бинарный ассет): `schema`, `seed`, `archetype`, `terrain`, `palette`, `lighting`, `kit`, `zone`, `rule`, `anchor`, `route`, `constraints`. Валидация с `файл:строка`, версия схемы, детерминированный хэш `FNV1a(schema, seed, location, generator_version, rule_set_hash)`, hot reload в dev; в WASM встроен в бинарь. Бинарных ассетов нет (L-10).
+- **Три архетипа:** `open` (heightfield + ridge), `garage` (уровни/плиты), `stadium` (чаша/поле/трибуны) — разные `terrain mode`, `kit`, `lighting` и обязательные hero-элементы.
+- **Таксономия ворот v2** (13 типов: square, championship, hex, ring, arch, lite whoop, micro, dive, launch, flags, start/finish, ladder/tower/double, invisible checkpoint) с классами размеров MultiGP и кодированием `type = arch | class<<4 | variant<<8` (POD `Gate` не меняется).
+- **Детекция прохождения:** swept-сегмент → знак расстояния до плоскости ворот → интерполяция точки → маска проёма → направление → порядок → cooldown 250 мс; лап-таймер и сплиты.
+- **Индикация:** FSM LOCKED/NEXT/PASSED/WRONG/FINISH; NEXT зелёный с правильной стороны и красный с обратной; подсветка хит-зоны только у NEXT; ping/buzz; HUD.
+- **Правила красоты:** каждый проп из правила с якорем и маской (zone/grid/bay/ridge/cluster/…), иерархия hero/supporting/filler 1-3-9, негативное пространство, палитра сектора; случайный равномерный скаттер запрещён.
+- **Приёмка:** скриншоты 3 миров, каталога ворот и индикации native+WASM, FPS ≥ 60 (scale 0.75), golden-хэши стабильны; бюджеты §6.7.8 сохраняются.
+
+---
+
 **Конец ТЗ.** Агент начинает с `TASK-00` и движется строго по DAG §11. Любые отклонения фиксируются в `PROPOSALS.md`, но не реализуются без апрува пользователя.
 
 **Репозиторий:** `https://github.com/kotik-1337/fpv_sim` (аккаунт GitHub `kotik-1337`). Рабочая директория: `C:\Users\Kot\Documents\fpv_sim\`. PHASE 0 = TASK-00…16 (5″ race 4S, без UI смены дронов). PHASE 2 = TASK-17…20 (конфигуратор), старт только после явного подтверждения MVP.
