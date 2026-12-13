@@ -882,177 +882,494 @@ bool make_obstacle(u16 arch, Vec3 ground, Vec3 nearest, Rng32& rng, Obstacle& o,
 }
 
 // Точное (с запасом) число вершин меша архетипа: бюджет проверяется ДО
-// размещения, чтобы builder не переполнился при эмиссии.
-u32 obstacle_vert_cost(u16 arch) {
+// размещения, чтобы builder не переполнился при эмиссии. Верхняя оценка по
+// всем вариантам силуэта и уровню детализации (A3-39).
+u32 obstacle_vert_cost(u16 arch, u8 tier) {
+    (void)tier;   // верхняя оценка покрывает максимальную детализацию
     switch (arch) {
-        case OBS_ARCH_BLOCK:   return 72 + 12;
-        case OBS_ARCH_COLUMN:  return 120 + 12;
-        case OBS_ARCH_ARCH:    return 144 + 12;
-        case OBS_ARCH_CONE:    return 132 + 12;
-        case OBS_ARCH_FRAME:   return 144 + 12;
-        case OBS_ARCH_SLAB:    return 72 + 12;
-        case OBS_ARCH_TOWER:   return 168 + 12;
-        default:               return 180 + 12;
+        case OBS_ARCH_BLOCK:   return 168;
+        case OBS_ARCH_COLUMN:  return 312;
+        case OBS_ARCH_ARCH:    return 360;
+        case OBS_ARCH_CONE:    return 168;
+        case OBS_ARCH_FRAME:   return 192;
+        case OBS_ARCH_SLAB:    return 156;
+        case OBS_ARCH_TOWER:   return 336;
+        default:               return 228;
     }
 }
 
-void emit_block(WorldBuilder& b, const Obstacle& o, Rng32& rng, const Palette& pal) {
-    const MaterialId mat = WORLD_MAT_OBSTACLE;
-    const Vec3 h = o.half;
-    const Vec3 tint = col_mul(col_mix(pal.tint, pal.rock, 0.35f), 1.0f + rng.range(-0.08f, 0.08f));
-    b.set_color(col_mul(tint, 0.75f));
-    emit_box(b, v3_add(o.p, q_rotate(o.q, Vec3{0.0f, 0.0f, -h.z * 0.84f})), o.q,
-             Vec3{h.x * 1.05f, h.y * 1.05f, h.z * 0.18f}, mat);
-    b.set_color(tint);
-    emit_box(b, o.p, o.q, Vec3{h.x * 0.92f, h.y * 0.92f, h.z * 0.88f}, mat);
+// ── A3-39: параметрические варианты модулей ───────────────────────────
+// Каждый архетип собирается из 3+ силуэтов (PROP_MAX_VARIANTS), а уровень
+// иерархии задаёт детализацию: hero подробнее filler. Силуэт важнее
+// мелочей: вариант должен читаться на фоне неба и отличаться от соседей.
+
+// Число вариантов модуля: у части архетипов больше трёх (A3-41 расширит до 5).
+u32 obstacle_variant_count(u16 arch) {
+    switch (arch) {
+        case OBS_ARCH_COLUMN: return 4;
+        case OBS_ARCH_CONE:   return 4;
+        default:              return 3;
+    }
 }
 
-void emit_column(WorldBuilder& b, const Obstacle& o, Rng32& rng, const Palette& pal) {
-    const MaterialId mat = WORLD_MAT_OBSTACLE;
+// Скальный ярусный силуэт: усечённые призмы с фазой поворота по слоям.
+// Низ шире верха (taper), цвет светлеет к вершине. Стоит на base (z = 0).
+void emit_rock_stack(WorldBuilder& b, Vec3 base, Quat q, f32 r, f32 h,
+                     u32 sides, u32 layers, f32 taper, MaterialId mat,
+                     Vec3 tint_lo, Vec3 tint_hi, f32 phase) {
+    f32 z = 0.0f;
+    const f32 lh = h / static_cast<f32>(layers);
+    for (u32 k = 0; k < layers; ++k) {
+        const f32 f0 = static_cast<f32>(k) / static_cast<f32>(layers);
+        const f32 f1 = static_cast<f32>(k + 1) / static_cast<f32>(layers);
+        const f32 ra = r * (1.0f - taper * f0);
+        const f32 rb = r * (1.0f - taper * f1);
+        const Quat qq = q_mul(q, det_yaw_quat(phase + static_cast<f32>(k) * 0.6f));
+        b.set_color(col_mix(tint_lo, tint_hi, f1));
+        emit_prism(b, v3_add(base, Vec3{0.0f, 0.0f, z}), qq, ra, ra * 0.9f, rb, rb * 0.9f,
+                   lh, sides, mat, k + 1 == layers, false);
+        z += lh;
+    }
+}
+
+// Детализация по уровню: 0 filler, 1 supporting, 2 hero.
+u32 tier_detail(u8 tier) {
+    return tier == PROP_TIER_HERO ? 2u : (tier == PROP_TIER_SUPPORTING ? 1u : 0u);
+}
+
+void emit_block(WorldBuilder& b, const Obstacle& o, u32 variant, u32 detail,
+                Rng32& rng, const Palette& pal) {
+    const MaterialId mat = WORLD_MAT_ROCK;
     const Vec3 h = o.half;
     const Vec3 base = v3_sub(o.p, Vec3{0.0f, 0.0f, h.z});
-    const Vec3 tint = col_mul(col_mix(pal.tint, pal.rock, 0.30f), 1.0f + rng.range(-0.08f, 0.08f));
-    b.set_color(col_mul(tint, 0.8f));
-    emit_box(b, v3_add(base, Vec3{0.0f, 0.0f, 0.12f}), o.q,
-             Vec3{h.x * 1.35f, h.y * 1.35f, 0.12f}, mat);
-    b.set_color(tint);
-    emit_prism(b, v3_add(base, Vec3{0.0f, 0.0f, 0.24f}), o.q, h.x, h.y, h.x * 0.8f, h.y * 0.8f,
-               h.z * 2.0f - 0.48f, 8, mat, false, false);
-    b.set_color(col_mul(tint, 1.2f));
-    emit_box(b, v3_add(o.p, Vec3{0.0f, 0.0f, h.z * 0.88f}), o.q,
-             Vec3{h.x * 1.1f, h.y * 1.1f, 0.12f}, mat);
+    const Vec3 tint = col_mul(col_mix(pal.tint, pal.rock, 0.45f),
+                             1.0f + rng.range(-0.06f, 0.06f));
+    switch (variant % 3u) {
+        case 0:   // валун: ярусная скала
+            emit_rock_stack(b, base, o.q, h.x, h.z * 2.0f, 6, 2 + detail, 0.32f, mat,
+                            tint, col_mul(tint, 1.18f), rng.range(0.0f, 1.0f));
+            break;
+        case 1:   // расколотая плита: два наклонных блока
+            b.set_color(col_mul(tint, 0.85f));
+            emit_box(b, v3_add(base, Vec3{0.0f, 0.0f, h.z * 0.55f}), o.q,
+                     Vec3{h.x, h.y * 0.6f, h.z * 0.55f}, mat);
+            b.set_color(tint);
+            emit_box(b, v3_add(base, Vec3{0.0f, 0.0f, h.z * 1.45f}),
+                     q_mul(o.q, det_axis_angle(Vec3{1.0f, 0.0f, 0.0f}, 0.35f)),
+                     Vec3{h.x * 0.72f, h.y * 0.5f, h.z * 0.45f}, mat);
+            if (detail > 0) {
+                b.set_color(col_mul(tint, 0.7f));
+                emit_box(b, v3_add(base, Vec3{0.0f, 0.0f, 0.12f}),
+                         yaw_quat(rng.range(0.0f, STRUCT_TWO_PI)),
+                         Vec3{h.x * 0.8f, h.y * 0.5f, 0.12f}, mat);
+            }
+            break;
+        default: { // каирн: пирамида камней
+            f32 z = 0.0f;
+            for (u32 k = 0; k < 3u + detail; ++k) {
+                const f32 f = static_cast<f32>(k) / static_cast<f32>(3u + detail);
+                const f32 r = h.x * (1.0f - 0.55f * f);
+                const f32 lh = h.z * 2.0f / static_cast<f32>(3u + detail);
+                b.set_color(col_mul(tint, 0.8f + 0.15f * f));
+                emit_prism(b, v3_add(base, Vec3{0.0f, 0.0f, z}),
+                           q_mul(o.q, det_yaw_quat(static_cast<f32>(k) * 0.9f)),
+                           r, r * 0.9f, r * 0.8f, r * 0.7f, lh, 5, mat,
+                           k + 1 == 3u + detail, false);
+                z += lh;
+            }
+        } break;
+    }
 }
 
-void emit_arch(WorldBuilder& b, const Obstacle& o, Rng32& rng, const Palette& pal) {
-    const MaterialId mat = WORLD_MAT_OBSTACLE;
+void emit_column(WorldBuilder& b, const Obstacle& o, u32 variant, u32 detail,
+                 Rng32& rng, const Palette& pal) {
+    const MaterialId mat = WORLD_MAT_ROCK;
+    const Vec3 h = o.half;
+    const Vec3 base = v3_sub(o.p, Vec3{0.0f, 0.0f, h.z});
+    const f32 hgt = h.z * 2.0f;
+    const Vec3 tint = col_mul(col_mix(pal.tint, pal.rock, 0.40f),
+                             1.0f + rng.range(-0.06f, 0.06f));
+    const f32 phase = rng.range(0.0f, 1.0f);
+    switch (variant % 4u) {
+        case 0:   // восьмигранная колонна с базой и капителью
+            b.set_color(col_mul(tint, 0.8f));
+            emit_box(b, v3_add(base, Vec3{0.0f, 0.0f, 0.12f}), o.q,
+                     Vec3{h.x * 1.35f, h.y * 1.35f, 0.12f}, mat);
+            b.set_color(tint);
+            emit_prism(b, v3_add(base, Vec3{0.0f, 0.0f, 0.24f}), o.q, h.x, h.y,
+                       h.x * 0.8f, h.y * 0.8f, hgt - 0.48f, 8, mat, false, false);
+            b.set_color(col_mul(tint, 1.2f));
+            emit_box(b, v3_add(base, Vec3{0.0f, 0.0f, hgt - 0.12f}), o.q,
+                     Vec3{h.x * 1.1f, h.y * 1.1f, 0.12f}, mat);
+            break;
+        case 1:   // скала-палец: ярусная башня с нависающей шляпой
+            emit_rock_stack(b, base, o.q, h.x * 1.15f, hgt * 0.82f, 7, 3 + detail,
+                            0.30f, mat, tint, col_mul(tint, 1.15f), phase);
+            b.set_color(col_mul(tint, 0.9f));
+            emit_prism(b, v3_add(base, Vec3{0.0f, 0.0f, hgt * 0.82f}), o.q,
+                       h.x * 1.05f, h.y * 1.05f, h.x * 0.75f, h.y * 0.75f,
+                       hgt * 0.18f, 7, mat, true, false);
+            break;
+        case 2:   // худу: наклонённые блоки с тонкой «шеей»
+            b.set_color(col_mul(tint, 0.8f));
+            emit_box(b, v3_add(base, Vec3{0.0f, 0.0f, hgt * 0.2f}), o.q,
+                     Vec3{h.x * 1.2f, h.y * 1.2f, hgt * 0.2f}, mat);
+            b.set_color(tint);
+            emit_box(b, v3_add(base, Vec3{0.0f, 0.0f, hgt * 0.6f}),
+                     q_mul(o.q, det_axis_angle(Vec3{1.0f, 0.0f, 0.0f}, 0.12f)),
+                     Vec3{h.x * 0.75f, h.y * 0.75f, hgt * 0.22f}, mat);
+            b.set_color(col_mul(tint, 1.1f));
+            emit_box(b, v3_add(base, Vec3{0.0f, 0.0f, hgt * 0.92f}),
+                     q_mul(o.q, det_axis_angle(Vec3{0.0f, 1.0f, 0.0f}, -0.18f)),
+                     Vec3{h.x * 1.1f, h.y * 1.1f, hgt * 0.12f}, mat);
+            break;
+        default: { // дерево-гигант: ствол + ярусы кроны (A3-41)
+            b.set_color(col_mul(pal.wood, 0.9f));
+            emit_prism(b, base, o.q, h.x * 0.45f, h.y * 0.45f, h.x * 0.28f,
+                       h.y * 0.28f, hgt * 0.7f, 6, WORLD_MAT_WOOD, false, false);
+            b.set_color(col_mul(pal.foliage, 1.0f + rng.range(-0.08f, 0.08f)));
+            for (u32 k = 0; k < 2u + detail; ++k) {
+                const f32 f = static_cast<f32>(k) / static_cast<f32>(2u + detail);
+                const f32 r = h.x * (2.0f - 0.7f * f);
+                emit_prism(b, v3_add(base, Vec3{0.0f, 0.0f, hgt * (0.55f + 0.2f * f)}),
+                           q_mul(o.q, det_yaw_quat(phase + static_cast<f32>(k) * 0.8f)),
+                           r, r * 0.9f, r * 0.55f, r * 0.5f, hgt * 0.18f, 7,
+                           WORLD_MAT_FOLIAGE, true, false);
+            }
+        } break;
+    }
+}
+
+void emit_arch(WorldBuilder& b, const Obstacle& o, u32 variant, u32 detail,
+               Rng32& rng, const Palette& pal) {
+    const MaterialId mat = WORLD_MAT_ROCK;
     const f32 ground = world_height_at(o.p.x, o.p.y);
     const Vec3 ex = q_rotate(o.q, Vec3{1.0f, 0.0f, 0.0f});
     const Vec3 ez = q_rotate(o.q, Vec3{0.0f, 0.0f, 1.0f});
     const f32 span = o.half.x;
     const f32 leg_h = o.p.z - ground - o.half.z;
-    const Vec3 tint = col_mul(col_mix(pal.tint, pal.rock, 0.30f),
+    const Vec3 tint = col_mul(col_mix(pal.tint, pal.rock, 0.40f),
                              1.0f + rng.range(-0.05f, 0.05f));
-    for (u32 s = 0; s < 2; ++s) {
-        const f32 sgn = s ? 1.0f : -1.0f;
-        const Vec3 c = Vec3{o.p.x + ex.x * sgn * span * 0.9f,
-                            o.p.y + ex.y * sgn * span * 0.9f,
-                            ground + leg_h * 0.5f};
-        b.set_color(col_mul(tint, 0.85f));
-        emit_box(b, c, o.q, Vec3{0.18f, o.half.y, leg_h * 0.5f}, mat);
+    const f32 phase = rng.range(0.0f, 1.0f);
+    switch (variant % 3u) {
+        case 0: { // портал: ноги + балка + акцент
+            for (u32 s = 0; s < 2; ++s) {
+                const f32 sgn = s ? 1.0f : -1.0f;
+                const Vec3 c = v3_add(o.p, v3_scale(ex, sgn * span * 0.9f));
+                b.set_color(col_mul(tint, 0.85f));
+                emit_box(b, Vec3{c.x, c.y, ground + leg_h * 0.5f}, o.q,
+                         Vec3{0.18f, o.half.y, leg_h * 0.5f}, mat);
+            }
+            b.set_color(tint);
+            emit_box(b, o.p, o.q, o.half, mat);
+            b.set_color(pal.accent);
+            emit_box(b, v3_add(o.p, v3_scale(ez, o.half.z * 0.9f)), o.q,
+                     Vec3{span * 0.22f, o.half.y * 1.1f, o.half.z * 0.5f}, mat);
+        } break;
+        case 1: { // каменная арка: ярусные ноги + свод из сегментов
+            for (u32 s = 0; s < 2; ++s) {
+                const f32 sgn = s ? 1.0f : -1.0f;
+                const Vec3 c = v3_add(Vec3{o.p.x, o.p.y, ground},
+                                     v3_scale(ex, sgn * span * 0.85f));
+                emit_rock_stack(b, c, o.q, o.half.y * 1.4f, leg_h, 5, 2 + detail,
+                                0.25f, mat, col_mul(tint, 0.85f), tint, phase + sgn);
+            }
+            const u32 seg = 3 + detail;
+            for (u32 k = 0; k < seg; ++k) {
+                const f32 a0 = STRUCT_PI * static_cast<f32>(k) / static_cast<f32>(seg);
+                const f32 a1 = STRUCT_PI * static_cast<f32>(k + 1) / static_cast<f32>(seg);
+                f32 s0, c0, s1, c1;
+                det_sincos(a0, s0, c0);
+                det_sincos(a1, s1, c1);
+                const Vec3 p0 = v3_add(Vec3{o.p.x, o.p.y, ground + leg_h},
+                                      v3_scale(ex, c0 * span * 0.85f));
+                const Vec3 p1 = v3_add(Vec3{o.p.x, o.p.y, ground + leg_h},
+                                      v3_scale(ex, c1 * span * 0.85f));
+                const Vec3 q0 = v3_add(p0, Vec3{0.0f, 0.0f, s0 * o.half.z * 2.2f});
+                const Vec3 q1 = v3_add(p1, Vec3{0.0f, 0.0f, s1 * o.half.z * 2.2f});
+                b.set_color(col_mul(tint, 0.9f + 0.1f * static_cast<f32>(k & 1u)));
+                emit_beam(b, q0, q1, o.half.z * 1.2f, o.half.y * 0.9f, mat);
+            }
+        } break;
+        default: { // двойная перекладина с раскосами
+            for (u32 s = 0; s < 2; ++s) {
+                const f32 sgn = s ? 1.0f : -1.0f;
+                const Vec3 c = v3_add(o.p, v3_scale(ex, sgn * span * 0.9f));
+                b.set_color(col_mul(tint, 0.85f));
+                emit_box(b, Vec3{c.x, c.y, ground + leg_h * 0.5f}, o.q,
+                         Vec3{0.16f, o.half.y, leg_h * 0.5f}, mat);
+            }
+            b.set_color(tint);
+            emit_box(b, o.p, o.q, o.half, mat);
+            b.set_color(col_mul(tint, 0.9f));
+            emit_box(b, v3_add(o.p, Vec3{0.0f, 0.0f, -o.half.z * 2.2f}), o.q,
+                     Vec3{span * 0.8f, o.half.y * 0.7f, o.half.z * 0.35f}, mat);
+        } break;
     }
-    b.set_color(tint);
-    emit_box(b, o.p, o.q, o.half, mat);
-    b.set_color(pal.accent);
-    emit_box(b, v3_add(o.p, v3_scale(ez, o.half.z * 0.9f)), o.q,
-             Vec3{span * 0.22f, o.half.y * 1.1f, o.half.z * 0.5f}, mat);
 }
 
-void emit_cone(WorldBuilder& b, const Obstacle& o, Rng32& rng, const Palette& pal) {
-    const MaterialId mat = WORLD_MAT_OBSTACLE;
+void emit_cone(WorldBuilder& b, const Obstacle& o, u32 variant, u32 detail,
+               Rng32& rng, const Palette& pal) {
+    const MaterialId mat = WORLD_MAT_ROCK;
     const f32 r = o.half.x;
     const f32 h = o.half.z * 2.0f;
     const Vec3 base = v3_sub(o.p, Vec3{0.0f, 0.0f, o.half.z});
     const Vec3 tint = col_mix(pal.tint, pal.accent, 0.35f);
-    b.set_color(col_mul(tint, 0.7f));
-    emit_box(b, v3_add(base, Vec3{0.0f, 0.0f, 0.10f}), o.q,
-             Vec3{r * 1.05f, r * 1.05f, 0.10f}, mat);
-    b.set_color(tint);
-    emit_prism(b, v3_add(base, Vec3{0.0f, 0.0f, 0.20f}), o.q, r, r, r * 0.28f, r * 0.28f,
-               h * 0.62f, 8, mat, false, false);
-    b.set_color(col_mul(pal.accent, 1.0f + rng.range(-0.05f, 0.05f)));
-    emit_prism(b, v3_add(base, Vec3{0.0f, 0.0f, 0.20f + h * 0.62f}), o.q,
-               r * 0.28f, r * 0.28f, r * 0.06f, r * 0.06f, h * 0.20f, 8, mat, false, false);
+    switch (variant % 4u) {
+        case 0:   // конус-маркер с юбкой
+            b.set_color(col_mul(tint, 0.7f));
+            emit_box(b, v3_add(base, Vec3{0.0f, 0.0f, 0.10f}), o.q,
+                     Vec3{r * 1.05f, r * 1.05f, 0.10f}, mat);
+            b.set_color(tint);
+            emit_prism(b, v3_add(base, Vec3{0.0f, 0.0f, 0.20f}), o.q, r, r,
+                       r * 0.28f, r * 0.28f, h * 0.62f, 8, mat, false, false);
+            b.set_color(col_mul(pal.accent, 1.0f + rng.range(-0.05f, 0.05f)));
+            emit_prism(b, v3_add(base, Vec3{0.0f, 0.0f, 0.20f + h * 0.62f}), o.q,
+                       r * 0.28f, r * 0.28f, r * 0.06f, r * 0.06f, h * 0.20f, 8,
+                       mat, false, false);
+            break;
+        case 1:   // каирн-пирамида
+            emit_rock_stack(b, base, o.q, r, h * 0.95f, 5, 3 + detail, 0.5f, mat,
+                            col_mul(tint, 0.8f), tint, rng.range(0.0f, 1.0f));
+            break;
+        case 2:   // термитник: сужающийся шип
+            emit_rock_stack(b, base, o.q, r * 0.85f, h, 6, 2 + detail, 0.55f, mat,
+                            tint, col_mul(tint, 1.15f), rng.range(0.0f, 1.0f));
+            break;
+        default:  // груда камней с плоским верхом
+            b.set_color(col_mul(tint, 0.85f));
+            emit_prism(b, base, o.q, r * 1.1f, r, r * 0.75f, r * 0.7f, h * 0.55f, 6,
+                       mat, true, false);
+            b.set_color(tint);
+            emit_prism(b, v3_add(base, Vec3{0.0f, 0.0f, h * 0.55f}), o.q,
+                       r * 0.55f, r * 0.5f, r * 0.2f, r * 0.2f, h * 0.4f, 5,
+                       mat, true, false);
+            break;
+    }
 }
 
-void emit_frame(WorldBuilder& b, const Obstacle& o, Rng32& rng, const Palette& pal) {
-    const MaterialId mat = WORLD_MAT_OBSTACLE;
+void emit_frame(WorldBuilder& b, const Obstacle& o, u32 variant, u32 detail,
+                Rng32& rng, const Palette& pal) {
+    const MaterialId mat = WORLD_MAT_WOOD;
     const f32 ground = world_height_at(o.p.x, o.p.y);
     const Vec3 ex = q_rotate(o.q, Vec3{1.0f, 0.0f, 0.0f});
     const f32 span = o.half.x;
     const f32 leg_h = o.p.z - ground;
-    const Vec3 tint = col_mul(col_mix(pal.tint, pal.wood, 0.35f),
+    const Vec3 tint = col_mul(col_mix(pal.tint, pal.wood, 0.45f),
                              1.0f + rng.range(-0.05f, 0.05f));
-    for (u32 s = 0; s < 2; ++s) {
-        const f32 sgn = s ? 1.0f : -1.0f;
-        b.set_color(col_mul(tint, 0.85f));
-        emit_box(b, Vec3{o.p.x + ex.x * sgn * span * 0.9f,
-                         o.p.y + ex.y * sgn * span * 0.9f,
-                         ground + leg_h * 0.5f},
-                 o.q, Vec3{0.12f, o.half.y, leg_h * 0.5f}, mat);
+    switch (variant % 3u) {
+        case 0:   // рамка-билборд
+            for (u32 s = 0; s < 2; ++s) {
+                const f32 sgn = s ? 1.0f : -1.0f;
+                b.set_color(col_mul(tint, 0.85f));
+                emit_box(b, Vec3{o.p.x + ex.x * sgn * span * 0.9f,
+                                 o.p.y + ex.y * sgn * span * 0.9f,
+                                 ground + leg_h * 0.5f},
+                         o.q, Vec3{0.12f, o.half.y, leg_h * 0.5f}, mat);
+            }
+            b.set_color(tint);
+            emit_box(b, o.p, o.q, o.half, mat);
+            b.set_color(col_mul(tint, 0.8f));
+            emit_box(b, Vec3{o.p.x, o.p.y, ground + 0.35f}, o.q,
+                     Vec3{span, o.half.y * 0.8f, 0.08f}, mat);
+            break;
+        case 1:   // сухое дерево: ствол + ветви
+            b.set_color(col_mul(tint, 0.9f));
+            emit_prism(b, Vec3{o.p.x, o.p.y, ground}, o.q, o.half.y * 0.8f,
+                       o.half.y * 0.8f, o.half.y * 0.4f, o.half.y * 0.4f,
+                       leg_h * 0.7f, 6, mat, false, false);
+            for (u32 k = 0; k < 2u + detail; ++k) {
+                const f32 f = (static_cast<f32>(k) + 0.6f) / static_cast<f32>(2u + detail);
+                const Vec3 a = Vec3{o.p.x, o.p.y, ground + leg_h * 0.7f * f};
+                const f32 ang = rng.range(0.0f, STRUCT_TWO_PI);
+                f32 sa, ca;
+                det_sincos(ang, sa, ca);
+                const Vec3 tip = v3_add(a, Vec3{ca * span * 0.6f, sa * span * 0.6f,
+                                               span * (0.35f + 0.2f * f)});
+                b.set_color(col_mul(tint, 0.75f + 0.1f * f));
+                emit_beam(b, a, tip, 0.06f, 0.06f, mat);
+            }
+            break;
+        default:  // тотем: столб с перекладинами
+            b.set_color(col_mul(tint, 0.9f));
+            emit_box(b, Vec3{o.p.x, o.p.y, ground + leg_h * 0.5f}, o.q,
+                     Vec3{o.half.y, o.half.y, leg_h * 0.5f}, mat);
+            for (u32 k = 0; k <= detail; ++k) {
+                b.set_color((k & 1u) ? pal.accent : col_mul(tint, 0.8f));
+                emit_box(b, Vec3{o.p.x, o.p.y, ground + leg_h * (0.55f + 0.3f * k)},
+                         q_mul(o.q, yaw_quat(static_cast<f32>(k) * 0.5f)),
+                         Vec3{span * 0.7f, o.half.y * 0.6f, 0.10f}, mat);
+            }
+            break;
     }
-    b.set_color(tint);
-    emit_box(b, o.p, o.q, o.half, mat);
-    b.set_color(col_mul(tint, 0.8f));
-    emit_box(b, Vec3{o.p.x, o.p.y, ground + 0.35f}, o.q,
-             Vec3{span, o.half.y * 0.8f, 0.08f}, mat);
 }
 
-void emit_slab(WorldBuilder& b, const Obstacle& o, Rng32& rng, const Palette& pal) {
-    const MaterialId mat = WORLD_MAT_OBSTACLE;
-    const Vec3 tint = col_mix(pal.tint, pal.rock, 0.40f);
-    b.set_color(tint);
-    emit_box(b, o.p, o.q, o.half, mat);
+void emit_slab(WorldBuilder& b, const Obstacle& o, u32 variant, u32 detail,
+               Rng32& rng, const Palette& pal) {
+    const MaterialId mat = WORLD_MAT_ROCK;
+    const Vec3 tint = col_mix(pal.tint, pal.rock, 0.45f);
     const f32 ground = world_height_at(o.p.x, o.p.y);
-    b.set_color(col_mul(tint, 0.7f));
-    emit_box(b, Vec3{o.p.x, o.p.y, ground + 0.10f},
-             yaw_quat(rng.range(0.0f, STRUCT_TWO_PI)),
-             Vec3{o.half.x * 0.6f, o.half.y * 2.0f, 0.10f}, mat);
+    switch (variant % 3u) {
+        case 0:   // наклонная плита
+            b.set_color(tint);
+            emit_box(b, o.p, o.q, o.half, mat);
+            b.set_color(col_mul(tint, 0.7f));
+            emit_box(b, Vec3{o.p.x, o.p.y, ground + 0.10f},
+                     yaw_quat(rng.range(0.0f, STRUCT_TWO_PI)),
+                     Vec3{o.half.x * 0.6f, o.half.y * 2.0f, 0.10f}, mat);
+            break;
+        case 1:   // нависающий козырёк: два блока
+            b.set_color(col_mul(tint, 0.85f));
+            emit_box(b, v3_add(o.p, Vec3{0.0f, 0.0f, -o.half.z * 0.4f}),
+                     q_mul(o.q, det_axis_angle(Vec3{1.0f, 0.0f, 0.0f}, 0.25f)),
+                     Vec3{o.half.x, o.half.y * 1.6f, o.half.z * 0.5f}, mat);
+            b.set_color(tint);
+            emit_box(b, v3_add(o.p, Vec3{0.0f, 0.0f, o.half.z * 0.5f}), o.q,
+                     Vec3{o.half.x * 0.8f, o.half.y * 1.2f, o.half.z * 0.4f}, mat);
+            break;
+        default:  // полка-ярус: тонкие плиты
+            for (u32 k = 0; k < 2u + detail; ++k) {
+                b.set_color(col_mul(tint, 0.8f + 0.1f * static_cast<f32>(k)));
+                emit_box(b, v3_add(o.p, Vec3{0.0f, 0.0f,
+                                             -o.half.z + o.half.z * static_cast<f32>(k)}),
+                         q_mul(o.q, yaw_quat(static_cast<f32>(k) * 0.4f)),
+                         Vec3{o.half.x * (1.0f - 0.18f * static_cast<f32>(k)),
+                              o.half.y * 1.4f, o.half.z * 0.22f}, mat);
+            }
+            break;
+    }
 }
 
-void emit_tower(WorldBuilder& b, const Obstacle& o, Rng32& rng, const Palette& pal) {
-    const MaterialId mat = WORLD_MAT_OBSTACLE;
+void emit_tower(WorldBuilder& b, const Obstacle& o, u32 variant, u32 detail,
+                Rng32& rng, const Palette& pal) {
+    const MaterialId mat = WORLD_MAT_ROCK;
     const Vec3 base = v3_sub(o.p, Vec3{0.0f, 0.0f, o.half.z});
     const f32 h = o.half.z * 2.0f;
-    const Vec3 tint = col_mul(col_mix(pal.tint, pal.rock, 0.25f),
+    const Vec3 tint = col_mul(col_mix(pal.tint, pal.rock, 0.35f),
                              1.0f + rng.range(-0.05f, 0.05f));
-    for (u32 k = 0; k < 4; ++k) {
-        const f32 z0 = h * static_cast<f32>(k) * 0.25f;
-        const f32 w = o.half.x * (1.0f - 0.16f * static_cast<f32>(k));
-        b.set_color((k & 1u) ? col_mul(tint, 0.85f) : tint);
-        emit_box(b, v3_add(base, Vec3{0.0f, 0.0f, z0 + h * 0.125f}), o.q,
-                 Vec3{w, w, h * 0.115f}, mat);
+    switch (variant % 3u) {
+        case 0: { // ярусная башня-страты
+            for (u32 k = 0; k < 4; ++k) {
+                const f32 z0 = h * static_cast<f32>(k) * 0.25f;
+                const f32 w = o.half.x * (1.0f - 0.16f * static_cast<f32>(k));
+                b.set_color((k & 1u) ? col_mul(tint, 0.85f) : tint);
+                emit_box(b, v3_add(base, Vec3{0.0f, 0.0f, z0 + h * 0.125f}), o.q,
+                         Vec3{w, w, h * 0.115f}, mat);
+            }
+            b.set_color(pal.accent);
+            emit_prism(b, v3_add(base, Vec3{0.0f, 0.0f, h}), o.q, 0.08f, 0.08f,
+                       0.0f, 0.0f, 1.4f, 4, mat, false, false);
+        } break;
+        case 1:   // меса: плато на ярусах обрыва
+            emit_rock_stack(b, base, o.q, o.half.x, h * 0.9f, 9, 3 + detail, 0.42f,
+                            mat, col_mul(tint, 0.85f), tint, rng.range(0.0f, 1.0f));
+            b.set_color(col_mul(tint, 1.1f));
+            emit_prism(b, v3_add(base, Vec3{0.0f, 0.0f, h * 0.9f}), o.q,
+                       o.half.x * 0.6f, o.half.y * 0.6f, o.half.x * 0.5f,
+                       o.half.y * 0.5f, h * 0.1f, 9, mat, true, false);
+            break;
+        default: { // куст шипов: три башни разной высоты
+            for (u32 k = 0; k < 3; ++k) {
+                f32 sa, ca;
+                det_sincos(static_cast<f32>(k) * 2.1f + rng.range(0.0f, 0.5f), sa, ca);
+                const f32 off = o.half.x * 0.45f;
+                const f32 hh = h * (0.55f + 0.2f * static_cast<f32>(k & 1u));
+                emit_rock_stack(b, v3_add(base, Vec3{ca * off, sa * off, 0.0f}), o.q,
+                                o.half.x * 0.45f, hh, 5, 2 + (detail > 0 ? 1u : 0u),
+                                0.35f, mat, col_mul(tint, 0.85f),
+                                col_mul(tint, 1.1f), static_cast<f32>(k));
+            }
+        } break;
     }
-    b.set_color(pal.accent);
-    emit_prism(b, v3_add(base, Vec3{0.0f, 0.0f, h}), o.q, 0.08f, 0.08f, 0.0f, 0.0f,
-               1.4f, 4, mat, false, false);
 }
 
-void emit_barrier(WorldBuilder& b, const Obstacle& o, Rng32& rng, const Palette& pal) {
-    const MaterialId mat = WORLD_MAT_OBSTACLE;
+void emit_barrier(WorldBuilder& b, const Obstacle& o, u32 variant, u32 detail,
+                  Rng32& rng, const Palette& pal) {
+    const MaterialId mat = WORLD_MAT_WOOD;
     const Vec3 ex = q_rotate(o.q, Vec3{1.0f, 0.0f, 0.0f});
-    const f32 seg_half = o.half.x / 3.0f;
     const Vec3 tint = col_mul(pal.tint, 1.0f + rng.range(-0.05f, 0.05f));
-    for (u32 k = 0; k < 3; ++k) {
-        const f32 off = (static_cast<f32>(k) - 1.0f) * 2.0f * seg_half;
-        b.set_color((k & 1u) ? col_mul(pal.accent, 0.9f) : col_mul(tint, 0.95f));
-        emit_box(b, v3_add(o.p, v3_scale(ex, off)), o.q,
-                 Vec3{seg_half, o.half.y,
-                      o.half.z * (0.72f + 0.08f * static_cast<f32>(k & 1u))}, mat);
-    }
-    b.set_color(col_mul(tint, 0.6f));
-    for (u32 s = 0; s < 2; ++s) {
-        const f32 sgn = s ? 1.0f : -1.0f;
-        emit_box(b, v3_add(o.p, v3_scale(ex, sgn * o.half.x)), o.q,
-                 Vec3{0.12f, o.half.y * 1.3f, o.half.z * 1.2f}, mat);
+    switch (variant % 3u) {
+        case 0: { // сегментный барьер
+            const f32 seg_half = o.half.x / 3.0f;
+            for (u32 k = 0; k < 3; ++k) {
+                const f32 off = (static_cast<f32>(k) - 1.0f) * 2.0f * seg_half;
+                b.set_color((k & 1u) ? col_mul(pal.accent, 0.9f) : col_mul(tint, 0.95f));
+                emit_box(b, v3_add(o.p, v3_scale(ex, off)), o.q,
+                         Vec3{seg_half, o.half.y,
+                              o.half.z * (0.72f + 0.08f * static_cast<f32>(k & 1u))}, mat);
+            }
+            b.set_color(col_mul(tint, 0.6f));
+            for (u32 s = 0; s < 2; ++s) {
+                const f32 sgn = s ? 1.0f : -1.0f;
+                emit_box(b, v3_add(o.p, v3_scale(ex, sgn * o.half.x)), o.q,
+                         Vec3{0.12f, o.half.y * 1.3f, o.half.z * 1.2f}, mat);
+            }
+        } break;
+        case 1: { // бревенчатый барьер
+            const f32 ground = world_height_at(o.p.x, o.p.y);
+            for (u32 s = 0; s < 2; ++s) {
+                const f32 sgn = s ? 1.0f : -1.0f;
+                b.set_color(col_mul(tint, 0.7f));
+                emit_box(b, Vec3{o.p.x + ex.x * sgn * o.half.x,
+                                 o.p.y + ex.y * sgn * o.half.x,
+                                 ground + o.half.z * 0.5f}, o.q,
+                         Vec3{0.10f, 0.10f, o.half.z * 0.5f}, mat);
+            }
+            for (u32 k = 0; k < 2; ++k) {
+                b.set_color(col_mul(tint, 0.85f + 0.1f * static_cast<f32>(k)));
+                emit_prism(b, Vec3{o.p.x, o.p.y, ground + 0.35f + static_cast<f32>(k) * 0.45f},
+                           q_mul(o.q, yaw_quat(STRUCT_PI * 0.5f)), o.half.x,
+                           o.half.y * 0.8f, o.half.x, o.half.y * 0.8f, 0.35f, 6,
+                           mat, false, false);
+            }
+        } break;
+        default: { // каменная гряда
+            const u32 n = 3u + detail;
+            for (u32 k = 0; k < n; ++k) {
+                const f32 f = (static_cast<f32>(k) + 0.5f) / static_cast<f32>(n) * 2.0f - 1.0f;
+                const f32 hh = o.half.z * (0.7f + 0.3f * static_cast<f32>((k * 7u) & 3u) / 3.0f);
+                b.set_color(col_mul(tint, 0.8f + 0.1f * static_cast<f32>(k & 1u)));
+                emit_prism(b, v3_add(Vec3{o.p.x, o.p.y, o.p.z - o.half.z},
+                                     v3_scale(ex, f * o.half.x * 0.8f)), o.q,
+                           o.half.y * 0.8f, o.half.y * 0.8f, o.half.y * 0.4f,
+                           o.half.y * 0.4f, hh * 2.0f, 5, mat, true, false);
+            }
+        } break;
     }
 }
 
-void emit_obstacle(WorldBuilder& b, const Obstacle& o, Rng32& rng, const Palette& pal) {
+void emit_obstacle(WorldBuilder& b, const Obstacle& o, u32 variant, u8 tier,
+                   Rng32& rng, const Palette& pal) {
+    const u32 detail = tier_detail(tier);
     switch (o.type) {
-        case OBS_ARCH_BLOCK:   emit_block(b, o, rng, pal); break;
-        case OBS_ARCH_COLUMN:  emit_column(b, o, rng, pal); break;
-        case OBS_ARCH_ARCH:    emit_arch(b, o, rng, pal); break;
-        case OBS_ARCH_CONE:    emit_cone(b, o, rng, pal); break;
-        case OBS_ARCH_FRAME:   emit_frame(b, o, rng, pal); break;
-        case OBS_ARCH_SLAB:    emit_slab(b, o, rng, pal); break;
-        case OBS_ARCH_TOWER:   emit_tower(b, o, rng, pal); break;
-        default:               emit_barrier(b, o, rng, pal); break;
+        case OBS_ARCH_BLOCK:   emit_block(b, o, variant, detail, rng, pal); break;
+        case OBS_ARCH_COLUMN:  emit_column(b, o, variant, detail, rng, pal); break;
+        case OBS_ARCH_ARCH:    emit_arch(b, o, variant, detail, rng, pal); break;
+        case OBS_ARCH_CONE:    emit_cone(b, o, variant, detail, rng, pal); break;
+        case OBS_ARCH_FRAME:   emit_frame(b, o, variant, detail, rng, pal); break;
+        case OBS_ARCH_SLAB:    emit_slab(b, o, variant, detail, rng, pal); break;
+        case OBS_ARCH_TOWER:   emit_tower(b, o, variant, detail, rng, pal); break;
+        default:               emit_barrier(b, o, variant, detail, rng, pal); break;
     }
 }
 
 // Локальный substream объекта: не зависит от порядка отвергнутых попыток.
 Rng32 local_rng(u32 seed, u32 id) {
     return Rng32(world_mix_u32(seed ^ (id * 0x9E3779B9u + 0x85EBCA6Bu)));
+}
+
+// Точная стоимость меша варианта: эмиссия во временный builder и подсчёт
+// вершин. Верхние оценки по архетипу слишком грубые для 400 объектов:
+// сумма оценок съедала бюджет раньше реальной геометрии.
+u32 measure_obstacle_verts(u32 seed, const Obstacle& o, u32 variant, u8 tier,
+                           const Palette& pal) {
+    static WorldVertex scratch[512];
+    WorldBuilder tb;
+    world_builder_init(tb, scratch, 512);
+    tb.begin_layer(WORLD_LAYER_STRUCTURES);
+    Rng32 visual = local_rng(seed, o.id);
+    emit_obstacle(tb, o, variant, tier, visual, pal);
+    return tb.count;
 }
 
 // ── A3-33: движок правил размещения ───────────────────────────────────
@@ -1066,6 +1383,10 @@ Rng32 local_rng(u32 seed, u32 id) {
 // (публичный PropPlacement из structures.h).
 static PropPlacement g_place_log[OBSTACLE_COUNT];
 static PlacementStats g_pstats;
+// A3-39: верхняя оценка вершин уже размещённых объектов. Эмиссия
+// отложена до конца размещения (группировка по материалам), поэтому
+// бюджет проверяется по сумме оценок, а не по b.count.
+static u32 g_planned_verts = 0;
 
 struct AnchorSlot {
     Vec3 p;
@@ -1074,13 +1395,17 @@ struct AnchorSlot {
     u8 kind;        // PropAnchor
     u8 tier;        // PropTier
     u8 sector;
+    u8 alt_count;   // A3-39: запасные анкеры, если основной не проходит маску
+    u8 alt[2];
+    Vec3 fallback_p[2];   // A3-39: гарантированные точки у трассы (обе стороны)
+    u8 kit;         // A3-41: OpenKitModule + 1 (0 = обычный архетип)
 };
 
-constexpr u32 PLACE_CLUSTERS = 48;              // композиций вокруг трассы
-constexpr u32 PLACE_BOUNDARY_GROUPS = 12;       // композиций на кромке арены
-constexpr u32 PLACE_SLOTS_PER_CLUSTER = 13;     // 1 + 3 + 9 (максимум)
-constexpr u32 PLACE_ANCHOR_MAX =
-    PLACE_CLUSTERS * PLACE_SLOTS_PER_CLUSTER + PLACE_BOUNDARY_GROUPS * 4 + 16;
+constexpr u32 PLACE_COMPOSITIONS_PER_SECTOR =
+    STRUCT_COMP_QUOTA[PROP_TIER_HERO] + STRUCT_COMP_QUOTA[PROP_TIER_SUPPORTING] +
+    STRUCT_COMP_QUOTA[PROP_TIER_FILLER];                     // A3-39: 13
+constexpr u32 PLACE_COMPOSITIONS = SECTOR_COUNT * PLACE_COMPOSITIONS_PER_SECTOR;  // 52
+constexpr u32 PLACE_ANCHOR_MAX = PLACE_COMPOSITIONS + 16;
 constexpr u32 PLACE_CANDIDATES = 6;             // кандидатов на слот
 constexpr f32 PLACE_HERO_R = 9.0f;
 constexpr f32 PLACE_SUPPORT_R = 6.5f;
@@ -1148,74 +1473,160 @@ f32 tier_scale(u8 tier) {
     }
 }
 
-// Генерация якорных слотов: кластеры вдоль трассы + композиции на кромке
-// арены. Каждый слот проходит через реестр анкеров (anchor_frame): число
-// filler'ов в кластере пропорционально плотности сектора (маска плотности).
+// ── A3-39: плотность по маске ─────────────────────────────────────────
+// Плотность размещения растёт от коридора трассы к кромке арены (ресерч
+// §4.2: «плотность нарастает к краям арены и падает у трассы»). Внутри
+// коридора 0, на STRUCT_DENSITY_FULL_M и дальше 1; множитель плотности
+// сектора (Sector.density 0..255) сжимает кривую на «бедных» секторах.
+f32 density_at(f32 dist, u32 sector_density) {
+    const f32 t = clampf((dist - STRUCT_TRACK_CLEAR) /
+                             (STRUCT_DENSITY_FULL_M - STRUCT_TRACK_CLEAR),
+                         0.0f, 1.0f);
+    const f32 base = 0.12f + 0.88f * t * t;
+    const f32 sd = 0.55f + 0.45f * (static_cast<f32>(sector_density) / 255.0f);
+    return clampf(base * sd, 0.0f, 1.0f);
+}
+
+// t-выборки трассы, сгруппированные по секторам: распределяют квоты 1-3-9
+// вдоль дуги каждого сектора (в порядке обхода трассы, с учётом замыкания).
+struct SectorSpan {
+    f32 t[96];
+    u32 n;
+};
+
+void sector_spans_build(const Track& track, SectorSpan* spans) {
+    for (u32 s = 0; s < SECTOR_COUNT; ++s) spans[s].n = 0;
+    for (u32 i = 0; i < 256; ++i) {
+        const f32 t = (static_cast<f32>(i) + 0.5f) / 256.0f;
+        Vec3 p, tan;
+        if (!track_layout_at(t, p, tan)) continue;
+        SectorSpan& sp = spans[sector_at(track, p.x, p.y) % SECTOR_COUNT];
+        if (sp.n < 96) sp.t[sp.n++] = t;
+    }
+}
+
+// A3-41: hero-композиция сектора задаёт его лендмарк из кита open_rocks_v1
+// (док: 1 hero на сектор: скала-палец, меса, каменная арка, дерево-гигант).
+u8 hero_kit_for_sector(u32 sec) {
+    switch (sec % 4u) {
+        case 0:  return static_cast<u8>(KIT_ROCK_FINGER + 1);
+        case 1:  return static_cast<u8>(KIT_ROCK_MESA + 1);
+        case 2:  return static_cast<u8>(KIT_ROCK_ARCH + 1);
+        default: return static_cast<u8>(KIT_TREE_GIANT + 1);
+    }
+}
+
+// Модуль кита → архетип препятствия и вариант силуэта (эмиттеры A3-39).
+u16 kit_archetype(u8 kit) {
+    switch (kit - 1u) {
+        case KIT_ROCK_FINGER:  return OBS_ARCH_COLUMN;
+        case KIT_ROCK_MESA:    return OBS_ARCH_TOWER;
+        case KIT_ROCK_ARCH:    return OBS_ARCH_ARCH;
+        case KIT_TREE_GIANT:   return OBS_ARCH_COLUMN;
+        default:               return OBS_ARCH_BLOCK;
+    }
+}
+u32 kit_variant(u8 kit) {
+    switch (kit - 1u) {
+        case KIT_ROCK_FINGER:  return 1;
+        case KIT_ROCK_MESA:    return 1;
+        case KIT_ROCK_ARCH:    return 1;
+        case KIT_TREE_GIANT:   return 3;
+        default:               return 0;
+    }
+}
+
+// Якорные слоты композиций: ровно 13 на сектор (1 hero + 3 supporting +
+// 9 filler). Анкер выбирается грамматикой уровня, сторона/вынос/вариант —
+// hash(seed, сектор, уровень, индекс), без общего rng: добавление слота не
+// сдвигает соседние.
 u32 build_anchor_slots(const Track& track, const SpaceBounds& space, AnchorSlot* slots) {
     u32 n = 0;
+    SectorSpan spans[SECTOR_COUNT];
+    sector_spans_build(track, spans);
     AnchorFrame af;
-    for (u32 c = 0; c < PLACE_CLUSTERS; ++c) {
-        const f32 t = (static_cast<f32>(c) + 0.5f) / static_cast<f32>(PLACE_CLUSTERS);
-        Vec3 pos, tan;
-        if (!track_layout_at(t, pos, tan)) continue;
-        Vec3 right = v3_cross(tan, Vec3{0.0f, 0.0f, 1.0f});
-        right = v3_len2(right) > 1e-8f ? v3_norm(right) : Vec3{1.0f, 0.0f, 0.0f};
-        const u32 h = world_mix_u32(track.seed ^ (c * 0x9E3779B9u + 0x517CC1B7u));
-        const f32 side = (h & 1u) ? 1.0f : -1.0f;
-        const f32 off = 9.0f + static_cast<f32>(h >> 8 & 0xFFu) * (9.0f / 255.0f);
-        const Vec3 center = v3_add(pos, v3_scale(right, side * off));
-
-        const u32 sec = sector_at(track, center.x, center.y);
-        const u32 density = (track.sector_count > 0 && sec < track.sector_count)
-                                ? track.sector[sec].density : 128u;
+    for (u32 sec = 0; sec < SECTOR_COUNT; ++sec) {
+        const SectorSpan& sp = spans[sec];
         const u8 primary = anchor_primary_for_sector(sec);
         const u8 secondary = anchor_secondary_for_sector(sec);
-        const u32 filler_n = 3u + (density * 6u) / 255u;   // 3..9
+        u32 comp_idx = 0;   // 0..12: все композиции сектора равномерно по дуге
+        for (u32 tier = 0; tier < PROP_TIER_COUNT; ++tier) {
+            const u32 quota = STRUCT_COMP_QUOTA[tier];
+            for (u32 k = 0; k < quota; ++k, ++comp_idx) {
+                // Позиция вдоль сектора: равномерно по его дуге.
+                f32 t = (static_cast<f32>(sec) + 0.5f) / static_cast<f32>(SECTOR_COUNT);
+                if (sp.n > 0) t = sp.t[(comp_idx * sp.n) / PLACE_COMPOSITIONS_PER_SECTOR];
+                Vec3 pos, tan;
+                if (!track_layout_at(t, pos, tan)) continue;
+                Vec3 right = v3_cross(tan, Vec3{0.0f, 0.0f, 1.0f});
+                right = v3_len2(right) > 1e-8f ? v3_norm(right) : Vec3{1.0f, 0.0f, 0.0f};
+                const u32 h = world_mix_u32(track.seed ^
+                    (sec * 0x9E3779B9u + tier * 0x517CC1B7u + k * 0x85EBCA6Bu));
+                const f32 side = (h & 1u) ? 1.0f : -1.0f;
+                const f32 off = 8.0f + static_cast<f32>((h >> 8) & 0xFFu) *
+                                          (4.0f / 255.0f) + static_cast<f32>(tier) * 1.0f;
+                Vec3 center = v3_add(pos, v3_scale(right, side * off));
+                // Композиция не выходит за кромку арены: на маленькой арене
+                // сплайн вплотную подходит к стене, и якорь вне её невалиден.
+                const f32 cr = std::sqrt(center.x * center.x + center.y * center.y);
+                const f32 max_r = space.wall_radius * 0.88f;
+                if (cr > max_r && cr > 1e-5f) center = v3_scale(center, max_r / cr);
 
-        if (n + 4u + filler_n > PLACE_ANCHOR_MAX) break;
-        // Hero: центр композиции.
-        if (anchor_frame(PROP_ANCHOR_CLUSTER, space, center, tan, af)) {
-            slots[n++] = AnchorSlot{af.p, tan, PLACE_HERO_R, PROP_ANCHOR_CLUSTER,
-                                    PROP_TIER_HERO, static_cast<u8>(sec)};
-        }
-        // Supporting: первичный, вторичный и пол.
-        const u8 sup[3] = {primary, secondary, static_cast<u8>(PROP_ANCHOR_FLOOR)};
-        for (u32 k = 0; k < 3; ++k) {
-            if (!anchor_frame(sup[k], space, center, tan, af)) continue;
-            slots[n++] = AnchorSlot{af.p, tan, PLACE_SUPPORT_R, sup[k],
-                                    PROP_TIER_SUPPORTING, static_cast<u8>(sec)};
-        }
-        // Filler: чередование первичного анкера и сетки.
-        for (u32 k = 0; k < filler_n; ++k) {
-            const u8 kind = (k & 1u) ? static_cast<u8>(PROP_ANCHOR_GRID) : primary;
-            if (!anchor_frame(kind, space, center, tan, af)) continue;
-            slots[n++] = AnchorSlot{af.p, tan, PLACE_FILLER_R, kind,
-                                    PROP_TIER_FILLER, static_cast<u8>(sec)};
-        }
-    }
-
-    // Композиции на кромке арены: wall/corner/platform. В indoor-мирах
-    // сюда же попадут stand/ceiling (флаги SpaceBounds).
-    for (u32 k = 0; k < PLACE_BOUNDARY_GROUPS; ++k) {
-        const f32 a = STRUCT_TWO_PI * (static_cast<f32>(k) + 0.5f) /
-                      static_cast<f32>(PLACE_BOUNDARY_GROUPS);
-        f32 sa, ca;
-        det_sincos(a, sa, ca);
-        const Vec3 seed = {ca * space.wall_radius * 0.92f,
-                           sa * space.wall_radius * 0.92f,
-                           space.floor_z + 2.0f};
-        const Vec3 tang = {-sa, ca, 0.0f};
-        u8 kind = PROP_ANCHOR_WALL;
-        if (k % 3u == 1u) kind = PROP_ANCHOR_CORNER;
-        else if (k % 3u == 2u) kind = PROP_ANCHOR_PLATFORM;
-        if (!anchor_frame(kind, space, seed, tang, af)) continue;
-        if (n + 4u > PLACE_ANCHOR_MAX) break;
-        const u8 sec = static_cast<u8>(sector_at(track, af.p.x, af.p.y));
-        slots[n++] = AnchorSlot{af.p, tang, PLACE_SUPPORT_R, kind,
-                                PROP_TIER_SUPPORTING, sec};
-        for (u32 j = 0; j < 3; ++j) {
-            slots[n++] = AnchorSlot{af.p, tang, PLACE_FILLER_R, kind,
-                                    PROP_TIER_FILLER, sec};
+                u8 kind = primary;
+                u8 alt_count = 0;
+                u8 alt[2] = {0, 0};
+                f32 radius = PLACE_FILLER_R;
+                if (tier == PROP_TIER_HERO) {
+                    kind = PROP_ANCHOR_CLUSTER;
+                    radius = PLACE_HERO_R;
+                } else if (tier == PROP_TIER_SUPPORTING) {
+                    kind = (k == 0) ? primary : ((k == 1) ? secondary
+                                        : static_cast<u8>((sec & 1u) ? PROP_ANCHOR_WALL
+                                                                    : PROP_ANCHOR_CORNER));
+                    radius = PLACE_SUPPORT_R;
+                    // Стена/угол у кромки арены могут пересечь коридор трассы
+                    // или крутой склон: запасные анкеры внутри композиции.
+                    if (k == 2) {
+                        alt_count = 2;
+                        alt[0] = PROP_ANCHOR_PLATFORM;
+                        alt[1] = PROP_ANCHOR_FLOOR;
+                    } else if (kind == PROP_ANCHOR_RIDGE || kind == PROP_ANCHOR_TRACK) {
+                        alt_count = 1;
+                        alt[0] = PROP_ANCHOR_FLOOR;
+                    }
+                } else {
+                    kind = (k & 1u) ? static_cast<u8>(PROP_ANCHOR_GRID) : primary;
+                    if (k == 8u) kind = PROP_ANCHOR_PLATFORM;
+                    if (kind == PROP_ANCHOR_RIDGE) {
+                        alt_count = 1; alt[0] = PROP_ANCHOR_PLATFORM;
+                    } else if (kind == PROP_ANCHOR_PLATFORM) {
+                        alt_count = 1; alt[0] = PROP_ANCHOR_FLOOR;
+                    }
+                }
+                if (n + 1u > PLACE_ANCHOR_MAX) break;
+                if (!anchor_frame(kind, space, center, tan, af)) continue;
+                AnchorSlot& sl = slots[n++];
+                sl.p = af.p;
+                sl.tangent = tan;
+                sl.radius = radius;
+                sl.kind = kind;
+                sl.tier = static_cast<u8>(tier);
+                sl.sector = static_cast<u8>(sec);
+                sl.alt_count = alt_count;
+                sl.alt[0] = alt[0];
+                sl.alt[1] = alt[1];
+                sl.kit = (tier == PROP_TIER_HERO) ? hero_kit_for_sector(sec) : 0u;
+                // Резервные точки у трассы: обе стороны на 13 м, в пределах
+                // арены. Нужны, чтобы 1-3-9 на сектор разместились, даже если
+                // предпочтительный анкер упирается в стену/склон/коридор.
+                for (u32 s = 0; s < 2; ++s) {
+                    const f32 sgn = s ? 1.0f : -1.0f;
+                    Vec3 fb = v3_add(pos, v3_scale(right, sgn * 13.0f));
+                    const f32 fr = std::sqrt(fb.x * fb.x + fb.y * fb.y);
+                    if (fr > max_r && fr > 1e-5f) fb = v3_scale(fb, max_r / fr);
+                    sl.fallback_p[s] = fb;
+                }
+            }
         }
     }
     return n;
@@ -1252,20 +1663,38 @@ void seat_on_anchor(u8 anchor, const AnchorFrame& af, const SpaceBounds& sp,
     if (o.p.z + o.half.z > sp.ceiling_z) o.p.z = sp.ceiling_z - o.half.z;
 }
 
+// Round-robin вариантов модуля: счётчики g_pstats.variants копятся по миру,
+// поэтому каждый вариант архетипа встречается до повтора (A3-39: ≥ 3 варианта).
+u32 pick_variant(u16 arch) {
+    const u32 a = arch % OBSTACLE_ARCHETYPES;
+    u32 used = 0;
+    for (u32 v = 0; v < PROP_MAX_VARIANTS; ++v) used += g_pstats.variants[a][v];
+    return used % obstacle_variant_count(arch);
+}
+
 // Один слот: до PLACE_CANDIDATES позиций внутри радиуса якоря; первая,
-// прошедшая реестр анкеров и все маски, становится объектом.
+// прошедшая реестр анкеров и все маски, становится объектом. density_gate
+// включает маску плотности A3-39 (только для доборного прохода filler).
 bool try_place_slot(WorldBuilder& b, Track& track, const PlaceCtx& pc,
-                    const SpaceBounds& space, const AnchorSlot& slot, u32 slot_id) {
+                    const SpaceBounds& space, const AnchorSlot& slot, u32 slot_id,
+                    bool density_gate) {
     if (track.obs_count >= OBSTACLE_COUNT) return false;
     const f32 arena = (track.arena_radius > 1.0f) ? track.arena_radius : 70.0f;
     const f32 lim = arena + 6.0f;
-    const AnchorSpec& as = anchor_spec(slot.kind);
     Rng32 local(world_mix_u32(track.seed ^ (slot_id * 0x9E3779B9u + 0x85EBCA6Bu)));
 
     // Hero-слоты пробуют больше кандидатов: композиция без hero читается хуже.
-    const u32 attempts = PLACE_CANDIDATES +
-                         (slot.tier == PROP_TIER_HERO ? 6u : 0u);
+    // Квотные слоты (A3-39) тоже настойчивее добора: 1-3-9 обязаны разместиться.
+    const u32 attempts = density_gate
+                             ? PLACE_CANDIDATES
+                             : PLACE_CANDIDATES * 4u;
     for (u32 attempt = 0; attempt < attempts; ++attempt) {
+        // A3-39: анкеры композиции чередуются; если основной не проходит
+        // маску мира (стена в коридоре, хребет в низине), пробуем запасной.
+        const u32 alt_n = 1u + slot.alt_count;
+        const u8 anchor_kind = (attempt % alt_n == 0)
+                                   ? slot.kind : slot.alt[(attempt % alt_n) - 1u];
+        const AnchorSpec& as = anchor_spec(anchor_kind);
         const f32 ang = local.range(0.0f, STRUCT_TWO_PI);
         const f32 r = std::sqrt(local.next_f32()) * slot.radius;
         f32 sa, ca;
@@ -1274,8 +1703,8 @@ bool try_place_slot(WorldBuilder& b, Track& track, const PlaceCtx& pc,
 
         // Реестр анкеров: геометрия поверхности и маска допустимой области.
         AnchorFrame af;
-        if (!anchor_frame(slot.kind, space, seed, slot.tangent, af) ||
-            !anchor_allowed(slot.kind, space, af.p)) {
+        if (!anchor_frame(anchor_kind, space, seed, slot.tangent, af) ||
+            !anchor_allowed(anchor_kind, space, af.p)) {
             ++g_pstats.rejected_mask;
             continue;
         }
@@ -1292,7 +1721,7 @@ bool try_place_slot(WorldBuilder& b, Track& track, const PlaceCtx& pc,
         // Маска коридора трассы; якорь track живёт в полосе у трассы.
         Vec3 nearest;
         f32 d_track = dist_to_track_xy(pc, x, y, &nearest);
-        if (slot.kind == PROP_ANCHOR_TRACK) {
+        if (anchor_kind == PROP_ANCHOR_TRACK) {
             if (d_track < STRUCT_TRACK_CLEAR ||
                 d_track > STRUCT_TRACK_CLEAR + as.radius + 6.0f) {
                 ++g_pstats.rejected_corridor;
@@ -1301,6 +1730,18 @@ bool try_place_slot(WorldBuilder& b, Track& track, const PlaceCtx& pc,
         } else if (d_track < STRUCT_TRACK_CLEAR) {
             ++g_pstats.rejected_corridor;
             continue;
+        }
+
+        // Маска плотности A3-39: вероятность размещения падает к трассе и
+        // растёт к кромке арены. Розыгрыш идёт только в доборном проходе,
+        // поэтому квоты 1-3-9 от него не зависят.
+        if (density_gate) {
+            const u32 sd = (slot.sector < track.sector_count)
+                               ? track.sector[slot.sector].density : 128u;
+            if (local.next_f32() > density_at(d_track, sd)) {
+                ++g_pstats.rejected_density;
+                continue;
+            }
         }
 
         // Маска проёма/подхода ворот.
@@ -1312,17 +1753,20 @@ bool try_place_slot(WorldBuilder& b, Track& track, const PlaceCtx& pc,
 
         // Платформа требует ровной площадки; хребет — не низины.
         const f32 slope = world_slope_at(x, y);
-        if (slot.kind == PROP_ANCHOR_PLATFORM && slope > 0.35f) {
+        if (anchor_kind == PROP_ANCHOR_PLATFORM && slope > 0.35f) {
             ++g_pstats.rejected_slope;
             continue;
         }
-        if (slot.kind == PROP_ANCHOR_RIDGE && ground < space.floor_z + 1.0f) {
+        if (anchor_kind == PROP_ANCHOR_RIDGE && ground < space.floor_z + 1.0f) {
             ++g_pstats.rejected_mask;
             continue;
         }
 
         // Правило уровня → архетип; посадка на террейн и склон внутри.
-        const u16 arch = rule_archetype(local, slot.tier, slot.kind, slot.sector);
+        // Kit-слот A3-41 задаёт архетип и вариант явно (лендмарк сектора).
+        const u16 arch = slot.kit ? kit_archetype(slot.kit)
+                                  : rule_archetype(local, slot.tier, anchor_kind,
+                                                   slot.sector);
         Obstacle o;
         if (!make_obstacle(arch, Vec3{x, y, ground}, nearest, local, o,
                            tier_scale(slot.tier))) {
@@ -1330,7 +1774,7 @@ bool try_place_slot(WorldBuilder& b, Track& track, const PlaceCtx& pc,
             continue;
         }
         // Посадка по поверхности анкера (потолок/стена/ярус).
-        seat_on_anchor(slot.kind, af, space, o);
+        seat_on_anchor(anchor_kind, af, space, o);
         if (o.p.z - o.half.z < space.floor_z - 0.05f ||
             o.p.z + o.half.z > space.ceiling_z + 0.05f) {
             ++g_pstats.rejected_mask;
@@ -1353,34 +1797,111 @@ bool try_place_slot(WorldBuilder& b, Track& track, const PlaceCtx& pc,
             ++g_pstats.rejected_poisson;
             continue;
         }
-        if (b.capacity - b.count < obstacle_vert_cost(arch)) {
+        // Вариант силуэта: у kit-модуля фиксирован, иначе round-robin по
+        // архетипу (все варианты модуля встречаются в мире).
+        const u32 variant = slot.kit ? kit_variant(slot.kit) : pick_variant(arch);
+        o.id = static_cast<u16>(track.obs_count);
+        const Palette pal = palette_at(slot.sector);
+        const u32 need = measure_obstacle_verts(track.seed, o, variant, slot.tier, pal);
+        if (g_planned_verts + need > b.capacity - b.count) {
             ++g_pstats.rejected_budget;
             continue;
         }
+        g_planned_verts += need;
 
-        o.id = static_cast<u16>(track.obs_count);
         track.obs[track.obs_count++] = o;
-        g_place_log[o.id] = PropPlacement{static_cast<u8>(slot.tier + 1u), slot.kind, slot.tier};
+        g_place_log[o.id] = PropPlacement{static_cast<u8>(slot.tier + 1u), anchor_kind,
+                                         slot.tier, static_cast<u8>(variant),
+                                         slot.sector};
         ++g_pstats.placed_tier[slot.tier];
-        ++g_pstats.placed_anchor[slot.kind];
+        ++g_pstats.placed_anchor[anchor_kind];
+        ++g_pstats.placed_sector[slot.sector % SECTOR_COUNT];
+        ++g_pstats.variants[o.type % OBSTACLE_ARCHETYPES][variant];
+        if (slot.kit) ++g_pstats.kit_modules[slot.kit - 1u];
+        if (!density_gate)
+            ++g_pstats.comp_placed[slot.sector % SECTOR_COUNT][slot.tier];
         g_pstats.hash = world_mix_u32(g_pstats.hash ^
-            (static_cast<u32>(o.type) + 0x100u * (slot.kind + 16u * slot.tier)));
-
-        const Palette pal = palette_at(slot.sector);
-        Rng32 visual = local_rng(track.seed, o.id);
-        emit_obstacle(b, o, visual, pal);
+            (static_cast<u32>(o.type) + 0x100u * (anchor_kind + 16u * slot.tier) +
+             0x1000u * variant));
         return true;
     }
     return false;
 }
 
-// Размещение препятствий: иерархия hero → supporting → filler по якорям,
-// затем детерминированный добор сеткой (та же маска, низший приоритет),
+// A3-39: групповая эмиссия по материалам. Секция builder'а = непрерывный
+// диапазон одного (слой, материал), поэтому объекты эмитятся пассами по
+// материалу, а не в порядке размещения: иначе 400 объектов с чередованием
+// материалов переполняют реестр секций (WORLD_MAX_SECTIONS).
+MaterialId obstacle_primary_material(u16 arch, u32 variant) {
+    switch (arch) {
+        case OBS_ARCH_FRAME:
+        case OBS_ARCH_BARRIER: return WORLD_MAT_WOOD;
+        case OBS_ARCH_COLUMN:  return (variant % 4u == 3u) ? WORLD_MAT_FOLIAGE
+                                                           : WORLD_MAT_ROCK;
+        default:              return WORLD_MAT_ROCK;
+    }
+}
+
+void emit_obstacles(WorldBuilder& b, const Track& track) {
+    static const MaterialId order[] = {WORLD_MAT_ROCK, WORLD_MAT_WOOD,
+                                       WORLD_MAT_FOLIAGE, WORLD_MAT_METAL,
+                                       WORLD_MAT_HAZARD};
+    for (u32 m = 0; m < sizeof(order) / sizeof(order[0]); ++m) {
+        for (u32 id = 0; id < track.obs_count; ++id) {
+            const Obstacle& o = track.obs[id];
+            const PropPlacement& pl = g_place_log[id];
+            if (obstacle_primary_material(o.type, pl.variant) != order[m]) continue;
+            if (b.capacity - b.count < obstacle_vert_cost(o.type, pl.tier)) continue;
+            Rng32 visual = local_rng(track.seed, id);
+            emit_obstacle(b, o, pl.variant, pl.tier, visual, palette_at(pl.sector));
+        }
+    }
+}
+
+// A3-39: негативное пространство. Доля площади арены, не занятой
+// препятствиями (круг пятна в плане), и доля 20-м полосы вдоль трассы без
+// объектов: вторая прямо показывает, что плотность падает к трассе.
+void measure_negative_space(const PlaceCtx& pc, const Track& track) {
+    const f32 arena = (track.arena_radius > 1.0f) ? track.arena_radius : 70.0f;
+    const f32 step = 2.0f;
+    const i32 n = static_cast<i32>(arena / step);
+    u32 total = 0, occupied = 0;
+    u32 band_total = 0, band_occupied = 0;
+    for (i32 gy = -n; gy <= n; ++gy) {
+        for (i32 gx = -n; gx <= n; ++gx) {
+            const f32 x = static_cast<f32>(gx) * step;
+            const f32 y = static_cast<f32>(gy) * step;
+            if (x * x + y * y > arena * arena) continue;
+            bool hit = false;
+            for (u32 i = 0; i < track.obs_count && !hit; ++i) {
+                const f32 dx = x - track.obs[i].p.x;
+                const f32 dy = y - track.obs[i].p.y;
+                const f32 r = obs_radius(track.obs[i]);
+                hit = dx * dx + dy * dy <= r * r;
+            }
+            ++total;
+            if (hit) ++occupied;
+            const f32 d = dist_to_track_xy(pc, x, y, nullptr);
+            if (d >= STRUCT_TRACK_CLEAR && d <= 20.0f) {
+                ++band_total;
+                if (hit) ++band_occupied;
+            }
+        }
+    }
+    g_pstats.negative_space = total ? 1.0f - static_cast<f32>(occupied) /
+                                              static_cast<f32>(total) : 0.0f;
+    g_pstats.quiet_near_track = band_total ? 1.0f - static_cast<f32>(band_occupied) /
+                                                 static_cast<f32>(band_total) : 0.0f;
+}
+
+// Размещение препятствий: квоты композиций 1-3-9 по секторам (A3-39), затем
+// плотностный добор сеткой и «дротиками» (та же маска, низший приоритет),
 // чтобы бюджет Track был заполнен полностью.
 void place_obstacles(WorldBuilder& b, Rng32& rng, Track& track) {
     g_pstats = PlacementStats{};
     g_pstats.hash = 2166136261u;
-    for (u32 i = 0; i < OBSTACLE_COUNT; ++i) g_place_log[i] = PropPlacement{0, 0, 0};
+    g_planned_verts = 0;
+    for (u32 i = 0; i < OBSTACLE_COUNT; ++i) g_place_log[i] = PropPlacement{0, 0, 0, 0, 0};
 
     PlaceCtx pc;
     track_points_init(pc);
@@ -1389,18 +1910,59 @@ void place_obstacles(WorldBuilder& b, Rng32& rng, Track& track) {
     static AnchorSlot slots[PLACE_ANCHOR_MAX];
     const u32 n = build_anchor_slots(track, space, slots);
     g_pstats.anchors = n;
-    g_pstats.clusters = PLACE_CLUSTERS + PLACE_BOUNDARY_GROUPS;
+    g_pstats.clusters = PLACE_COMPOSITIONS;
 
+    // Квоты: hero → supporting → filler. Плотностная маска здесь выключена:
+    // 1-3-9 на сектор размещаются всегда. Если предпочтительный анкер упирается
+    // в маску мира (стена в коридоре, хребет в низине), композиция садится на
+    // гарантированную резервную точку у трассы (та же маска коридора/ворот).
     for (u32 tier = 0; tier < PROP_TIER_COUNT && track.obs_count < OBSTACLE_COUNT; ++tier) {
         for (u32 i = 0; i < n && track.obs_count < OBSTACLE_COUNT; ++i) {
             if (slots[i].tier != tier) continue;
-            try_place_slot(b, track, pc, space, slots[i], i);
+            if (try_place_slot(b, track, pc, space, slots[i], i, false)) continue;
+            for (u32 s = 0; s < 2 && track.obs_count < OBSTACLE_COUNT; ++s) {
+                AnchorSlot fb = slots[i];
+                fb.p = slots[i].fallback_p[s];
+                fb.radius = 2.0f;
+                fb.kind = PROP_ANCHOR_FLOOR;
+                fb.alt_count = 0;
+                if (try_place_slot(b, track, pc, space, fb, i, false)) break;
+            }
         }
     }
 
-    // Добор: jittered grid по арене, но всё ещё правило filler + якорь floor.
+    // Гарантия квот A3-39: если композиция не села из-за масок мира, добираем
+    // её анкером zone (всегда доступен внутри арены) в кольце сектора.
     const f32 arena = (track.arena_radius > 1.0f) ? track.arena_radius : 70.0f;
     const f32 lim = arena + 6.0f;
+    u32 extra_id = PLACE_ANCHOR_MAX + 64u;
+    for (u32 tier = 0; tier < PROP_TIER_COUNT; ++tier) {
+        for (u32 sec = 0; sec < SECTOR_COUNT; ++sec) {
+            for (u32 guard = 0; guard < 8 &&
+                 g_pstats.comp_placed[sec][tier] < STRUCT_COMP_QUOTA[tier]; ++guard) {
+                const u32 hh = world_mix_u32(track.seed ^
+                    (tier * 0x9E3779B9u + sec * 0x85EBCA6Bu + guard * 0xC2B2AE35u +
+                     0x27D4EB2Fu));
+                const f32 ang = static_cast<f32>(hh & 0xFFFFu) *
+                                (STRUCT_TWO_PI / 65536.0f);
+                const f32 rr = std::sqrt(static_cast<f32>((hh >> 16) & 0xFFFFu) /
+                                        65536.0f) * track.sector[sec].radius;
+                f32 sa, ca;
+                det_sincos(ang, sa, ca);
+                Vec3 cp = {track.sector[sec].center.x + ca * rr,
+                           track.sector[sec].center.y + sa * rr, 0.0f};
+                const f32 cr = std::sqrt(cp.x * cp.x + cp.y * cp.y);
+                if (cr > lim * 0.9f && cr > 1e-5f) cp = v3_scale(cp, lim * 0.9f / cr);
+                AnchorSlot s = {cp, Vec3{1.0f, 0.0f, 0.0f}, 2.0f, PROP_ANCHOR_ZONE,
+                                static_cast<u8>(tier), static_cast<u8>(sec), 0, {0, 0},
+                                {Vec3{0, 0, 0}, Vec3{0, 0, 0}}, 0};
+                try_place_slot(b, track, pc, space, s, extra_id++, false);
+            }
+        }
+    }
+
+    // Добор: jittered grid по арене, всё ещё правило filler + якорь floor,
+    // но с маской плотности (у трассы почти не размещаем).
     const u32 cells = static_cast<u32>((2.0f * lim) / STRUCT_GRID_STEP) + 1;
     u32 slot_id = PLACE_ANCHOR_MAX;
     for (u32 gj = 0; gj < cells && track.obs_count < OBSTACLE_COUNT; ++gj) {
@@ -1411,8 +1973,9 @@ void place_obstacles(WorldBuilder& b, Rng32& rng, Track& track) {
                           rng.range(-STRUCT_GRID_JITTER, STRUCT_GRID_JITTER);
             const u32 sec = sector_at(track, x, y);
             AnchorSlot s = {Vec3{x, y, 0.0f}, Vec3{1.0f, 0.0f, 0.0f}, 0.0f,
-                            PROP_ANCHOR_FLOOR, PROP_TIER_FILLER, static_cast<u8>(sec)};
-            try_place_slot(b, track, pc, space, s, slot_id++);
+                            PROP_ANCHOR_FLOOR, PROP_TIER_FILLER, static_cast<u8>(sec),
+                            0, {0, 0}, {Vec3{0, 0, 0}, Vec3{0, 0, 0}}, 0};
+            try_place_slot(b, track, pc, space, s, slot_id++, true);
         }
     }
 
@@ -1427,9 +1990,15 @@ void place_obstacles(WorldBuilder& b, Rng32& rng, Track& track) {
         det_sincos(a, sa, ca);
         const u32 sec = sector_at(track, ca * rr, sa * rr);
         AnchorSlot s = {Vec3{ca * rr, sa * rr, 0.0f}, Vec3{1.0f, 0.0f, 0.0f}, 0.0f,
-                        PROP_ANCHOR_ZONE, PROP_TIER_FILLER, static_cast<u8>(sec)};
-        try_place_slot(b, track, pc, space, s, slot_id++);
+                        PROP_ANCHOR_ZONE, PROP_TIER_FILLER, static_cast<u8>(sec),
+                        0, {0, 0}, {Vec3{0, 0, 0}, Vec3{0, 0, 0}}, 0};
+        try_place_slot(b, track, pc, space, s, slot_id++, true);
     }
+
+    measure_negative_space(pc, track);
+
+    // Эмиссия после размещения: группы по материалам не дробят секции.
+    emit_obstacles(b, track);
 }
 
 // ── Декорации [4] ────────────────────────────────────────────────────
@@ -1443,6 +2012,14 @@ enum DecorShape : u16 {
     DECOR_SHAPE_BUSH,
     DECOR_SHAPE_POST,
     DECOR_SHAPE_STRIPE,
+    // A3-41: модули кита open_rocks_v1 (силуэты open-space).
+    DECOR_SHAPE_KIT_ROCK,       // валун/гряда/нависание у хребта
+    DECOR_SHAPE_KIT_MESA,       // меза на горизонте
+    DECOR_SHAPE_KIT_TREE,       // дерево-гигант / сухостой
+    DECOR_SHAPE_KIT_FLAG,       // флагшток на старте
+    DECOR_SHAPE_KIT_WINDSOCK,   // ветроуказатель
+    DECOR_SHAPE_KIT_START_ARCH, // стартовая арка
+    DECOR_SHAPE_KIT_DIVE_DECK,  // площадка для dive с обрыва
     DECOR_SHAPE_COUNT
 };
 
@@ -1468,6 +2045,14 @@ enum DecorRule : u8 {
     DECOR_RULE_START_STRIPE,       // шахматная линия старта
     DECOR_RULE_BUSH_CLUSTER,       // кусты у трассы
     DECOR_RULE_WOOD_POST,         // деревянные стойки
+    // A3-41: правила кита open_rocks_v1.
+    DECOR_RULE_KIT_RIDGE_ROCK,     // скалы/нависания на хребте
+    DECOR_RULE_KIT_HORIZON_MESA,   // мезы у кромки арены
+    DECOR_RULE_KIT_GROVE,          // деревья-гиганты на площадках
+    DECOR_RULE_KIT_START_FLAGS,    // флаги на старте
+    DECOR_RULE_KIT_WINDSOCK,       // ветроуказатель
+    DECOR_RULE_KIT_START_ARCH,     // стартовая арка
+    DECOR_RULE_KIT_DIVE_DECK,      // площадка для dive с обрыва
     DECOR_RULE_COUNT
 };
 
@@ -1477,8 +2062,16 @@ u32 decor_vert_cost(u16 shape) {
         case DECOR_SHAPE_FLAG:    return 48;
         case DECOR_SHAPE_CHEVRON: return 108;
         case DECOR_SHAPE_START:   return 216;
-        case DECOR_SHAPE_BUSH:    return 54;
+        case DECOR_SHAPE_BUSH:    return 140;
         case DECOR_SHAPE_POST:    return 108;
+        // A3-41: kit-модули с запасом (эмиттер ≤ значения).
+        case DECOR_SHAPE_KIT_ROCK:       return 180;
+        case DECOR_SHAPE_KIT_MESA:       return 300;
+        case DECOR_SHAPE_KIT_TREE:       return 260;
+        case DECOR_SHAPE_KIT_FLAG:       return 96;
+        case DECOR_SHAPE_KIT_WINDSOCK:   return 160;
+        case DECOR_SHAPE_KIT_START_ARCH: return 420;
+        case DECOR_SHAPE_KIT_DIVE_DECK:  return 360;
         default:                  return 96;   // STRIPE: 2×8 квадов
     }
 }
@@ -1492,8 +2085,39 @@ bool decor_push(DecorItem* items, u32& n, u32* per_sector, u32 sec, const DecorI
     return true;
 }
 
+// A3-41: материал модуля декорации. Один материал на объект: эмиссия [4]
+// идёт пассами по материалу, секции builder'а не дробятся.
+MaterialId decor_material(u16 shape) {
+    switch (shape) {
+        case DECOR_SHAPE_BUSH:
+        case DECOR_SHAPE_KIT_TREE:       return WORLD_MAT_FOLIAGE;
+        case DECOR_SHAPE_FLAG:
+        case DECOR_SHAPE_POST:
+        case DECOR_SHAPE_KIT_FLAG:
+        case DECOR_SHAPE_KIT_DIVE_DECK:  return WORLD_MAT_WOOD;
+        case DECOR_SHAPE_KIT_ROCK:
+        case DECOR_SHAPE_KIT_MESA:       return WORLD_MAT_ROCK;
+        case DECOR_SHAPE_KIT_WINDSOCK:   return WORLD_MAT_METAL;
+        case DECOR_SHAPE_KIT_START_ARCH: return WORLD_MAT_GATE;
+        default:                        return WORLD_MAT_MARKER;
+    }
+}
+
+// Poisson-подобный зазор между декорациями: объекты не пересекаются и не
+// слипаются в кашу (rng выбирает вариант, а не место «где попало»).
+bool decor_spacing_ok(const DecorItem* items, u32 n, Vec3 p, f32 min_d) {
+    for (u32 i = 0; i < n; ++i) {
+        const f32 dx = p.x - items[i].p.x;
+        const f32 dy = p.y - items[i].p.y;
+        if (dx * dx + dy * dy < min_d * min_d) return false;
+    }
+    return true;
+}
+
 void collect_decorations(DecorItem* items, u32& n, u32* per_sector, Rng32& rng,
                          const Track& track) {
+    PlaceCtx pc;
+    track_points_init(pc);
     // 1. Столбики-маркеры вдоль трассы, попеременно по сторонам.
     for (u32 i = 0; i < 48; ++i) {
         const f32 t = (static_cast<f32>(i) + 0.5f) / 48.0f;
@@ -1587,21 +2211,21 @@ void collect_decorations(DecorItem* items, u32& n, u32* per_sector, Rng32& rng,
     }
 
     // 5. Кусты у трассы (foliage) и деревянные стойки (wood).
-    for (u32 i = 0; i < 16; ++i) {
-        const f32 t = (static_cast<f32>(i) + 0.25f) / 16.0f;
+    for (u32 i = 0; i < 32; ++i) {
+        const f32 t = (static_cast<f32>(i) + 0.25f) / 32.0f;
         Vec3 pos, tan;
         if (!track_layout_at(t, pos, tan)) break;
         Vec3 right = v3_cross(tan, Vec3{0.0f, 0.0f, 1.0f});
         right = v3_len2(right) > 1e-8f ? v3_norm(right) : Vec3{1.0f, 0.0f, 0.0f};
         const f32 side = (i & 1u) ? 1.0f : -1.0f;
         const Vec3 p = v3_add(pos, v3_scale(right, side * (9.0f + rng.range(0.0f, 5.0f))));
-        if (near_obstacle(track, p, 0.8f)) continue;
+        if (near_obstacle(track, p, 0.2f)) continue;
         const u32 sec = sector_at(track, p.x, p.y);
         DecorItem it;
         it.p = Vec3{p.x, p.y, world_height_at(p.x, p.y)};
         it.q = yaw_quat(rng.range(0.0f, STRUCT_TWO_PI));
         it.kind = 0; it.shape = DECOR_SHAPE_BUSH; it.rule = DECOR_RULE_BUSH_CLUSTER; it.anchor = PROP_ANCHOR_RIDGE; it.palette = static_cast<u16>(sec);
-        it.aux = 0; it.a = rng.range(0.7f, 1.3f); it.b = rng.range(-0.1f, 0.1f);
+        it.aux = static_cast<u16>(rng.range_i(0, 4)); it.a = rng.range(0.7f, 1.3f); it.b = rng.range(-0.1f, 0.1f);
         decor_push(items, n, per_sector, sec, it);
     }
     for (u32 i = 0; i < 8; ++i) {
@@ -1621,6 +2245,193 @@ void collect_decorations(DecorItem* items, u32& n, u32* per_sector, Rng32& rng,
         it.kind = 1; it.shape = DECOR_SHAPE_POST; it.rule = DECOR_RULE_WOOD_POST; it.anchor = PROP_ANCHOR_BAY; it.palette = static_cast<u16>(sec);
         it.aux = 0; it.a = rng.range(1.0f, 1.6f); it.b = 0.0f;
         decor_push(items, n, per_sector, sec, it);
+    }
+
+    // ── A3-41: кит open_rocks_v1 ─────────────────────────────────────
+    // Каждый модуль появляется из правила с якорем и маской: хребет/обрыв
+    // (rock, mesa), площадка (tree), старт (flags, windsock, arch), обрыв у
+    // dive-ворот (deck). Вариант выбирает rng, место задаёт маска. Всё
+    // посажено на world_height_at: висящих камней нет по построению.
+
+    // 6a. Скалы и нависания вдоль хребтов: маска требует крутой склон или
+    // высокий рельеф вдали от трассы; у плоского коридора не размещается.
+    for (u32 i = 0; i < 14; ++i) {
+        const f32 t = (static_cast<f32>(i) + 0.35f) / 14.0f;
+        Vec3 pos, tan;
+        if (!track_layout_at(t, pos, tan)) break;
+        Vec3 right = v3_cross(tan, Vec3{0.0f, 0.0f, 1.0f});
+        right = v3_len2(right) > 1e-8f ? v3_norm(right) : Vec3{1.0f, 0.0f, 0.0f};
+        const f32 side = (i & 1u) ? 1.0f : -1.0f;
+        const Vec3 p = v3_add(pos, v3_scale(right, side * (12.0f + rng.range(0.0f, 8.0f))));
+        const f32 ground = world_height_at(p.x, p.y);
+        if (!gate_clear(track, Vec3{p.x, p.y, ground})) continue;
+        if (near_obstacle(track, p, 0.8f)) continue;
+        if (!decor_spacing_ok(items, n, p, STRUCT_OBSTACLE_MIN_DIST)) continue;
+        const f32 slope = world_slope_at(p.x, p.y);
+        if (slope < 0.18f && ground < 2.5f) continue;   // не хребет и не обрыв
+        const u32 sec = sector_at(track, p.x, p.y);
+        DecorItem it;
+        it.p = Vec3{p.x, p.y, ground};
+        it.q = yaw_quat(det_atan2(tan.y, tan.x) + rng.range(-0.6f, 0.6f));
+        it.shape = DECOR_SHAPE_KIT_ROCK;
+        it.rule = DECOR_RULE_KIT_RIDGE_ROCK;
+        it.anchor = PROP_ANCHOR_RIDGE;
+        it.palette = static_cast<u16>(sec);
+        it.aux = static_cast<u16>(rng.range_i(0, 2));
+        it.a = rng.range(0.8f, 1.6f) * (1.0f + slope);
+        it.b = rng.range(0.0f, 1.0f);
+        decor_push(items, n, per_sector, sec, it);
+    }
+
+    // 6b. Мезы на горизонте: фоновый слой за кромкой арены (декорации не
+    // коллизируют) — силуэт на горизонте, а не объект внутри поля.
+    for (u32 i = 0; i < 8; ++i) {
+        const f32 a = STRUCT_TWO_PI * (static_cast<f32>(i) + 0.5f) / 8.0f;
+        f32 sa, ca;
+        det_sincos(a, sa, ca);
+        const f32 rr = track.arena_radius + 14.0f + rng.range(0.0f, 14.0f);
+        const Vec3 p = {ca * rr, sa * rr, 0.0f};
+        if (dist_to_track_xy(pc, p.x, p.y, nullptr) < 12.0f) continue;   // маска
+        const f32 ground = world_height_at(p.x, p.y);
+        if (!decor_spacing_ok(items, n, p, 6.0f)) continue;
+        const u32 sec = sector_at(track, p.x, p.y);
+        DecorItem it;
+        it.p = Vec3{p.x, p.y, ground};
+        it.q = yaw_quat(det_atan2(-sa, -ca));
+        it.shape = DECOR_SHAPE_KIT_MESA;
+        it.rule = DECOR_RULE_KIT_HORIZON_MESA;
+        it.anchor = PROP_ANCHOR_WALL;
+        it.palette = static_cast<u16>(sec);
+        it.aux = static_cast<u16>(rng.range_i(0, 2));
+        it.a = rng.range(6.0f, 10.0f);
+        it.b = rng.range(0.0f, 1.0f);
+        decor_push(items, n, per_sector, sec, it);
+    }
+
+    // 6c. Деревья-гиганты: только на ровных площадках вдали от трассы.
+    for (u32 i = 0; i < 8; ++i) {
+        const f32 t = (static_cast<f32>(i) + 0.5f) / 8.0f;
+        Vec3 pos, tan;
+        if (!track_layout_at(t, pos, tan)) break;
+        Vec3 right = v3_cross(tan, Vec3{0.0f, 0.0f, 1.0f});
+        right = v3_len2(right) > 1e-8f ? v3_norm(right) : Vec3{1.0f, 0.0f, 0.0f};
+        const f32 side = (i & 1u) ? 1.0f : -1.0f;
+        const Vec3 p = v3_add(pos, v3_scale(right, side * (14.0f + rng.range(0.0f, 6.0f))));
+        const f32 ground = world_height_at(p.x, p.y);
+        if (world_slope_at(p.x, p.y) > 0.50f) continue;                  // маска площадки
+        if (dist_to_track_xy(pc, p.x, p.y, nullptr) < 12.0f) continue;   // вне коридора
+        if (near_obstacle(track, p, 0.2f)) continue;
+        if (!decor_spacing_ok(items, n, p, 3.0f)) continue;
+        const u32 sec = sector_at(track, p.x, p.y);
+        DecorItem it;
+        it.p = Vec3{p.x, p.y, ground};
+        it.q = yaw_quat(rng.range(0.0f, STRUCT_TWO_PI));
+        it.shape = DECOR_SHAPE_KIT_TREE;
+        it.rule = DECOR_RULE_KIT_GROVE;
+        it.anchor = PROP_ANCHOR_PLATFORM;
+        it.palette = static_cast<u16>(sec);
+        it.aux = static_cast<u16>(rng.range_i(0, 2));
+        it.a = rng.range(1.0f, 1.5f);
+        it.b = rng.range(0.0f, 1.0f);
+        decor_push(items, n, per_sector, sec, it);
+    }
+
+    // 6d. Старт: арка над линией, флаги по сторонам, ветроуказатель.
+    {
+        Vec3 sp, stan;
+        if (track_layout_at(0.0f, sp, stan)) {
+            const u32 sec = sector_at(track, sp.x, sp.y);
+            Vec3 right = v3_cross(stan, Vec3{0.0f, 0.0f, 1.0f});
+            right = v3_len2(right) > 1e-8f ? v3_norm(right) : Vec3{1.0f, 0.0f, 0.0f};
+            const Vec3 ground = {sp.x, sp.y, world_height_at(sp.x, sp.y)};
+            const Quat q = yaw_quat(det_atan2(stan.y, stan.x));
+
+            DecorItem arch;
+            arch.p = ground;
+            arch.q = q;
+            arch.shape = DECOR_SHAPE_KIT_START_ARCH;
+            arch.rule = DECOR_RULE_KIT_START_ARCH;
+            arch.anchor = PROP_ANCHOR_CLUSTER;
+            arch.palette = static_cast<u16>(sec);
+            arch.aux = 0; arch.a = 4.6f; arch.b = 0.0f;
+            decor_push(items, n, per_sector, sec, arch);
+
+            for (u32 k = 0; k < 2; ++k) {
+                const f32 sgn = k ? -1.0f : 1.0f;
+                const Vec3 fp = v3_add(ground, v3_scale(right, sgn * 5.5f));
+                DecorItem f;
+                f.p = Vec3{fp.x, fp.y, world_height_at(fp.x, fp.y)};
+                f.q = q;
+                f.shape = DECOR_SHAPE_KIT_FLAG;
+                f.rule = DECOR_RULE_KIT_START_FLAGS;
+                f.anchor = PROP_ANCHOR_ZONE;
+                f.palette = static_cast<u16>(sec);
+                f.aux = static_cast<u16>(k); f.a = rng.range(3.5f, 4.5f); f.b = 0.0f;
+                decor_push(items, n, per_sector, sec, f);
+            }
+
+            const Vec3 wp = v3_add(ground, v3_scale(right, 8.0f));
+            DecorItem w;
+            w.p = Vec3{wp.x, wp.y, world_height_at(wp.x, wp.y)};
+            w.q = q;
+            w.shape = DECOR_SHAPE_KIT_WINDSOCK;
+            w.rule = DECOR_RULE_KIT_WINDSOCK;
+            w.anchor = PROP_ANCHOR_ZONE;
+            w.palette = static_cast<u16>(sec);
+            w.aux = 0; w.a = 4.0f; w.b = rng.range(0.0f, 1.0f);
+            decor_push(items, n, per_sector, sec, w);
+        }
+    }
+
+    // 6e. Площадка для dive с обрыва: у dive-ворот на высоком берегу, иначе
+    // на самой высокой точке кольца трассы. Ноги площадки идут до земли.
+    {
+        Vec3 dp = {0.0f, 0.0f, 0.0f};
+        Quat dq = yaw_quat(0.0f);
+        f32 deck_h = 1.2f;
+        bool ok = false;
+        u32 dive = GATE_COUNT;
+        for (u32 i = 0; i < track.gate_count && i < GATE_COUNT; ++i) {
+            if (gate_type_class(track.gate[i].type) == GATE_CLASS_DIVE) {
+                dive = i;
+                break;
+            }
+        }
+        if (dive < track.gate_count) {
+            const Gate& g = track.gate[dive];
+            const Vec3 nrm = q_rotate(g.q, Vec3{0.0f, 1.0f, 0.0f});
+            const Vec3 c = v3_sub(g.p, v3_scale(nrm, 7.0f));
+            dp = Vec3{c.x, c.y, world_height_at(c.x, c.y)};
+            dq = yaw_quat(det_atan2(nrm.y, nrm.x));
+            deck_h = clampf(g.p.z - dp.z - 1.5f, 1.2f, 5.0f);
+            ok = true;
+        } else {
+            f32 best = -1e30f;
+            for (u32 i = 0; i < 32; ++i) {
+                Vec3 p, tan;
+                if (!track_layout_at(static_cast<f32>(i) / 32.0f, p, tan)) continue;
+                const f32 gz = world_height_at(p.x, p.y);
+                if (gz > best) {
+                    best = gz;
+                    dp = Vec3{p.x, p.y, gz};
+                    dq = yaw_quat(det_atan2(tan.y, tan.x));
+                }
+            }
+            ok = best > 2.0f;
+        }
+        if (ok && !near_obstacle(track, dp, 0.8f) &&
+            decor_spacing_ok(items, n, dp, 2.5f)) {
+            const u32 sec = sector_at(track, dp.x, dp.y);
+            DecorItem it;
+            it.p = dp;
+            it.q = dq;
+            it.shape = DECOR_SHAPE_KIT_DIVE_DECK;
+            it.rule = DECOR_RULE_KIT_DIVE_DECK;
+            it.anchor = PROP_ANCHOR_RIDGE;
+            it.palette = static_cast<u16>(sec);
+            it.aux = 0; it.a = deck_h; it.b = rng.range(0.0f, 1.0f);
+            decor_push(items, n, per_sector, sec, it);
+        }
     }
 }
 
@@ -1688,10 +2499,45 @@ void emit_decor(WorldBuilder& b, const DecorItem& it, MaterialId mat) {
             }
         } break;
         case DECOR_SHAPE_BUSH: {
+            // A3-41: 5 вариантов куста (док: кусты 3–5 вариантов).
             const f32 r = it.a;
-            b.set_color(col_mul(pal.foliage, 1.0f + it.b));
-            emit_prism(b, it.p, it.q, r, r * 0.85f, r * 0.45f, r * 0.4f, r * 1.8f,
-                       6, mat, true, false);
+            const Vec3 tint = col_mul(pal.foliage, 1.0f + it.b);
+            switch (it.aux % 5u) {
+                case 0:
+                    b.set_color(tint);
+                    emit_prism(b, it.p, it.q, r, r * 0.85f, r * 0.45f, r * 0.4f,
+                               r * 1.8f, 6, mat, true, false);
+                    break;
+                case 1:   // кластер из трёх кустов
+                    for (u32 k = 0; k < 3; ++k) {
+                        f32 sa, ca;
+                        det_sincos(static_cast<f32>(k) * 2.1f, sa, ca);
+                        b.set_color(col_mul(tint, 0.9f + 0.1f * static_cast<f32>(k)));
+                        emit_prism(b, v3_add(it.p, Vec3{ca * r * 0.7f, sa * r * 0.7f, 0.0f}),
+                                   it.q, r * 0.6f, r * 0.55f, r * 0.3f, r * 0.28f,
+                                   r * 1.2f, 5, mat, true, false);
+                    }
+                    break;
+                case 2:   // высокий куст
+                    b.set_color(tint);
+                    emit_prism(b, it.p, it.q, r * 0.8f, r * 0.7f, r * 0.35f, r * 0.3f,
+                               r * 2.6f, 7, mat, true, false);
+                    break;
+                case 3:   // широкий низкий
+                    b.set_color(col_mul(tint, 1.05f));
+                    emit_prism(b, it.p, it.q, r * 1.3f, r * 1.1f, r * 0.6f, r * 0.5f,
+                               r * 0.9f, 8, mat, true, false);
+                    break;
+                default:  // двухъярусный
+                    b.set_color(col_mul(tint, 0.9f));
+                    emit_prism(b, it.p, it.q, r, r * 0.9f, r * 0.7f, r * 0.6f,
+                               r * 1.1f, 6, mat, false, false);
+                    b.set_color(tint);
+                    emit_prism(b, v3_add(it.p, Vec3{0.0f, 0.0f, r * 1.1f}), it.q,
+                               r * 0.7f, r * 0.6f, r * 0.3f, r * 0.28f, r * 0.9f, 6,
+                               mat, true, false);
+                    break;
+            }
         } break;
         case DECOR_SHAPE_POST: {
             const Vec3 ey = q_rotate(it.q, Vec3{0.0f, 1.0f, 0.0f});
@@ -1705,6 +2551,178 @@ void emit_decor(WorldBuilder& b, const DecorItem& it, MaterialId mat) {
             }
             emit_box(b, v3_add(it.p, Vec3{0.0f, 0.0f, 1.25f}), it.q,
                      Vec3{0.07f, 1.6f, 0.07f}, mat);
+        } break;
+        case DECOR_SHAPE_KIT_ROCK: {
+            const Vec3 tint = col_mul(col_mix(pal.tint, pal.rock, 0.5f), 0.9f + 0.2f * it.b);
+            switch (it.aux % 3u) {
+                case 0:   // гряда валунов
+                    emit_rock_stack(b, it.p, it.q, it.a * 1.2f, it.a * 2.2f, 6, 2,
+                                    0.35f, mat, tint, col_mul(tint, 1.15f), it.b);
+                    break;
+                case 1:   // скала-палец
+                    emit_rock_stack(b, it.p, it.q, it.a * 0.8f, it.a * 4.0f, 7, 3,
+                                    0.45f, mat, tint, col_mul(tint, 1.2f), it.b);
+                    break;
+                default:  // нависание: опора + плита
+                    b.set_color(col_mul(tint, 0.8f));
+                    emit_box(b, v3_add(it.p, Vec3{0.0f, 0.0f, it.a}), it.q,
+                             Vec3{it.a * 0.5f, it.a * 0.5f, it.a}, mat);
+                    b.set_color(tint);
+                    emit_box(b, v3_add(it.p, Vec3{0.0f, 0.0f, it.a * 2.1f}), it.q,
+                             Vec3{it.a * 1.6f, it.a * 1.1f, it.a * 0.3f}, mat);
+                    break;
+            }
+        } break;
+        case DECOR_SHAPE_KIT_MESA: {
+            const Vec3 tint = col_mix(pal.tint, pal.rock, 0.55f);
+            const f32 h = it.a;
+            const u32 layers = 3u + (it.aux % 2u);
+            f32 z = 0.0f;
+            for (u32 k = 0; k < layers; ++k) {
+                const f32 f = static_cast<f32>(k) / static_cast<f32>(layers);
+                const f32 r = h * (0.45f - 0.22f * f) + 1.5f;
+                const f32 lh = h / static_cast<f32>(layers);
+                b.set_color(col_mul(tint, 0.75f + 0.12f * f));
+                emit_prism(b, v3_add(it.p, Vec3{0.0f, 0.0f, z}),
+                           q_mul(it.q, det_yaw_quat(it.b + static_cast<f32>(k) * 0.4f)),
+                           r, r * 0.9f, r * 0.92f, r * 0.82f, lh, 9, mat,
+                           k + 1u == layers, false);
+                z += lh;
+            }
+        } break;
+        case DECOR_SHAPE_KIT_TREE: {
+            const f32 h = 5.0f * it.a;
+            switch (it.aux % 3u) {
+                case 0:   // дерево-гигант: ствол + ярусы кроны
+                    b.set_color(col_mul(pal.wood, 0.85f));
+                    emit_prism(b, it.p, it.q, h * 0.06f, h * 0.06f, h * 0.035f,
+                               h * 0.035f, h * 0.7f, 6, mat, false, false);
+                    b.set_color(col_mul(pal.foliage, 0.95f + 0.15f * it.b));
+                    for (u32 k = 0; k < 3; ++k) {
+                        const f32 f = static_cast<f32>(k) / 3.0f;
+                        const f32 r = h * (0.22f - 0.05f * f);
+                        emit_prism(b, v3_add(it.p, Vec3{0.0f, 0.0f, h * (0.5f + 0.17f * f)}),
+                                   q_mul(it.q, det_yaw_quat(it.b + static_cast<f32>(k))),
+                                   r, r * 0.9f, r * 0.5f, r * 0.45f, h * 0.2f, 7,
+                                   mat, true, false);
+                    }
+                    break;
+                case 1:   // сухостой: голый ствол с ветвями
+                    b.set_color(col_mul(pal.wood, 0.8f));
+                    emit_prism(b, it.p, it.q, h * 0.05f, h * 0.05f, h * 0.02f,
+                               h * 0.02f, h * 0.8f, 5, mat, false, false);
+                    for (u32 k = 0; k < 3; ++k) {
+                        const Vec3 a = v3_add(it.p, Vec3{0.0f, 0.0f,
+                            h * (0.3f + 0.2f * static_cast<f32>(k))});
+                        f32 sa, ca;
+                        det_sincos(it.b * 6.0f + static_cast<f32>(k) * 2.0f, sa, ca);
+                        emit_beam(b, a, v3_add(a, Vec3{ca * h * 0.2f, sa * h * 0.2f,
+                                                      h * 0.15f}), 0.05f, 0.05f, mat);
+                    }
+                    break;
+                default:  // двойной ствол
+                    for (u32 t = 0; t < 2; ++t) {
+                        const f32 sgn = t ? 1.0f : -1.0f;
+                        b.set_color(col_mul(pal.wood, t ? 0.8f : 0.9f));
+                        emit_prism(b, it.p,
+                                   q_mul(it.q, det_axis_angle(Vec3{0.0f, 1.0f, 0.0f}, sgn * 0.25f)),
+                                   h * 0.05f, h * 0.05f, h * 0.02f, h * 0.02f, h * 0.75f,
+                                   5, mat, false, false);
+                    }
+                    b.set_color(col_mul(pal.foliage, 1.0f + 0.1f * it.b));
+                    emit_prism(b, v3_add(it.p, Vec3{0.0f, 0.0f, h * 0.7f}), it.q,
+                               h * 0.2f, h * 0.18f, h * 0.1f, h * 0.1f, h * 0.25f, 7,
+                               mat, true, false);
+                    break;
+            }
+        } break;
+        case DECOR_SHAPE_KIT_FLAG: {
+            const f32 h = it.a;
+            b.set_color(col_mul(pal.wood, 0.9f));
+            emit_box(b, v3_add(it.p, Vec3{0.0f, 0.0f, h * 0.5f}), it.q,
+                     Vec3{0.05f, 0.05f, h * 0.5f}, mat);
+            const Vec3 ex = q_rotate(it.q, Vec3{1.0f, 0.0f, 0.0f});
+            const Vec3 top = v3_add(it.p, Vec3{0.0f, 0.0f, h});
+            const Vec3 p1 = v3_add(top, v3_scale(ex, 1.1f));
+            const Vec3 p2 = v3_add(p1, Vec3{0.0f, 0.0f, -0.6f});
+            const Vec3 p3 = v3_add(top, Vec3{0.0f, 0.0f, -0.6f});
+            b.set_color(it.aux ? pal.accent : col_mul(pal.accent, 0.8f));
+            b.push_quad(top, p1, p2, p3, mat);
+            b.push_quad(p3, p2, p1, top, mat);   // двусторонний
+        } break;
+        case DECOR_SHAPE_KIT_WINDSOCK: {
+            const f32 h = it.a;
+            b.set_color(col_mul(pal.tint, 0.9f));
+            emit_box(b, v3_add(it.p, Vec3{0.0f, 0.0f, h * 0.5f}), it.q,
+                     Vec3{0.06f, 0.06f, h * 0.5f}, mat);
+            const Vec3 ex = q_rotate(it.q, Vec3{1.0f, 0.0f, 0.0f});
+            const Vec3 top = v3_add(it.p, Vec3{0.0f, 0.0f, h});
+            for (u32 k = 0; k < 3; ++k) {
+                const f32 r0 = 0.32f - 0.07f * static_cast<f32>(k);
+                const Vec3 c0 = v3_add(top, v3_scale(ex, 0.35f + 0.5f * static_cast<f32>(k)));
+                const Vec3 c1 = v3_add(top, v3_scale(ex, 0.35f + 0.5f * static_cast<f32>(k + 1)));
+                b.set_color((k & 1u) ? pal.accent : col_mul(pal.accent, 0.75f));
+                emit_beam(b, c0, c1, r0, r0, mat);
+            }
+        } break;
+        case DECOR_SHAPE_KIT_START_ARCH: {
+            const Vec3 ey = q_rotate(it.q, Vec3{0.0f, 1.0f, 0.0f});
+            const f32 hw = it.a;
+            const f32 h = 4.2f;
+            b.set_color(col_mul(pal.tint, 0.9f));
+            for (u32 s = 0; s < 2; ++s) {
+                const f32 sgn = s ? 1.0f : -1.0f;
+                const Vec3 c = v3_add(it.p, v3_scale(ey, sgn * hw));
+                emit_box(b, Vec3{c.x, c.y, it.p.z + h * 0.5f}, it.q,
+                         Vec3{0.16f, 0.16f, h * 0.5f}, mat);
+                emit_box(b, Vec3{c.x, c.y, it.p.z + 0.15f}, it.q,
+                         Vec3{0.35f, 0.35f, 0.15f}, mat);
+            }
+            const u32 seg = 6;
+            for (u32 k = 0; k < seg; ++k) {
+                const f32 a0 = STRUCT_PI * static_cast<f32>(k) / static_cast<f32>(seg);
+                const f32 a1 = STRUCT_PI * static_cast<f32>(k + 1) / static_cast<f32>(seg);
+                f32 s0, c0, s1, c1;
+                det_sincos(a0, s0, c0);
+                det_sincos(a1, s1, c1);
+                const Vec3 p0 = v3_add(it.p, Vec3{ey.x * c0 * hw, ey.y * c0 * hw,
+                                                 h + s0 * 1.2f});
+                const Vec3 p1 = v3_add(it.p, Vec3{ey.x * c1 * hw, ey.y * c1 * hw,
+                                                 h + s1 * 1.2f});
+                b.set_color((k & 1u) ? pal.accent : pal.tint);
+                emit_beam(b, p0, p1, 0.10f, 0.10f, mat);
+            }
+        } break;
+        case DECOR_SHAPE_KIT_DIVE_DECK: {
+            const f32 dh = it.a;
+            const Vec3 ey = q_rotate(it.q, Vec3{0.0f, 1.0f, 0.0f});
+            b.set_color(col_mul(pal.wood, 0.75f));
+            for (u32 s = 0; s < 2; ++s) {
+                const f32 sgn = s ? 1.0f : -1.0f;
+                for (u32 k = 0; k < 2; ++k) {
+                    const f32 ks = k ? 1.0f : -1.0f;
+                    const Vec3 c = v3_add(it.p, Vec3{ey.x * sgn * 1.6f + ey.y * ks * 1.6f,
+                                                    ey.y * sgn * 1.6f - ey.x * ks * 1.6f,
+                                                    dh * 0.5f});
+                    emit_box(b, c, it.q, Vec3{0.09f, 0.09f, dh * 0.5f}, mat);
+                }
+            }
+            b.set_color(pal.wood);
+            emit_box(b, v3_add(it.p, Vec3{0.0f, 0.0f, dh + 0.08f}), it.q,
+                     Vec3{2.0f, 2.0f, 0.08f}, mat);
+            b.set_color(col_mul(pal.wood, 0.9f));
+            for (u32 s = 0; s < 3; ++s) {
+                const f32 sgn = (s == 0) ? -1.0f : 1.0f;
+                const f32 lat = (s == 2) ? 0.0f : sgn;
+                const Vec3 c = v3_add(it.p, Vec3{ey.x * lat * 2.0f, ey.y * lat * 2.0f,
+                                                dh + 0.55f});
+                emit_box(b, c, it.q, Vec3{lat != 0.0f ? 0.07f : 2.0f,
+                                         lat != 0.0f ? 0.07f : 0.07f, 0.5f}, mat);
+            }
+            // Трап вниз со стороны, обратной трассе.
+            b.set_color(col_mul(pal.wood, 0.8f));
+            emit_beam(b, v3_add(it.p, Vec3{-2.0f, 0.0f, dh}),
+                      v3_add(it.p, Vec3{-3.0f, 0.0f, 0.1f}), 0.10f, 0.5f, mat);
         } break;
         default: {   // DECOR_SHAPE_STRIPE: шахматная разметка старта
             const Vec3 ex = q_rotate(it.q, Vec3{1.0f, 0.0f, 0.0f});
@@ -2034,13 +3052,36 @@ bool anchor_allowed(u8 anchor, const SpaceBounds& space, Vec3 p) {
     }
 }
 
-const char* prop_tier_name(u8 tier) {
-    switch (tier) {
+const char* open_kit_module_name(u16 module) {
+    switch (module) {
+        case KIT_ROCK_FINGER:   return "rock_finger";
+        case KIT_ROCK_MESA:     return "rock_mesa";
+        case KIT_ROCK_ARCH:     return "rock_arch";
+        case KIT_TREE_GIANT:    return "tree_giant";
+        case KIT_ROCK_CLUSTER:  return "rock_cluster";
+        case KIT_BUSH:         return "bush";
+        case KIT_FLAG:         return "flag";
+        case KIT_WINDSOCK:     return "windsock";
+        case KIT_START_ARCH:   return "start_arch";
+        case KIT_DIVE_PLATFORM: return "dive_platform";
+        default:               return "?";
+    }
+}
+
+const char* prop_tier_name(u8 tier) {    switch (tier) {
         case PROP_TIER_HERO:       return "hero";
         case PROP_TIER_SUPPORTING: return "supporting";
         case PROP_TIER_FILLER:     return "filler";
         default:                  return "?";
     }
+}
+
+u32 structures_composition_quota(u8 tier) {
+    return tier < PROP_TIER_COUNT ? STRUCT_COMP_QUOTA[tier] : 0u;
+}
+
+f32 structures_density_at(f32 dist_to_track, u32 sector_density) {
+    return density_at(dist_to_track, sector_density);
 }
 
 const PlacementStats& structures_placement_stats() { return g_pstats; }
@@ -2085,6 +3126,7 @@ u32 structures_hash_verts(const WorldBuilder& builder) {
 // ── Слой [3]: ворота + препятствия ────────────────────────────────────
 void world_gen_structures(WorldBuilder& b, Rng32& rng, Track& track) {
     track.obs_count = 0;
+    const u32 verts0 = b.count;
 
     // [3a] Таксономия v2 (A3-32): класс и вариант кодируются в старшие
     // биты Gate.type, младшие (arch) сохраняются для scene/lap/world_bake.
@@ -2165,6 +3207,7 @@ void world_gen_structures(WorldBuilder& b, Rng32& rng, Track& track) {
 
     // [3c] Препятствия вокруг коридора: движок правил заполняет Track.obs.
     place_obstacles(b, rng, track);
+    g_pstats.structure_verts = b.count - verts0;
 
     // Диагностика таксономии для отчёта/тестов (A3-32).
     for (u32 i = 0; i < track.gate_count && i < GATE_COUNT; ++i) {
@@ -2175,20 +3218,46 @@ void world_gen_structures(WorldBuilder& b, Rng32& rng, Track& track) {
 
 // ── Слой [4]: декорации ──────────────────────────────────────────────
 void world_gen_decorations(WorldBuilder& b, Rng32& rng, const Track& track) {
+    const u32 verts0 = b.count;
     static DecorItem items[DECOR_MAX_ITEMS];
     u32 n = 0;
     u32 per_sector[SECTOR_COUNT] = {0, 0, 0, 0};
     collect_decorations(items, n, per_sector, rng, track);
 
     // Эмиссия группами по материалу: секции builder'а не дробятся.
-    for (u32 kind = 0; kind < 4; ++kind) {
-        const MaterialId mat = world_decor_material(kind);
+    static const MaterialId order[] = {
+        WORLD_MAT_FOLIAGE, WORLD_MAT_WOOD, WORLD_MAT_ROCK, WORLD_MAT_MARKER,
+        WORLD_MAT_METAL, WORLD_MAT_GATE, WORLD_MAT_GATE_FLAG, WORLD_MAT_GROUND};
+    for (u32 m = 0; m < sizeof(order) / sizeof(order[0]); ++m) {
         for (u32 i = 0; i < n; ++i) {
-            if (items[i].kind != kind) continue;
+            if (decor_material(items[i].shape) != order[m]) continue;
             if (b.capacity - b.count < decor_vert_cost(items[i].shape) + 16u) continue;
-            emit_decor(b, items[i], mat);
+            emit_decor(b, items[i], order[m]);
         }
     }
+
+    // A3-41: покрытие кита open_rocks_v1 для отчёта.
+    static_assert(DECOR_RULE_COUNT <= 16, "decor_rule[] в PlacementStats мал");
+    for (u32 i = 0; i < n; ++i) {
+        ++g_pstats.decor_rule[items[i].rule < DECOR_RULE_COUNT ? items[i].rule : 0u];
+        switch (items[i].shape) {
+            case DECOR_SHAPE_KIT_ROCK:       ++g_pstats.kit_modules[KIT_ROCK_CLUSTER]; break;
+            case DECOR_SHAPE_KIT_MESA:       ++g_pstats.kit_modules[KIT_ROCK_MESA]; break;
+            case DECOR_SHAPE_KIT_TREE:       ++g_pstats.kit_modules[KIT_TREE_GIANT]; break;
+            case DECOR_SHAPE_BUSH:           ++g_pstats.kit_modules[KIT_BUSH]; break;
+            case DECOR_SHAPE_KIT_FLAG:       ++g_pstats.kit_modules[KIT_FLAG]; break;
+            case DECOR_SHAPE_KIT_WINDSOCK:   ++g_pstats.kit_modules[KIT_WINDSOCK]; break;
+            case DECOR_SHAPE_KIT_START_ARCH: ++g_pstats.kit_modules[KIT_START_ARCH]; break;
+            case DECOR_SHAPE_KIT_DIVE_DECK:  ++g_pstats.kit_modules[KIT_DIVE_PLATFORM]; break;
+            default: break;
+        }
+    }
+
+    // A3-39: диагностика слоя [4] для отчёта по секторам.
+    g_pstats.decor_items = n;
+    for (u32 s = 0; s < SECTOR_COUNT; ++s)
+        g_pstats.decor_sector[s] = per_sector[s];
+    g_pstats.decor_verts = b.count - verts0;
 }
 
 } // namespace fs

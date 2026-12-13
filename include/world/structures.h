@@ -219,6 +219,47 @@ enum PropTier : u8 {
 };
 const char* prop_tier_name(u8 tier);
 
+// ── A3-39: квоты композиций и маска плотности ─────────────────────────
+// На каждый сектор трассы ровно 1 hero-композиция, 3 supporting и 9 filler
+// (правило 1-3-9). Композиция = якорный кластер: hero задаёт лендмарк,
+// supporting/filler группируют модули вокруг него. Остаток бюджета Track
+// добирается плотностным проходом (только filler): вероятность размещения
+// падает к коридору трассы и растёт к кромке арены, поэтому у трассы
+// остаётся негативное пространство.
+constexpr u32 STRUCT_COMP_QUOTA[PROP_TIER_COUNT] = {1, 3, 9};
+u32 structures_composition_quota(u8 tier);
+
+// Дистанция, на которой плотность достигает максимума, м. Внутри коридора
+// трассы плотность 0; множитель плотности сектора (Sector.density 0..255)
+// масштабирует кривую. Арена open-мира компактная (R ≈ 40–70 м), поэтому
+// полная плотность достигается уже в 16 м от трассы.
+constexpr f32 STRUCT_DENSITY_FULL_M = 16.0f;
+f32 structures_density_at(f32 dist_to_track, u32 sector_density);
+
+// Вариантов одного модуля: минимум 3 (A3-39), у растительности до 5
+// (A3-41: кусты 3–5 вариантов).
+constexpr u32 PROP_MAX_VARIANTS = 5;
+
+// ── A3-41: модульный кит Open Space `open_rocks_v1` ───────────────────
+// Каталог модулей кита (docs/features/world-locations.md §2.1): лендмарки
+// «скала-палец, меса, каменная арка, дерево-гигант», растительность и
+// стартовая инфраструктура. Модуль всегда появляется из правила с якорем и
+// маской; силуэт параметрический, материал — из палитры сектора.
+enum OpenKitModule : u16 {
+    KIT_ROCK_FINGER = 0,   // скала-палец (колонна, ярусная)
+    KIT_ROCK_MESA,        // меса: плато на ярусах обрыва
+    KIT_ROCK_ARCH,        // каменная арка
+    KIT_TREE_GIANT,       // одинокое дерево-гигант
+    KIT_ROCK_CLUSTER,     // гряда камней у хребта
+    KIT_BUSH,             // куст (3–5 вариантов)
+    KIT_FLAG,             // флагшток
+    KIT_WINDSOCK,         // ветроуказатель
+    KIT_START_ARCH,       // стартовая арка
+    KIT_DIVE_PLATFORM,    // площадка для dive с обрыва
+    KIT_MODULE_COUNT
+};
+const char* open_kit_module_name(u16 module);
+
 // Диагностика последнего размещения: сколько объектов дал каждый якорь/
 // уровень и сколько кандидатов отсеяно какой маской.
 struct PlacementStats {
@@ -232,18 +273,36 @@ struct PlacementStats {
     u32 rejected_arena;      // за ареной или в стартовой зоне
     u32 rejected_mask;       // точка вне маски/границ анкера
     u32 rejected_budget;    // вершины/лимит Track
+    u32 rejected_density;    // A3-39: маска плотности (шум у трассы)
     u32 anchors;             // всего якорных слотов
     u32 clusters;            // композиций hero/supporting/filler
+    // A3-39: квоты 1-3-9 по секторам (композиции, а не отдельные объекты).
+    u32 comp_placed[SECTOR_COUNT][PROP_TIER_COUNT];
+    u32 placed_sector[SECTOR_COUNT];
+    u32 variants[OBSTACLE_ARCHETYPES][PROP_MAX_VARIANTS];
+    // A3-39/A3-41: покрытие и негативное пространство.
+    u32 structure_verts;     // вершин эмитировано слоем [3]
+    u32 decor_verts;         // вершин эмитировано слоем [4]
+    // A3-41: покрытие кита open_rocks_v1 и декораций.
+    u32 kit_modules[KIT_MODULE_COUNT];
+    u32 decor_items;         // декораций размещено
+    u32 decor_sector[SECTOR_COUNT];
+    u32 decor_rule[16];      // по DecorRule слоя [4] (см. structures.cpp)
+    f32 negative_space;      // доля площади арены без объектов (0..1)
+    f32 quiet_near_track;    // доля 20-м полосы вдоль трассы без объектов
     u32 hash;                // FNV-1a по (rule, anchor, tier, type)
 };
 const PlacementStats& structures_placement_stats();
 
-// Журнал размещения [3]: на каждый Obstacle.id записаны правило, якорь и
-// уровень иерархии. count = число размещённых препятствий в последнем мире.
+// Журнал размещения [3]: на каждый Obstacle.id записаны правило, якорь,
+// уровень иерархии и вариант модуля. count = число размещённых препятствий
+// в последнем мире.
 struct PropPlacement {
     u8 rule;    // PropTier + 1 (0 = слот не размещён)
     u8 anchor;  // PropAnchor
     u8 tier;    // PropTier
+    u8 variant; // A3-39: вариант модуля (0..PROP_MAX_VARIANTS-1)
+    u8 sector;  // A3-39: сектор палитры (для отчёта и группировки эмиссии)
 };
 const PropPlacement* structures_placement_log(u32& count);
 
