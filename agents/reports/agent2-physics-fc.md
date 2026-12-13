@@ -242,3 +242,6 @@ test_ground_effect: PASS
 **Сборка/тесты:** `.\scripts\build_native.ps1` → exit 0, **ctest 21/21 passed**
 (включая `test_ground_effect`, регрессии `test_physics`, `test_bounce`, `test_dynamic`,
 `test_integration`, `test_ground_penetration`). WASM не трогал (задача не касается web/wasm).
+
+**PR:** [#11](https://github.com/kotik-1337/fpv_sim/pull/11) — `A2-01: physics: ground effect`.
+Ветка: `agent/agent2-physics-fc/A2-01-ground-effect`. Мерж в `main` — решение оркестратора.
