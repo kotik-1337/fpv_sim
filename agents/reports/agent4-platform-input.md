@@ -318,3 +318,4 @@ Hot reload, проверенный прогоном `--loc=watch.loc --loc-watch
   `src/platform/hid_hotplug.cpp` (новый), `src/platform/hid_win.cpp`, `src/platform/hid_linux.cpp`,
   `src/platform/hid_web.cpp`, `src/sim/loop.cpp`, `web/shell.html`, `tests/test_hid.cpp`, этот отчёт.
 - **Ветка:** `agent/agent4-platform-input/A4-15-hotplug-devices`.
+- **PR:** #54 — https://github.com/kotik-1337/fpv_sim/pull/54 (не мержить: решение оркестратора).
