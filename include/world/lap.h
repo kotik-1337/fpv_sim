@@ -1,6 +1,7 @@
 #pragma once
 #include "core/types.h"
 #include "world/track.h"
+#include "world/texture_gen.h"   // A3-34: GateState и палитра состояний
 
 namespace fs {
 
@@ -53,17 +54,10 @@ LapInfo lap_info();
 u32 lap_split_for_gate(u32 gate, u32 gate_count);
 
 // ── A3-37: индикация ворот (FSM) ──────────────────────────────────────
-// LOCKED - ещё не пройдены в этом круге; NEXT - ожидаемые; PASSED - пройдены;
-// WRONG - кратковременная вспышка обратного пролёта; FINISH - старт/финиш,
-// когда все остальные ворота круга уже пройдены.
-enum GateState : u8 {
-    GATE_STATE_LOCKED = 0,
-    GATE_STATE_NEXT,
-    GATE_STATE_PASSED,
-    GATE_STATE_WRONG,
-    GATE_STATE_FINISH,
-    GATE_STATE_COUNT
-};
+// Состояния и цвета - A3-34 (world/texture_gen.h): LOCKED - ещё не пройдены в
+// этом круге; NEXT - ожидаемые; PASSED - пройдены; WRONG - кратковременная
+// вспышка обратного пролёта; FINISH - старт/финиш, когда все остальные ворота
+// круга уже пройдены.
 const char* gate_state_name(u8 state);
 
 // Индикация одних ворот: состояние, сторона подлёта (для NEXT), яркость

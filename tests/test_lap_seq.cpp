@@ -156,6 +156,8 @@ int main() {
     CHECK(lap_info().best_s == keep_best);
 
     // ── A3-37: FSM индикации ──────────────────────────────────────
+    // A3-34: LED-материал состояний эмиссивный (цвет состояния - вершина).
+    CHECK(material_is_emissive(gate_state_material(GATE_STATE_NEXT)));
     lap_init(g_track);
     start_at(Vec3{0, -1, 2});
     CHECK(lap_gate_indicator(0).state == GATE_STATE_NEXT);

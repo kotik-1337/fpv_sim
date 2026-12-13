@@ -226,18 +226,26 @@ const char* gate_state_name(u8 state) {
     }
 }
 
+// A3-34: цвет состояния из общей палитры (0..255 для HUD/оверлея).
+void set_ind_color(GateIndicator& o, GateState st) {
+    const Vec3 c = gate_state_color(st);
+    o.r = static_cast<u8>(clampf(c.x, 0.0f, 1.0f) * 255.0f + 0.5f);
+    o.g = static_cast<u8>(clampf(c.y, 0.0f, 1.0f) * 255.0f + 0.5f);
+    o.b = static_cast<u8>(clampf(c.z, 0.0f, 1.0f) * 255.0f + 0.5f);
+}
+
 GateIndicator lap_gate_indicator(u32 gate) {
     GateIndicator o;
     o.state = GATE_STATE_LOCKED;
     o.approach = true;
     o.glow = 0.25f;
-    o.r = 70; o.g = 90; o.b = 110;       // LOCKED: тусклый сине-серый
+    set_ind_color(o, GATE_STATE_LOCKED);
     if (gate >= g_gate_count) return o;
 
     if (gate == g_pass.next) {
         if (g_running && gate == 0) {
             o.state = GATE_STATE_FINISH;
-            o.r = 255; o.g = 240; o.b = 120;   // FINISH: ярче остальных
+            set_ind_color(o, GATE_STATE_FINISH);
             o.glow = 1.0f;
         } else {
             o.state = GATE_STATE_NEXT;
@@ -245,8 +253,8 @@ GateIndicator lap_gate_indicator(u32 gate) {
             const Vec3 n = q_rotate(g.q, Vec3{0.0f, 1.0f, 0.0f});
             const f32 da = v3_dot(n, v3_sub(g_last_pos, g.p));
             o.approach = da < 0.0f;            // с правильной стороны
-            if (o.approach) { o.r = 40; o.g = 230; o.b = 90; }
-            else            { o.r = 230; o.g = 50; o.b = 40; }
+            // С обратной стороны NEXT красный (цвет WRONG из палитры A3-34).
+            set_ind_color(o, o.approach ? GATE_STATE_NEXT : GATE_STATE_WRONG);
             const f32 pulse = 0.7f + 0.3f * std::sin(2.0f * PI_F * g_anim_s);  // 1 Гц
             const f32 dist = v3_len(v3_sub(g_last_pos, g.p));
             const f32 near_k = clampf(1.0f - dist / 40.0f, 0.35f, 1.0f);
@@ -254,7 +262,7 @@ GateIndicator lap_gate_indicator(u32 gate) {
         }
     } else if (g_gate_passed[gate]) {
         o.state = GATE_STATE_PASSED;
-        o.r = 80; o.g = 160; o.b = 100;        // PASSED: приглушённый зелёный
+        set_ind_color(o, GATE_STATE_PASSED);
         o.glow = 0.3f;
     }
 
@@ -262,13 +270,13 @@ GateIndicator lap_gate_indicator(u32 gate) {
     if (g_flash_s > 0.0f && g_flash_gate == gate) {
         if (g_flash_kind == GATE_PASS_BACKWARD) {
             o.state = GATE_STATE_WRONG;
-            o.r = 255; o.g = 40; o.b = 30;
+            set_ind_color(o, GATE_STATE_WRONG);
             o.glow = g_flash_s / FLASH_WRONG_S;
         } else {
             const f32 age = FLASH_PASS_S - g_flash_s;
             o.glow = g_flash_s / FLASH_PASS_S;
             if (age < 0.1f) { o.r = 255; o.g = 255; o.b = 255; }   // белая 100 мс
-            else            { o.r = 80;  o.g = 255; o.b = 120; }   // зелёная 150 мс
+            else            { set_ind_color(o, GATE_STATE_NEXT); } // зелёная 150 мс
         }
     }
     return o;

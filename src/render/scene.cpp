@@ -264,13 +264,15 @@ bool render_init(const Track& track) {
     // A3-37: ресурсы индикации ворот - квады цветов состояний (эмиссивная
     // палитра A3-34) и белая 1x1 текстура.
     {
-        static const Vec3 cols[IND_SLOT_COUNT] = {
-            {0.16f, 0.90f, 0.35f},   // NEXT: правильная сторона
-            {0.90f, 0.20f, 0.16f},   // NEXT: обратная сторона
-            {1.00f, 0.94f, 0.47f},   // FINISH
-            {0.31f, 0.63f, 0.39f},   // PASSED
-            {1.00f, 1.00f, 1.00f},   // вспышка PASS
-            {1.00f, 0.16f, 0.12f}    // вспышка WRONG
+        // A3-34: цвета состояний из общей палитры (не зависят от сектора);
+        // вспышка PASS - белый.
+        const Vec3 cols[IND_SLOT_COUNT] = {
+            gate_state_color(GATE_STATE_NEXT),    // NEXT: правильная сторона
+            gate_state_color(GATE_STATE_WRONG),   // NEXT: обратная сторона
+            gate_state_color(GATE_STATE_FINISH),
+            gate_state_color(GATE_STATE_PASSED),
+            Vec3{1.00f, 1.00f, 1.00f},             // вспышка PASS
+            gate_state_color(GATE_STATE_WRONG)    // вспышка WRONG
         };
         for (u32 i = 0; i < IND_SLOT_COUNT; ++i) make_ind_quad(i, cols[i]);
         const u8 white[4] = {255, 255, 255, 255};
