@@ -136,4 +136,7 @@
 - Изменённые файлы: `src/world/track_layout.cpp`, `tests/test_spawn.cpp` (новый),
   `agents/reports/agent3a-world-terrain.md`.
 - Сборка: `.\scripts\build_native.ps1` → exit 0; ctest **24/24 passed**.
-- Коммит: `A3-16: world: fix spawn height on track surface`.
+- Коммит: `A3-16: world: fix spawn height on track surface` (66c945b).
+- PR: [#27](https://github.com/kotik-1337/fpv_sim/pull/27)
+  `A3-16: world: fix spawn height on track surface` (создан через
+  `C:\Program Files\GitHub CLI\gh.exe`; не смержен).
