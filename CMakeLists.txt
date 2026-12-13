@@ -54,6 +54,9 @@ else()
       COMMAND ${CMAKE_COMMAND} -E copy_if_different
         "${FS_SDL2_ROOT}/bin/SDL2.dll" "$<TARGET_FILE_DIR:ace>")
   endif()
+  if(WIN32)
+    target_link_libraries(ace hid setupapi)   # A4-09: Win32 HID API
+  endif()
   target_link_libraries(ace m)
 endif()
 
@@ -69,6 +72,9 @@ foreach(t ${TESTS})
   if(FS_WITH_SDL2)
     target_include_directories(${n} PRIVATE ${SDL2_INCLUDE_DIR})
     target_link_libraries(${n} ${SDL2_LIBRARY} opengl32)
+  endif()
+  if(WIN32)
+    target_link_libraries(${n} hid setupapi)   # A4-09: Win32 HID API
   endif()
   add_test(NAME ${n} COMMAND ${n})
 endforeach()
