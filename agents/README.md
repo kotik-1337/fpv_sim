@@ -13,7 +13,10 @@
 | 3 | `agent3_render_world.md` | `include/render`, `src/render`, `include/world`, `src/world`, `window_sdl.cpp` |
 | 3a | `agent3a-world-terrain.md` | мир: макро-грамматика трассы, секторы, рельеф/heightfield |
 | 3b | `agent3b-world-content.md` | мир: архетипы ворот/препятствий, декорации, палитры, процедурные текстуры/atlas |
-| 3c | `agent3c-world-bake.md` | мир: общий builder-интерфейс, сборка слоёв, merged VBO, запекание коллизий, бюджеты/FPS |
+| 3c | `agent3c-world-bake.md` | мир: общий builder-интерфейс, сборка слоёв, оркестратор `world_generate` |
+| 3d | `agent3d-world-terrain.md` | мир: heightfield-террейн, domain warp, секторные высоты, `world_height_at` |
+| 3e | `agent3e-world-textures.md` | мир: процедурный texture atlas, material ID, мипмапы, палитра секторов |
+| 3f | `agent3f-world-collision.md` | мир: merged VBO, запекание коллизий, детерминизм-hash, бюджеты/FPS |
 | 4 | `agent4_platform_input.md` | `platform/hid.h`, `input_emulator`, `timers`, `sim/loop.cpp` (ввод), `scripts/`, `web/` |
 | 5 | `agent5_audio_ui.md` | `include/audio`, `src/audio`, `ui/`, HUD-текст (координация с агентом 3), `README.md` (инструкции пилоту) |
 | 6 | `agent6_qa.md` | `tests/`, `audit/`, `HANDOFF.md`, `IMPLEMENTATION_LOG.md`, `BLOCKED.md` |
