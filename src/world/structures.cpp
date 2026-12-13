@@ -545,6 +545,40 @@ void emit_gate_ladder(WorldBuilder& b, const Gate& g, const GateClassSpec& s,
     (void)variant;
 }
 
+// A3-34: LED-полоса ворот. Эмиссия непрозрачная (без blend): эмиссивный
+// тайл атласа (gate_state_material) + предкомпенсированный вершинный цвет
+// состояния (gate_state_vertex_color), не зависящий от u_light и палитры.
+// Вызывается отдельной фазой после всех рам: LED всех ворот идут подряд
+// одним материалом = одна секция = один draw call.
+constexpr u32 GATE_LED_BOXES = 3;                      // верх + две стойки
+constexpr u32 GATE_LED_VERTS = GATE_LED_BOXES * 36u;   // box = 6 граней × 6 вершин
+
+void emit_gate_led(WorldBuilder& b, const Gate& g, const GateClassSpec& s,
+                   GateState state) {
+    if (gate_type_class(g.type) == GATE_CLASS_CHECK) return;   // невидимый
+    // Наклонные классы эмитятся с тем же наклоном, что и рама (см. emit_gate_v2).
+    Gate gt = g;
+    if (gate_type_class(g.type) == GATE_CLASS_DIVE)
+        gt.q = q_mul(g.q, det_axis_angle(Vec3{1.0f, 0.0f, 0.0f}, -0.52f));
+    else if (gate_type_class(g.type) == GATE_CLASS_LAUNCH)
+        gt.q = q_mul(g.q, det_axis_angle(Vec3{1.0f, 0.0f, 0.0f}, 1.05f));
+
+    const GateFrame f = gate_frame(gt);
+    const MaterialId mat = gate_state_material(state);
+    const f32 th = s.thickness;
+    b.set_color(gate_state_vertex_color(state));
+    // Верхняя LED-перекладина.
+    emit_box(b, gate_pt(f, 0.0f, 0.0f, gt.p.z + s.half_h), gt.q,
+             Vec3{s.half_w, th * 1.15f, th * 0.55f}, mat);
+    // Вертикальные LED-полосы по стойкам (внутри проёма на 0.72 ширины).
+    const f32 hz = s.half_h * 0.5f;
+    for (u32 side = 0; side < 2; ++side) {
+        const f32 sgn = side ? 1.0f : -1.0f;
+        emit_box(b, gate_pt(f, sgn * s.half_w * 0.72f, 0.0f, gt.p.z + hz), gt.q,
+                 Vec3{th * 0.55f, th * 0.9f, hz}, mat);
+    }
+}
+
 // Диспетчер v2: класс из старших битов type.
 void emit_gate_v2(WorldBuilder& b, const Gate& g, const GateClassSpec& s,
                   MaterialId mat, const Palette& pal, bool finish) {
@@ -1796,6 +1830,16 @@ void world_gen_structures(WorldBuilder& b, Rng32& rng, Track& track) {
             const Palette pal = palette_at(arch);
             emit_gate_legacy(b, g, arch, world_gate_material(arch), pal, i == 0);
         }
+    }
+
+    // [3b-LED] A3-34: LED-полосы всех ворот одной фазой после рам: единый
+    // эмиссивный материал → одна секция (draw call), порядок = индексы
+    // Track.gate. Базовое состояние LOCKED; FSM A3-37 (Agent 3) переключает
+    // цвета по таблице gate_state_color().
+    for (u32 i = 0; i < track.gate_count && i < GATE_COUNT; ++i) {
+        const Gate& g = track.gate[i];
+        if (b.capacity - b.count < GATE_LED_VERTS + 16u) continue;
+        emit_gate_led(b, g, gate_class_spec(g.type), GATE_STATE_LOCKED);
     }
 
     // [3c] Препятствия вокруг коридора: движок правил заполняет Track.obs.
