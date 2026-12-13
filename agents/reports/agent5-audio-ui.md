@@ -58,3 +58,21 @@
   canvas чистится `memset` каждый кадр; HUD рисуется после post-pass.
 - Полная native-сборка: 38/38 ctest зелёные.
 
+## [DONE]
+
+- **Native:** `.\scripts\build_native.ps1` → exit 0, 100% tests passed (38/38),
+  включая `test_audio`, `test_ui`, регрессии `test_bounce`, `test_dynamic`,
+  `test_integration`.
+- **WASM:** `.\scripts\build_wasm.ps1` → exit 0, `web/ace.wasm` 688.5 KB.
+- **Браузер:** http://127.0.0.1:8765/index.html открывается (60 Гц, vsync),
+  `#status` = "Running (60 Гц, vsync)"; в консоли нет JS-ошибок (только
+  stderr-логи sim: тайминги генерации мира, их Emscripten пишет в console.error).
+  HUD-скриншот с воротами снят: `GATE n/N NEXT ^ 24M` цветом FSM, время круга.
+- **Ограничение проверки:** меню в WASM открывается только клавишами
+  Esc/Tab, а автоматизированный ввод браузера не доходит до SDL keyboard
+  state (Space тоже не меняет ARMED в заголовке), поэтому отдельный скриншот
+  пункта `GATE SOUND` не приложен. Пункт покрыт `test_ui` (фокус-порядок
+  сдвинут на новый пункт) и `test_audio` (цикл режимов NONE→SWOOSH→PING).
+- Ветка `agent/agent5-audio-ui/A5-23-24-gate-feedback`, коммиты `25c1d7c`
+  (A5-23) и `dc7e1f1` (A5-24).
+
