@@ -19,7 +19,7 @@
 | Готово | TASK-00…11a, TASK-13, TASK-14a, HUD/телеметрия, autotune F4, P0/P1 аудита (кроме BUG-11) |
 | Частично | TASK-12 (тени/MB/пост), TASK-15 (replay/PID-tune), TASK-16 (§8.3), BUG-11, A3-01/02, A5-04/07 |
 | В работе | A9-01 yaw inertia (P0) |
-| Следующее | A9-02 UI+мышь → A9-05 полноценный UI + калибровка пульта → A9-03 реальный пульт → A9-04 PID/rates UI; ground effect; тесты аудита |
+| Следующее | A9-02 UI+мышь → A9-05 полноценный UI + калибровка пульта → A9-06 камера FOV/tilt → A9-03 реальный пульт → A9-04 PID/rates UI; ground effect; тесты аудита |
 | Позже / гейт | TASK-17…20 (профили, payload/CG, редактор, blackbox) |
 | Тесты | 16/17 `ctest` (native): `tests/test_yaw_inertia.cpp` (A6-09) КРАСНЫЙ до фикса A2-08, остальные 16 зелёные; WASM ~435 КБ |
 
@@ -58,6 +58,8 @@
 | A8-05 | Спека TASK-17+ | ★★ | L | A8 | `docs/features/drone-profiles.md` | P3 / DONE |
 | A8-08 | Триаж P0/P1 аудита | ★★★ | L | A8 | раздел 5 этого документа | P1 / DONE |
 | A8-09 | Занести A9-01 в бэклог как P0 | ★★★ | L | A8 | строка A9-01 с DoD и владельцем | P0 / DONE |
+| A8-11 | Занести A9-05 (полноценный UI + калибровка пульта) в бэклог | ★★★ | L | A8 | раздел 4.12 с DoD и владельцами | P1 / DONE (PR #7) |
+| A8-12 | Спека камеры: эпик A9-06 (FOV/tilt) с подзадачами | ★★ | L | A8 | `docs/features/camera-fov.md` + раздел 4.13 | P2 / DONE |
 
 ---
 
@@ -68,7 +70,7 @@
 | TASK-12 | Тени, motion blur, пост, динамическое разрешение | ★★ | M | A3 | Сделано (`fad0b3d`): blob shadow, feedback motion blur, fullscreen post-pass. Осталось: projected decals + baked AO (A3-01), radial taps + vignette/CA (A3-02), динамическое разрешение (A3-03) | P2 / PARTIAL |
 | TASK-15 | HUD / телеметрия / replay | ★★★ | M | A1/A5/A6 | Сделано: HUD, телеметрия Vbat/SOC/RPM/скорость/углы. Осталось: replay (`TASK-15r`), live PID-tune через UI (A5-12), lap timer (A3-06) | P2 / PARTIAL |
 | TASK-16 | WASM-сборка и финальная оптимизация | ★★★ | H | A6/A8 | WASM собирается и работает. Осталось: все чекбоксы §8.3 (`TASK-16a`) → зависит от TASK-12/14/15 | P1 / PARTIAL |
-| BUG-11 | Resize-aware projection aspect | ★★ | M | A3 | `glViewport` уже динамический; projection и HUD-ortho жёстко 1280×720 | P1 / PARTIAL → A3-04 |
+| BUG-11 | Resize-aware projection aspect | ★★ | M | A3 | `glViewport` уже динамический; projection и HUD-ortho жёстко 1280×720 | P1 / PARTIAL → A3-04 (aspect-часть войдёт в A3-14) |
 
 ---
 
@@ -142,7 +144,7 @@
 | A3-01 | Projected decals + baked AO (blob shadow уже готов) | ★★ | M | A3 | ≤ 3 draw call'а, FPS не падает | P2 / NEXT (PARTIAL) |
 | A3-02 | Radial taps + vignette/CA (feedback MB и post-pass готовы) | ★★ | M | A3 | скриншот WASM, 60 FPS | P2 / NEXT (PARTIAL) |
 | A3-03 | Динамическое разрешение: FBO scale 0.7…1.0 по frame time | ★★ | M | A3 | scale не ниже 0.70; тест на нагрузке | P2 / NEXT |
-| A3-04 | Resize-aware projection aspect (BUG-11) | ★★ | M | A3 | нет растяжения при resize | P1 / NEXT |
+| A3-04 | Resize-aware projection aspect (BUG-11) | ★★ | M | A3 | нет растяжения при resize | P1 / NEXT (aspect войдёт в A3-14) |
 | A5-05 | WASM WebAudio fallback (жест пользователя) | ★★ | M | A5 | Chrome без ошибок | P2 / NEXT |
 | A5-04 | Замер CPU аудио < 2% и underruns==0 (SDL audio готов) | ★★ | L | A5 | цифра в `IMPLEMENTATION_LOG.md` | P2 / NEXT (PARTIAL) |
 | TASK-15r | Replay: `seed + timeline` → детерминированный прогон | ★★ | M | A1/A6 | replay-хэш = хэш оригинала | P2 / NEXT |
@@ -234,6 +236,23 @@ A5-15 расширяет существующие A5-10/A5-11, не дублир
 | A6-13 | Тесты UI-навигации и калибровки без рендера: стек экранов, фокус, min/max/center, deadband | ★★ | M | A6 | зелёные `test_ui`/`test_calibration` | P2 / NEXT |
 
 Зависимости: A5-14 → A5-15/A5-16; A5-15 требует A4-09/A4-10 и A5-11; A3-12 параллельно A5-14; A6-13 после A5-14/A5-15.
+
+## 4.13. A9-06 (P2; aspect-часть P1) — Камера: FOV и угол наклона
+
+Как в Velocidrone/Liftoff/DRL: пользователь настраивает FOV и наклон камеры, значения переживают перезапуск.
+Сейчас `src/render/scene.cpp` жёстко зашивает `mat4_perspective(95°, 1280/720, 0.04, 400)`.
+Владелец: A3 (рендер). Со-владельцы: A5 (UI), A2 (config), A4 (input), A6 (тесты). Приёмка: A9. Спека: `docs/features/camera-fov.md`.
+
+| ID | Название | Ценность | Риск | Owner | DoD | Приоритет/статус |
+|---|---|---|---|---|---|---|
+| A3-14 | FOV как параметр рендера (60…120°, дефолт 95°), aspect = размер окна (объединяет A3-04/BUG-11), tilt 0…45° в view-матрице, near/far | ★★ | M | A3 | скриншоты FOV 60/95/120° и tilt 0/20/40°; нет растяжения при resize; HUD не искажается | P1 / NEXT (aspect-часть = BUG-11) |
+| A5-17 | Экран «Camera» в UI: слайдеры FOV/tilt, пресеты Cinematic/Normal/Racing, Reset, live-предпросмотр значений; встраивается в A5-14 | ★★ | L | A5 | значения меняют картинку сразу; пресеты и Reset работают мышью | P2 / NEXT (после A5-14) |
+| A2-12 | Хранение FOV/tilt/offset камеры в профиле дрона или sim-конфиге, валидация диапазонов, дефолты, сохранение между запусками | ★★ | L | A2 | clamp 60…120° и 0…45°; значения переживают перезапуск (совместно с A5-11) | P2 / NEXT |
+| A4-11 | Горячие клавиши FOV +/- и tilt (PageUp/PageDown, Home/End) + колесо мыши в экране «Camera» | ★ | L | A4 | клавиши меняют значение на шаг 1°; колесо работает в UI | P3 / NEXT |
+| A6-14 | Тесты: FOV→матрица проекции, clamp диапазонов, round-trip сохранения, отсутствие регрессии `test_track`/`test_integration` | ★★ | L | A6 | все тесты зелёные; старые не сломаны | P2 / NEXT |
+| A9-06a | Ручная приёмка native+WASM скриншотами (FOV 60/95/120°, tilt 0/20/40°, resize) | ★★ | L | A9 | скриншоты приложены к PR; расхождений нет | P2 / NEXT |
+
+Зависимости: A5-17 требует A5-14 (UI shell); A2-12 сохраняет совместно с A5-11; A3-14 закрывает aspect-часть BUG-11/A3-04; A6-14 после A3-14/A2-12; A9-06a после A3-14/A5-17/A2-12.
 
 ---
 
