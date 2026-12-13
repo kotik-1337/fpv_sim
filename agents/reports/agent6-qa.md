@@ -1,5 +1,94 @@
 # Agent 6 (QA) — отчёт
 
+## A6-15: приёмочные тесты процедурного мира (A9-07)
+
+Ветка: `agent/agent6-qa/A6-15-world-tests` (worktree `docs-ui`, от `origin/main` `1e1d2c2`).
+
+### [PLAN]
+- Добавить `tests/test_world.cpp` (CMake подхватывает `tests/test_*.cpp`), `test_track` не трогать:
+  его проверки `track_generate`/`track_collision` относятся к легаси-пути.
+- Детерминизм: два `world_generate(0xC0FFEE, ...)` → равный FNV-1a по байтам `Track`,
+  равные `WorldBaked::hash` (merged VBO), `collision_hash` и `collision_tris`.
+- Полнота: `gate_count == GATE_COUNT`, `obs_count == OBSTACLE_COUNT`,
+  `sector_count == SECTOR_COUNT`, радиусы секторов > 0.
+- Конечность: все позиции/кватернионы конечны (нет NaN/Inf), кватернионы нормированы.
+- Коллизии: `world_bake_collision()` не пуст; `sphere_sweep` от спавна вниз попадает в
+  террейн; для первых 20 препятствий свип вдоль локальных осей OBB даёт попадание с их id.
+- Террейн: `world_height_at` конечен на сетке и в коридоре, коридор у трассы плоский
+  (допуск), `terrain_hash` стабилен между вызовами.
+- Атлас: `world_atlas_rgba() != nullptr`, размер 1024, 11 мипмапов, размеры строго
+  уменьшаются (1024→…→1), `world_atlas_mip(11) == nullptr`; `world_gen_textures` бит-в-бит
+  детерминирован (два вызова с одним seed → одинаковый хэш).
+- Сборка `.\scripts\build_native.ps1`, ctest 23/23, отчёт, push, PR через
+  `C:\Program Files\GitHub CLI\gh.exe`.
+
+### [PROGRESS]
+- Добавлен `tests/test_world.cpp`; `test_track.cpp` не тронут (его проверки
+  `track_generate`/`track_collision` относятся к легаси-пути).
+- Покрытие нового теста:
+  - **детерминизм:** FNV-1a по сырым байтам `Track` и по полям, `WorldBaked::hash`,
+    `collision_hash`, `collision_tris`, `terrain_hash` совпадают у двух
+    `world_generate(0xC0FFEE, ...)`; другой seed → другой хэш `Track`;
+  - **полнота:** `gate_count == GATE_COUNT`, `obs_count == OBSTACLE_COUNT`,
+    `sector_count == SECTOR_COUNT`, `Obstacle.id == i`, радиусы секторов > 0;
+  - **конечность:** все позиции/полуразмеры конечны, все кватернионы конечны и
+    нормированы (|q|−1 ≤ 1e-3), у препятствий `half > 0`;
+  - **контракт [6]:** `WorldBaked::ok`, `non_finite == 0`, `collision_failures == 0`,
+    `draw_calls <= MAX_DRAW_CALLS`, коллизия не пуста и совпадает с
+    `CollisionWorld::triangle_count()`;
+  - **коллизии:** свип от спавна вниз попадает в террейн (`WORLD_COL_ID_TERRAIN`);
+    первые 20 препятствий ловятся свипом вдоль трёх локальных осей OBB и дают
+    именно свой `WORLD_COL_ID_OBSTACLE + id`;
+  - **террейн:** `world_height_at` конечен и в `[0, TERRAIN_HEIGHT_MAX]` на сетке
+    8 м; коридор трассы плоский (256 точек `track_layout_at`, max = 0.000 м);
+    `terrain_hash` стабилен между вызовами;
+  - **атлас:** `world_atlas_rgba() != nullptr`, размер 1024, 11 мипмапов
+    1024→…→1 строго убывают, `mip(11) == nullptr`; два повторных
+    `world_gen_textures` с тем же seed дают тот же хэш всей цепочки мипмапов;
+  - **бюджет:** `world_generate` ~110 мс < 500 мс (`WORLD_GEN_BUDGET_MS`, ТЗ §2.6).
+
+### Результат прогона (DEFAULT_SEED)
+```
+world: gen=110308 us | gates=100 obs=400 sectors=4 | verts=180336 draw=12
+coll=7248 (terrain 2048 obs 4800 gate 400) buried=6 skipped=0/0
+top-blocked=6 (terrain 6) | heights 0.00..25.00 corridor 0.000
+spawn z=2.49 ground=0.00
+```
+Время по слоям: layout 3 мс, terrain 19 мс, structures 24 мс, decorations 0.3 мс,
+textures 38 мс, bake 18 мс; draw calls 12 ≤ 40, вершины 180336 ≤ `MAX_VERTS`.
+
+### Найденные проблемы мира
+1. **Buried obstacles (6 из 400):** верх OBB перекрыт коллизионной геометрией
+   террейна (диагностика теста: все 6 блокируются именно террейном). Причина —
+   коллизионная сетка прорежена `TERRAIN_COLLISION_STEP = 4` (квад 8 м) против
+   визуального меша 2 м: интерполированные треугольники коллизии проходят выше
+   OBB. Bake не считает это ошибкой (альтернативные зонды находят препятствие),
+   но дрон встретит «невидимую» землю раньше препятствия. Адресат:
+   A3f (world_collision) / A3d (terrain).
+2. **Расхождение визуального и коллизионного террейна 4×** (2 м vs 8 м) —
+   осознанный бюджет `MAX_TRIS` (2048 + 4800 + 400 = 7248 из 8192), но на
+   склонах это даёт парение/проникновение над видимой поверхностью. Стоит
+   зафиксировать как известный трейд-офф в HANDOFF/ТЗ.
+3. **Высота спавна:** `spawn.z = 2.49` при земле `0.00` на плоской стартовой
+   площадке — спавн берётся с гоночной линии + 0.5 м, а не с поверхности
+   террейна. Приёмка `docs/features/world-generation.md` требует «спавн на
+   поверхности»: расхождение, если старт в воздухе не задуман. Адресат:
+   A3a (track_layout) / A3.
+4. **Интеграция в рантайм:** `sim_run` всё ещё использует легаси
+   `track_generate` + `track_collision` и `phys_reset(Vec3{0,0,1})`
+   (`src/sim/loop.cpp:216-218,237`); новый мир, коллизия [6] и `track.spawn`
+   не подключены. За пределами A6-15, но HANDOFF должен это отражать.
+
+### [DONE]
+- Изменённые файлы: `tests/test_world.cpp` (новый), `agents/reports/agent6-qa.md`.
+- Сборка: `.\scripts\build_native.ps1` → exit 0; ctest **23/23 passed**
+  (`test_world` 0.45 с). Регрессии `test_bounce`, `test_dynamic`, `test_integration`,
+  `test_physics`, `test_track` зелёные.
+- Ветка: `agent/agent6-qa/A6-15-world-tests`; коммит `A6-15: qa: world generation tests`.
+- PR: [#25](https://github.com/kotik-1337/fpv_sim/pull/25)
+  `A6-15: qa: world generation acceptance tests` (создан через
+  `C:\Program Files\GitHub CLI\gh.exe`; не смержен).
+
 ## A6-09: регрессия инерции yaw после возврата стика в центр (A9-01)
 
 Ветка: `agent/agent6-qa/A6-09-yaw-inertia-test`
