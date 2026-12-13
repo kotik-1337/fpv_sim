@@ -1,4 +1,4 @@
-#Requires -Version 5.1
+﻿#Requires -Version 5.1
 # Все доступные на этой машине таргеты: Windows + WASM; Linux — при наличии WSL-дистрибутива.
 param([switch]$Clean)
 
