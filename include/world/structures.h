@@ -82,6 +82,21 @@ enum GateMask : u8 {
     GATE_MASK_MULTI_RECT   // несколько прямоугольных проёмов (ladder)
 };
 
+// ── A3-56: раскладка ladder-ворот (одна на геометрию и хит-маску) ──────
+// Проёмы симметричны Gate.p: центры k·pitch, k = −1..1. Шаг проёмов:
+// номинальный проём 2·half_h плюс зазор LADDER_PITCH_GAP. Хит-зона
+// MULTI_RECT получает полуразмеры с запасом на винты дрона
+// (half_h + GATE_PASS_DRONE_MARGIN добавляется в gate_pass_segment),
+// поэтому перекладина занимает ровно промежуток между хит-зонами
+// соседних проёмов: полувысота по Z = pitch/2 − (half_h + margin).
+// margin передаётся параметром: structures.h не зависит от gate_pass.h
+// (GATE_PASS_DRONE_MARGIN объявлен там).
+constexpr f32 LADDER_PITCH_GAP = 0.25f;
+inline f32 ladder_pitch(f32 half_h) { return 2.0f * half_h + LADDER_PITCH_GAP; }
+inline f32 ladder_crossbar_half(f32 half_h, f32 margin) {
+    return 0.5f * ladder_pitch(half_h) - (half_h + margin);
+}
+
 // Полное описание класса: размеры проёма (half_w/half_h), толщина профиля,
 // маска хит-зоны, материал рамы и признак эмиссии (A3-34: яркий vertex
 // color, не зависящий от освещения).

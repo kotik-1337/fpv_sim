@@ -8,9 +8,6 @@ namespace fs {
 
 namespace {
 
-// Шаг между центрами проёмов ladder (совпадает с emit_gate_ladder: 2·half_h+0.25).
-f32 ladder_step(f32 half_h) { return 2.0f * half_h + 0.25f; }
-
 // A3-55: общий скан swept-сегмента. all == false - прежний контракт
 // «не более одного ворот за шаг» (gate_pass_update), all == true - все
 // пересечения в порядке трассы (gate_pass_update_all).
@@ -90,16 +87,16 @@ bool gate_aperture(u8 mask, f32 u, f32 w, f32 half_w, f32 half_h) {
         return aw <= limit;
     }
     case GATE_MASK_MULTI_RECT: {
-        // Ladder/tower/double: три прямоугольных проёма столбиком
-        // (emit_gate_ladder, structures.cpp). Шаг проёмов в раскладке
-        // считается от НОМИНАЛЬНОГО полуразмера класса (2·hh0+0.25), а сюда
-        // half_h приходит уже с запасом на винты (GATE_PASS_DRONE_MARGIN,
-        // gate_pass_segment) - компенсируем запас, иначе pitch маски 1.870
-        // против реальных 1.770 (A6-19-5). Центры симметричны Gate.p: POD
-        // Gate не хранит смещение раскладки; точная сверка центров - с 3b.
+        // Ladder/tower/double: три прямоугольных проёма столбиком.
+        // A3-56: раскладка emit_gate_ladder симметрична Gate.p и строится из
+        // тех же LADDER-формул (structures.h): шаг проёмов - от НОМИНАЛЬНОГО
+        // полуразмера класса, хит-зона проёма - переданный half_h (запас на
+        // винты GATE_PASS_DRONE_MARGIN уже добавлен в gate_pass_segment).
+        // Перекладина геометрии занимает ровно промежуток между хит-зонами
+        // соседних проёмов, поэтому маска и реальные проёмы совпадают.
         if (au > half_w) return false;
         const f32 nominal = half_h - GATE_PASS_DRONE_MARGIN;
-        const f32 step = ladder_step(nominal > 0.0f ? nominal : half_h);
+        const f32 step = ladder_pitch(nominal > 0.0f ? nominal : half_h);
         return aw <= half_h ||
                std::fabs(aw - step) <= half_h ||
                std::fabs(aw - 2.0f * step) <= half_h;
