@@ -449,15 +449,14 @@ Vec3 mat_drone(u32 x, u32 y, const TileNoise& t) {
 Vec3 mat_marker(u32 x, u32 y, const TileNoise& t) {
     const f32 a = field_at(t.n1, x, y);
     const f32 b = field_at2(t.n1, x, y);
-    const f32 w2 = field_at2(t.w1, x, y);
-    // Белая разметка с оранжевой диагональю: отличается от hazard (жёлтый/чёрный).
-    Vec3 c = v3_scale(C_WHITE, 0.82f + 0.20f * a);
-    if (wave(static_cast<f32>(x + y) * (4.0f / 248.0f)) > 0.55f)
-        c = v3_scale(Vec3{0.92f, 0.36f, 0.10f}, 0.85f + 0.25f * b);
-    // сколы краски
-    c = mix3(c, C_METAL, clampf((0.08f - w2) * 6.0f, 0.0f, 0.60f));
-    c = v3_scale(c, 0.90f + 0.15f * b);
-    return c;
+    // A3-34: LED-полоса/маркер. Тайл нейтрально-белый: hue состояния задаёт
+    // вершинный цвет, текстура его не искажает. Тёмные зазоры каждые 31 px
+    // (период делит 248) читаются как отдельные светодиоды.
+    f32 lum = 0.86f + 0.14f * a;
+    if ((x % 31u) < 3u || (y % 31u) < 2u) lum *= 0.40f;
+    // Мягкая пульсация яркости вдоль полосы.
+    lum *= 0.94f + 0.06f * b;
+    return {lum, lum, lum};
 }
 
 Vec3 mat_hazard(u32 x, u32 y, const TileNoise& t) {
@@ -644,6 +643,23 @@ const f32 MATERIAL_METERS[WORLD_MAT_TILE_COUNT] = {
     3.0f, 2.0f, 3.0f, 1.5f, 2.0f, 0.35f, 0.8f, 1.6f
 };
 
+// ── A3-34: таблица цветов состояний ──────────────────────────────────
+// Порядок = GateState. Номиналы в [0,1]; вершинный цвет предкомпенсирован
+// ambient-полом шейдера в gate_state_vertex_color().
+const Vec3 GATE_STATE_COLORS[GATE_STATE_COUNT] = {
+    {0.45f, 0.38f, 0.10f},   // LOCKED: тусклый жёлтый
+    {0.10f, 0.75f, 0.18f},   // NEXT: яркий зелёный
+    {0.12f, 0.32f, 0.14f},   // PASSED: приглушённый зелёный
+    {0.85f, 0.08f, 0.05f},   // WRONG: красный
+    {0.90f, 0.70f, 0.12f},   // FINISH: золотой
+};
+
+// Невалидный индекс состояния трактуется как LOCKED (безопасный дефолт).
+inline u32 gate_state_index(GateState s) {
+    const u32 i = static_cast<u32>(s);
+    return i < GATE_STATE_COUNT ? i : 0u;
+}
+
 } // namespace
 
 // ── Палитра секторов ─────────────────────────────────────────────────
@@ -654,6 +670,35 @@ const SectorPalette& world_sector_palette(u32 sector) {
 Vec3 world_sector_tint(u32 sector) {
     const SectorPalette& p = world_sector_palette(sector);
     return {p.tint.x * p.brightness, p.tint.y * p.brightness, p.tint.z * p.brightness};
+}
+
+// ── A3-34: LED ворот и цвета состояний ───────────────────────────────
+Vec3 gate_state_color(GateState s) {
+    return GATE_STATE_COLORS[gate_state_index(s)];
+}
+
+Vec3 gate_state_vertex_color(GateState s) {
+    // Деление на ambient-пол: даже при d = 0 шейдер вернёт номинал.
+    return v3_scale(gate_state_color(s), 1.0f / GATE_EMISSIVE_LIGHT_FLOOR);
+}
+
+Vec3 gate_emissive_shade(GateState s, f32 light_dot) {
+    const f32 d = clampf(light_dot, 0.0f, 1.0f);
+    const f32 k = GATE_EMISSIVE_LIGHT_FLOOR +
+                  (1.0f - GATE_EMISSIVE_LIGHT_FLOOR) * d;
+    return v3_scale(gate_state_vertex_color(s), k);
+}
+
+MaterialId gate_state_material(GateState s) {
+    // ABI атласа: 16 тайлов, LED-тайл один (WORLD_MAT_MARKER). Состояние
+    // кодируется цветом вершины, а не текстурой; s оставлен в сигнатуре,
+    // чтобы будущая раскладка тайлов не меняла вызовы [3]/HUD.
+    (void)s;
+    return WORLD_MAT_MARKER;
+}
+
+bool material_is_emissive(MaterialId id) {
+    return id == WORLD_MAT_MARKER;
 }
 
 // ── Слой [5] ─────────────────────────────────────────────────────────

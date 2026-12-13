@@ -8,6 +8,7 @@
 #include "world/track.h"
 #include "world/terrain.h"
 #include "world/texture_gen.h"
+#include "world/structures.h"
 #include "physics/collision.h"
 #include "core/constants.h"
 #include "core/math.h"
@@ -320,6 +321,102 @@ int main() {
     world_gen_textures(rng_tex2);
     CHECK(hash_atlas_mips() == atlas_hash_a);
 
+    // ── A3-34: LED ворот и цвета состояний ─────────────────────────────
+    u32 led_verts_total = 0;
+    {
+        // Таблица цветов: конечная, в [0,1], все пары различимы.
+        Vec3 cols[GATE_STATE_COUNT];
+        u32 finite_states = 0;
+        for (u32 s = 0; s < GATE_STATE_COUNT; ++s) {
+            const GateState st = static_cast<GateState>(s);
+            const Vec3 c = gate_state_color(st);
+            cols[s] = c;
+            if (finite3(c) && c.x >= 0.0f && c.x <= 1.0f && c.y >= 0.0f &&
+                c.y <= 1.0f && c.z >= 0.0f && c.z <= 1.0f) ++finite_states;
+            CHECK(material_is_emissive(gate_state_material(st)));
+            // Эмиссия не зависит от освещения: при любом косинусе d шейдер
+            // (0.35 + 0.65·d) даёт не меньше номинала; цвет конечен.
+            for (i32 k = 0; k <= 10; ++k) {
+                const f32 d = static_cast<f32>(k) * 0.1f;
+                const Vec3 sh = gate_emissive_shade(st, d);
+                CHECK(finite3(sh));
+                CHECK(sh.x >= c.x - 1e-5f && sh.y >= c.y - 1e-5f &&
+                      sh.z >= c.z - 1e-5f);
+            }
+        }
+        CHECK(finite_states == GATE_STATE_COUNT);
+        u32 pairs = 0, distinct = 0;
+        for (u32 i = 0; i < GATE_STATE_COUNT; ++i) {
+            for (u32 j = i + 1; j < GATE_STATE_COUNT; ++j) {
+                ++pairs;
+                const f32 d = std::fmax(std::fmax(
+                    std::fabs(cols[i].x - cols[j].x), std::fabs(cols[i].y - cols[j].y)),
+                    std::fabs(cols[i].z - cols[j].z));
+                if (d > 0.2f) ++distinct;
+            }
+        }
+        CHECK(pairs == 10u);
+        CHECK(distinct == pairs);   // LOCKED/NEXT/PASSED/WRONG/FINISH отличимы
+
+        // LED-тайл атласа: яркий и нейтральный (hue задаёт только вершина).
+        f32 u0, v0, u1, v1;
+        world_material_uv_rect(gate_state_material(GATE_STATE_NEXT), u0, v0, u1, v1);
+        const u32 ax0 = static_cast<u32>(u0 * static_cast<f32>(TEX_ATLAS_SIZE));
+        const u32 ay0 = static_cast<u32>(v0 * static_cast<f32>(TEX_ATLAS_SIZE));
+        const u32 ax1 = static_cast<u32>(u1 * static_cast<f32>(TEX_ATLAS_SIZE));
+        const u32 ay1 = static_cast<u32>(v1 * static_cast<f32>(TEX_ATLAS_SIZE));
+        const u8* rgba = world_atlas_rgba();
+        f32 sum[3] = {0.0f, 0.0f, 0.0f};
+        f32 sum_a = 0.0f;
+        u32 n_tex = 0;
+        for (u32 y = ay0; y < ay1; y += 4) {
+            for (u32 x = ax0; x < ax1; x += 4) {
+                const u8* p = rgba + (y * TEX_ATLAS_SIZE + x) * 4u;
+                sum[0] += static_cast<f32>(p[0]);
+                sum[1] += static_cast<f32>(p[1]);
+                sum[2] += static_cast<f32>(p[2]);
+                sum_a += static_cast<f32>(p[3]);
+                ++n_tex;
+            }
+        }
+        CHECK(n_tex > 0);
+        const f32 mr = sum[0] / static_cast<f32>(n_tex) / 255.0f;
+        const f32 mg = sum[1] / static_cast<f32>(n_tex) / 255.0f;
+        const f32 mb = sum[2] / static_cast<f32>(n_tex) / 255.0f;
+        CHECK(mr > 0.5f && mg > 0.5f && mb > 0.5f);   // яркий
+        CHECK(std::fabs(mr - mg) < 0.02f && std::fabs(mg - mb) < 0.02f);  // нейтральный
+        CHECK(sum_a / static_cast<f32>(n_tex) > 254.0f);  // непрозрачный: без blend
+
+        // В merged VBO LED-полоса идёт хвостом секции (слой [3], LED-тайл):
+        // цвет каждой вершины = вершинный цвет LOCKED, одинаковый во всех
+        // секторах (эмиссия не зависит от палитры).
+        const Vec3 led = gate_state_vertex_color(GATE_STATE_LOCKED);
+        u32 led_tail = 0, led_sections = 0;
+        for (u32 si = 0; si < baked_a.section_count; ++si) {
+            const WorldSection& sec = baked_a.sections[si];
+            if (sec.layer != WORLD_LAYER_STRUCTURES ||
+                sec.material != gate_state_material(GATE_STATE_LOCKED)) continue;
+            ++led_sections;
+            u32 k = sec.first + sec.count;
+            while (k > sec.first) {
+                const Vec3& c = baked_a.verts[k - 1].color;
+                if (std::fabs(c.x - led.x) > 1e-6f ||
+                    std::fabs(c.y - led.y) > 1e-6f ||
+                    std::fabs(c.z - led.z) > 1e-6f) break;
+                --k;
+            }
+            led_tail = sec.first + sec.count - k;
+        }
+        CHECK(led_sections == 1u);
+        CHECK(led_tail >= 108u);       // минимум одно LED-кольцо (3 бокса)
+        CHECK(led_tail % 108u == 0u);  // целые кольца: 3 бокса × 36 вершин
+        // Каждые видимые ворота дали ровно одно LED-кольцо (CHECK невидимы).
+        const u32 check_gates =
+            structures_placement_stats().gate_classes[GATE_CLASS_CHECK];
+        CHECK(led_tail == (a.gate_count - check_gates) * 108u);
+        led_verts_total = led_tail;
+    }
+
     // ── Другой seed → другой мир (хэш чувствителен) ───────────────────
     static Track c;
     CHECK(world_generate(DEFAULT_SEED + 1, c));
@@ -328,7 +425,8 @@ int main() {
     std::printf("  world: gen=%llu us | gates=%u obs=%u sectors=%u | "
                 "verts=%u draw=%u coll=%u (terrain %u obs %u gate %u) "
                 "buried=%u top-buried=%u skipped=%u/%u top-blocked=%u (terrain %u) | "
-                "heights %.2f..%.2f corridor %.3f spawn z=%.2f ground=%.2f\n",
+                "heights %.2f..%.2f corridor %.3f spawn z=%.2f ground=%.2f | "
+                "LED verts=%u\n",
                 static_cast<unsigned long long>(dt), a.gate_count, a.obs_count,
                 a.sector_count, baked_a.vert_count, baked_a.draw_calls,
                 baked_a.collision_tris, baked_a.terrain_tris, baked_a.obstacle_tris,
@@ -337,7 +435,8 @@ int main() {
                 top_blocked, top_blocked_terrain,
                 static_cast<double>(h_min), static_cast<double>(h_max),
                 static_cast<double>(corridor_max),
-                static_cast<double>(b.spawn.z), static_cast<double>(spawn_ground));
+                static_cast<double>(b.spawn.z), static_cast<double>(spawn_ground),
+                led_verts_total);
 
     if (failures) {
         std::printf("test_world: FAILED (%d)\n", failures);

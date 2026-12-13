@@ -63,9 +63,12 @@ static void test_world_golden() {
     // Golden-значения отчёта 3f (A3-21): native == WASM, один seed = один мир.
     // A3-32/A3-33 (3b, 2026-12-13): значения пересчитаны после осознанной
     // смены контента мира — таксономии ворот v2 и rule-engine размещения
-    // препятствий. Структурные проверки ниже не менялись; детерминизм
-    // (два вызова world_generate с одним seed) проверяет test_world.
-    CHECK(baked.hash == 0x5f522ea42ded2086ULL);
+    // препятствий. A3-34 (3e): merged-хэш обновлён после добавления
+    // LED-полос ворот (эмиссия, 3 бокса × 36 вершин на ворота); коллизия
+    // не изменилась (LED не участвует в collision soup). Структурные
+    // проверки ниже не менялись; детерминизм (два вызова world_generate
+    // с одним seed) проверяет test_world.
+    CHECK(baked.hash == 0x270e43dce77492e1ULL);
     CHECK(baked.collision_hash == 0xf2fff977u);
     CHECK(baked.collision_tris == 37968u);
 
