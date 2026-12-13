@@ -643,9 +643,7 @@ void screen_radio_wizard(const UiContext& ctx) {
     ui_button_ex(ui_id("CAL RESET"), "RESET", x + bw + 5.0f, btn_y, bw, ROW_H, true, &reset_btn);
     ui_button_ex(ui_id("CAL CANCEL"), "CANCEL", x + 2.0f * (bw + 5.0f), btn_y, bw, ROW_H,
                  true, &cancel);
-    if (save) {
-        if (radio_cal_draft_commit()) radio_cal_save_file(radio_cal_file());
-    }
+    if (save) radio_cal_draft_commit();
     if (reset_btn) radio_cal_draft_reset();
     if (cancel) radio_cal_cancel();
 }
@@ -702,12 +700,8 @@ void screen_radio(const UiContext& ctx) {
     ui_button(ui_id("RADIO BACK"), "BACK", x, b.y + b.h - ROW_H - 8.0f, w, ROW_H, &back);
 
     if (cal_btn) radio_cal_start();
-    if (save && radio_cal_commit(radio_cal_current()))
-        radio_cal_save_file(radio_cal_file());
-    if (reset_btn) {
-        radio_cal_clear();
-        std::remove(radio_cal_file());
-    }
+    if (save) radio_cal_commit(radio_cal_current());
+    if (reset_btn) radio_cal_clear();
     if (back) ui_pop_screen();
 }
 

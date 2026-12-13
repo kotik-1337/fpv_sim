@@ -1,4 +1,6 @@
 #include "ui/radio.h"
+#include "config/drone_profile.h"
+#include "config/radio_calibration.h"
 #include "ui/calibration.h"
 #include <cstdio>
 #include <cstring>
@@ -19,8 +21,6 @@ constexpr f32 RADIO_SPAN_TARGET = 700.0f;
 constexpr f32 RADIO_DEADBAND_MAX = 200.0f;
 
 struct RadioState {
-    StickCalibration cal;       // сохранённая рабочая калибровка
-    bool calibrated;            // гейт открыт (калибровка зафиксирована)
     StickCalibration draft;     // черновик мастера
     RadioCalStep step;
     CalCapture cap;
@@ -28,7 +28,6 @@ struct RadioState {
     i16 live_max[CAL_AXES];
     f32 deadband;               // общий deadband-слайдер шага REVIEW
     char status[48];
-    const char* file;           // путь персистентности
 };
 
 RadioState g_radio;
@@ -36,19 +35,12 @@ bool g_radio_ready = false;
 
 void ensure_init() {
     if (g_radio_ready) return;
-    g_radio.cal = cal_default();
-    g_radio.draft = g_radio.cal;
+    // Калибровка живёт в профиле (A2-15), здесь только состояние мастера.
+    g_radio.draft = drone_profile_current().radio_cal;
     g_radio.step = RADIO_CAL_IDLE;
     g_radio.deadband = 0.0f;
     g_radio.status[0] = '\0';
-    g_radio.file = RADIO_CAL_PATH;
     g_radio_ready = true;
-}
-
-// Нейтраль Mode 2: газ 1000, стики и aux 1500.
-void neutral_sample(StickSample& s) {
-    for (u32 i = 0; i < 8; ++i) s.ch[i] = 1500;
-    s.ch[CAL_THROTTLE] = 1000;
 }
 
 void live_reset() {
@@ -67,102 +59,40 @@ void set_status(const char* s) {
     std::snprintf(g_radio.status, sizeof(g_radio.status), "%s", s ? s : "");
 }
 
-// Нормализованное значение [-1..1] (газ [0..1]) обратно в шкалу RC.
-i16 centered_to_us(f32 v) {
-    f32 x = v * 500.0f + 1500.0f;
-    if (x < 1000.0f) x = 1000.0f;
-    if (x > 2000.0f) x = 2000.0f;
-    return static_cast<i16>(x + 0.5f);
-}
-
-i16 throttle_to_us(f32 v) {
-    f32 x = v * 1000.0f + 1000.0f;
-    if (x < 1000.0f) x = 1000.0f;
-    if (x > 2000.0f) x = 2000.0f;
-    return static_cast<i16>(x + 0.5f);
-}
-
 } // namespace
 
 bool radio_cal_is_calibrated() {
-    ensure_init();
-    return g_radio.calibrated;
+    return drone_profile_current().radio_cal_valid;
 }
 
 const StickCalibration& radio_cal_current() {
-    ensure_init();
-    return g_radio.cal;
+    return drone_profile_current().radio_cal;
 }
 
 bool radio_cal_commit(const StickCalibration& cal) {
-    ensure_init();
     if (!cal_validate(cal)) return false;
-    if (&cal != &g_radio.cal) g_radio.cal = cal;
-    g_radio.calibrated = true;
+    // Сначала профиль файла: не записалось — гейт не открываем.
+    if (!radio_cal_save(cal)) return false;
+    DroneProfile prof = drone_profile_current();
+    prof.radio_cal = cal;
+    prof.radio_cal_valid = true;
+    // A2-15: apply санитайзит калибровку и обновляет физику/FC профилем.
+    // Побочный эффект: fc_set_pid переинициализирует PID (см. A2-10).
+    drone_profile_apply(prof);
     return true;
 }
 
 void radio_cal_clear() {
-    ensure_init();
-    cal_reset(g_radio.cal);
-    g_radio.calibrated = false;
-}
-
-const char* radio_cal_file() {
-    ensure_init();
-    return g_radio.file;
-}
-
-void radio_cal_set_file(const char* path) {
-    ensure_init();
-    g_radio.file = path ? path : RADIO_CAL_PATH;
-}
-
-bool radio_cal_save_file(const char* path) {
-    ensure_init();
-    if (!path) return false;
-    u8 blob[CAL_BLOB_SIZE];
-    if (!cal_save(g_radio.cal, blob, sizeof(blob))) return false;
-    std::FILE* f = std::fopen(path, "wb");
-    if (!f) return false;
-    const size_t n = std::fwrite(blob, 1, sizeof(blob), f);
-    std::fclose(f);
-    return n == sizeof(blob);
-}
-
-bool radio_cal_load_file(const char* path) {
-    ensure_init();
-    if (!path) return false;
-    u8 blob[CAL_BLOB_SIZE];
-    std::FILE* f = std::fopen(path, "rb");
-    if (!f) return false;
-    const size_t n = std::fread(blob, 1, sizeof(blob), f);
-    std::fclose(f);
-    if (n != sizeof(blob)) return false;
-    StickCalibration t;
-    if (!cal_load(t, blob, sizeof(blob))) return false;
-    g_radio.cal = t;
-    g_radio.calibrated = true;
-    return true;
-}
-
-void radio_input_gate(StickSample& s) {
-    ensure_init();
-    if (!g_radio.calibrated) {
-        neutral_sample(s);
-        return;
-    }
-    f32 n[CAL_AXES];
-    cal_apply(g_radio.cal, s, n);
-    s.ch[CAL_ROLL]     = centered_to_us(n[CAL_ROLL]);
-    s.ch[CAL_PITCH]    = centered_to_us(n[CAL_PITCH]);
-    s.ch[CAL_THROTTLE] = throttle_to_us(n[CAL_THROTTLE]);
-    s.ch[CAL_YAW]      = centered_to_us(n[CAL_YAW]);
+    radio_cal_reset();   // удаляет ace_radio.cal
+    DroneProfile prof = drone_profile_current();
+    prof.radio_cal = cal_default();
+    prof.radio_cal_valid = false;
+    drone_profile_apply(prof);
 }
 
 void radio_cal_start() {
     ensure_init();
-    g_radio.draft = g_radio.cal;
+    g_radio.draft = radio_cal_current();
     g_radio.deadband = static_cast<f32>(g_radio.draft.deadband[0]);
     g_radio.step = RADIO_CAL_CENTER;
     begin_capture(RADIO_CENTER_SAMPLES);
@@ -292,8 +222,10 @@ bool radio_cal_draft_commit() {
         set_status("INVALID CAL");
         return false;
     }
-    g_radio.cal = g_radio.draft;
-    g_radio.calibrated = true;
+    if (!radio_cal_commit(g_radio.draft)) {
+        set_status("SAVE FAILED");
+        return false;
+    }
     g_radio.step = RADIO_CAL_IDLE;
     set_status("SAVED");
     return true;

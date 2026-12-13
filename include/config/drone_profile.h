@@ -1,6 +1,7 @@
 #pragma once
 #include "core/types.h"
 #include "fc/fc_api.h"
+#include "ui/calibration.h"   // A2-15: StickCalibration в профиле
 
 namespace fs {
 
@@ -25,6 +26,11 @@ struct DroneProfile {
     f32   batt_r0, batt_r1, batt_c1;
     f32   idle_rpm;
     FCConfig fc;
+    // A2-15: калибровка пульта, переживает перезапуск (аддитивное расширение
+    // замороженного интерфейса, согласовано с оркестратором).
+    // radio_cal_valid = false: профиля калибровки нет, пульт не управляет.
+    StickCalibration radio_cal;
+    bool  radio_cal_valid;
 };
 
 DroneProfile drone_profile_default();

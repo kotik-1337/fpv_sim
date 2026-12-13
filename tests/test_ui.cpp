@@ -1,6 +1,8 @@
 // A5-08: тест логики immediate-mode UI без рендера (hit-test, клик, слайдер, toggle).
 #include "ui/ui.h"
 #include "ui/radio.h"
+#include "config/drone_profile.h"
+#include "config/radio_calibration.h"
 #include "core/constants.h"
 #include "fc/fc_config.h"
 #include <cstdio>
@@ -417,17 +419,14 @@ static void radio_focus_to(i32 target, const StickSample* s) {
 }
 
 static void test_radio_calibration() {
-    radio_cal_set_file("test_radio_cal.bin");
-    std::remove("test_radio_cal.bin");
-    radio_cal_clear();
+    // A2-15: калибровка живёт в профиле и в ace_radio.cal; тест на своём пути.
+    radio_cal_set_path("test_radio_cal.bin");
+    radio_cal_clear();                    // удаляет файл и закрывает гейт
     CHECK(!radio_cal_is_calibrated());
+    CHECK(!drone_profile_current().radio_cal_valid);
 
-    // Без калибровки сигналы пульта игнорируются: нейтраль Mode 2.
-    StickSample s = radio_sample(2000, 1000, 2000, 1000);
-    radio_input_gate(s);
-    CHECK(s.ch[CAL_ROLL] == 1500 && s.ch[CAL_PITCH] == 1500);
-    CHECK(s.ch[CAL_THROTTLE] == 1000 && s.ch[CAL_YAW] == 1500);
-
+    // Без калибровки гейт реального пульта закрыт: loop.cpp отдаёт нейтраль
+    // Mode 2 (rc = 0), к сырому семплу калибровка не применяется.
     ui_clear_screens();
     ui_push_screen(UI_SCREEN_RADIO);
     const StickSample center = radio_center();
@@ -462,34 +461,25 @@ static void test_radio_calibration() {
     radio_frame(&center, UI_KEY_ENTER);
     CHECK(radio_cal_step() == RADIO_CAL_IDLE);
     CHECK(radio_cal_is_calibrated());
+    CHECK(drone_profile_current().radio_cal_valid);
     CHECK(radio_cal_current().reverse_mask == 1u);
     CHECK(radio_cal_current().deadband[CAL_ROLL] > 0);
 
-    // Калибровка применена: центр в мёртвой зоне, инверсия меняет знак.
+    // После Save калибровка применяется так же, как в loop.cpp: центр в
+    // мёртвой зоне, инверсия меняет знак, газ в середине ~0.5.
     f32 out[CAL_AXES];
-    cal_apply(radio_cal_current(), radio_sample(1500, 1500, 1500, 1500), out);
+    cal_apply(drone_profile_current().radio_cal, radio_sample(1500, 1500, 1500, 1500), out);
     CHECK(std::fabs(out[CAL_ROLL]) < 1e-3f);
-    cal_apply(radio_cal_current(), radio_sample(1900, 1500, 1500, 1500), out);
+    cal_apply(drone_profile_current().radio_cal, radio_sample(1900, 1500, 1500, 1500), out);
     CHECK(out[CAL_ROLL] < -0.2f);
+    cal_apply(drone_profile_current().radio_cal, radio_sample(1500, 1500, 1500, 1500), out);
+    CHECK(out[CAL_THROTTLE] > 0.4f && out[CAL_THROTTLE] < 0.6f);
 
-    // Гейт открыт: стик вправо (с инверсией) -> канал ниже 1500.
-    StickSample g = radio_sample(1900, 1500, 1500, 1500);
-    radio_input_gate(g);
-    CHECK(g.ch[CAL_ROLL] < 1500);
-    CHECK(g.ch[CAL_THROTTLE] > 1400 && g.ch[CAL_THROTTLE] < 1600);
-    StickSample gc = radio_sample(1500, 1500, 1000, 1500);
-    radio_input_gate(gc);
-    CHECK(gc.ch[CAL_ROLL] == 1500);
-    CHECK(gc.ch[CAL_THROTTLE] == 1000);
-
-    // Персистентность: blob переживает clear/load.
-    CHECK(radio_cal_save_file(radio_cal_file()));
-    const u8 mask = radio_cal_current().reverse_mask;
-    radio_cal_clear();
-    CHECK(!radio_cal_is_calibrated());
-    CHECK(radio_cal_load_file(radio_cal_file()));
-    CHECK(radio_cal_is_calibrated());
-    CHECK(radio_cal_current().reverse_mask == mask);
+    // A2-15-файл записан: загрузка даёт те же значения.
+    StickCalibration saved{};
+    CHECK(radio_cal_load(saved));
+    CHECK(saved.reverse_mask == 1u);
+    CHECK(saved.deadband[CAL_ROLL] > 0);
 
     // Отмена мастера не трогает сохранённую калибровку.
     radio_focus_to(0, &center);                      // CALIBRATE
@@ -499,24 +489,24 @@ static void test_radio_calibration() {
     radio_frame(&center, UI_KEY_ENTER);              // CANCEL (фокус 0)
     CHECK(radio_cal_step() == RADIO_CAL_IDLE);
     CHECK(radio_cal_is_calibrated());
-    CHECK(radio_cal_current().reverse_mask == mask);
+    CHECK(radio_cal_current().reverse_mask == 1u);
 
-    // Reset закрывает гейт и возвращает пресет.
+    // Reset закрывает гейт, удаляет файл профиля и возвращает пресет.
     radio_focus_to(2, &center);                      // RESET
     radio_frame(&center, UI_KEY_ENTER);
     CHECK(!radio_cal_is_calibrated());
+    CHECK(!drone_profile_current().radio_cal_valid);
     CHECK(radio_cal_current().min[CAL_ROLL] == CAL_RAW_MIN);
-    StickSample r = radio_sample(2000, 1000, 2000, 1000);
-    radio_input_gate(r);
-    CHECK(r.ch[CAL_ROLL] == 1500 && r.ch[CAL_THROTTLE] == 1000);
+    StickCalibration none{};
+    CHECK(!radio_cal_load(none));
 
-    std::remove(radio_cal_file());
-    radio_cal_set_file(nullptr);
+    radio_cal_set_path(RADIO_CAL_DEFAULT_PATH);
     ui_clear_screens();
 }
 
 // A5-14: масштабирование координат мыши окно -> UI-пространство.
-static void test_scale_input() {    UiInput in = input(640, 360, false, false);
+static void test_scale_input() {
+    UiInput in = input(640, 360, false, false);
     ui_scale_input(in, 1280, 720, 512, 256);
     CHECK(std::fabs(in.mx - 256.0f) < 1e-4f);
     CHECK(std::fabs(in.my - 128.0f) < 1e-4f);

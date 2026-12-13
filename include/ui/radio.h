@@ -5,20 +5,18 @@
 
 namespace fs {
 
-// A5-25: экран Radio, мастер калибровки пульта и гейт безопасности ввода.
+// A5-25: экран Radio и мастер калибровки пульта.
 //
 // Слои:
-//   - src/ui/radio.cpp: состояние калибровки, персистентность во временном
-//     файле, гейт ввода и модель мастера (шаги/захват/черновик);
-//   - src/ui/ui.cpp: отрисовка экрана Radio и виджетов мастера.
+//   - src/ui/radio.cpp: мастер (шаги/захват/черновик) и обёртки над
+//     калибровкой профиля;
+//   - src/ui/ui.cpp: отрисовка экрана Radio и виджетов мастера;
+//   - A2-15 (src/config/radio_calibration.cpp): хранение калибровки в
+//     ace_radio.cal, DroneProfile::radio_cal/radio_cal_valid и гейт реального
+//     пульта в sim/loop.cpp.
 //
-// Пока пульт не откалиброван, его сигналы не попадают в FCInput (вход в
-// нейтраль Mode 2). Клавиатурный эмулятор не гейтится.
-
-// Временный файл калибровки. Точка интеграции A2-15: когда в DroneProfile
-// появится поле StickCalibration, radio_cal_file() будет указывать на профиль,
-// а save/load пойдут через него.
-constexpr const char* RADIO_CAL_PATH = "radio_cal.bin";
+// Пока пульт не откалиброван, его сигналы не попадают в FCInput (нейтраль
+// Mode 2). Клавиатурный эмулятор не гейтится.
 
 // Шаг мастера калибровки.
 enum RadioCalStep : u8 {
@@ -28,34 +26,18 @@ enum RadioCalStep : u8 {
     RADIO_CAL_REVIEW    // шаг 3: review, deadband/reverse, Save
 };
 
-// --- Сохранённая калибровка и гейт ---
+// --- Калибровка в профиле (A2-15) ---
 
 // Есть сохранённая валидная калибровка (гейт ввода открыт)?
 bool radio_cal_is_calibrated();
-// Текущая калибровка (пресет Betaflight, пока ничего не сохранено).
+// Текущая калибровка профиля (пресет Betaflight, пока ничего не сохранено).
 const StickCalibration& radio_cal_current();
 
-// Проверить и зафиксировать калибровку как рабочую (кнопка Save).
-// Файл не пишет: персистентность вызывающий делает явно.
+// Проверить, сохранить в ace_radio.cal и зафиксировать калибровку в
+// DroneProfile (гейт открывается). false = невалидна или файл не записался.
 bool radio_cal_commit(const StickCalibration& cal);
-// Сброс к пресету Betaflight и закрытие гейта (кнопка Reset).
+// Сброс: удалить файл профиля и закрыть гейт (кнопка Reset).
 void radio_cal_clear();
-
-// Путь временного файла калибровки (по умолчанию RADIO_CAL_PATH).
-const char* radio_cal_file();
-// Переключить путь; nullptr возвращает RADIO_CAL_PATH. Точка интеграции
-// для профиля A2-15 и тестов.
-void radio_cal_set_file(const char* path);
-
-// Персистентность: CAL_BLOB_SIZE байт cal_save/cal_load.
-bool radio_cal_save_file(const char* path);
-bool radio_cal_load_file(const char* path);
-
-// Гейт ввода реального пульта. Без сохранённой калибровки каналы
-// заменяются нейтралью Mode 2 (газ 1000, остальные 1500). С калибровкой
-// raw пересчитывается cal_apply и возвращается в шкалу 1000..2000,
-// поэтому разметка FCInput в sim/loop.cpp не меняется.
-void radio_input_gate(StickSample& s);
 
 // --- Модель мастера калибровки ---
 
@@ -80,7 +62,7 @@ void radio_cal_set_invert(u32 axis, bool on);
 bool radio_cal_inverted(u32 axis);
 // Reset на REVIEW: черновик к пресету (не сохраняется).
 void radio_cal_draft_reset();
-// Save на REVIEW: validate + commit. true при успехе (шаг закрывается).
+// Save на REVIEW: validate + radio_cal_commit. true при успехе (шаг закрывается).
 bool radio_cal_draft_commit();
 
 } // namespace fs

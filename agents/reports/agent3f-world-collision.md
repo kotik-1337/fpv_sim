@@ -270,3 +270,67 @@ atlas 39.7 · bake 21.9 мс. WASM: 1.5 · 24.1 · 13.7 · 0.2 · 44.0 · 37.4 �
 - Детерминизм: `verts 180006`, merged `cd07b4ad2066e64b`, collision `78087771`,
   `collision_tris 37968` — одинаковы в native и WASM.
 - PR: https://github.com/kotik-1337/fpv_sim/pull/34 (`gh.exe`, не мержить).
+
+---
+
+# A3-54 (P1): коллизия ворот по полному v2-type
+
+Ветка: `agent/agent3f-world-collision/A3-54-gate-collision-fulltype`
+(от `origin/main` `46ee391`).
+
+## [PLAN]
+
+1. `src/world/world_bake.cpp`: стойки ворот и проверка коллизий используют
+   `gate_archetype_spec(g.type)` (архетип + класс v2 + вариант), а не
+   `g.type & 3u` (легаси-размеры). Коллизия обязана совпадать с визуальной
+   рамой класса и не перекрывать хит-зону.
+2. Добавить в `verify_collisions` проверку «проём не заперт»: свип сферы
+   дрона по нормали ворот через центр не задевает собственные стойки.
+3. Бюджет: `collision_tris <= MAX_TRIS`, `gates_skipped == 0`.
+4. Детерминизм: два вызова `world_generate` и сравнение `[world]` лога
+   native/WASM (`build_native.ps1` + `build_wasm.ps1`).
+5. `test_world`, `test_track`, `test_qa_regressions` зелёные; golden
+   collision hash обновляется осознанно, с пояснением для A6.
+
+## [PROGRESS]
+
+- Замена в двух местах: `add_gate_posts` (геометрия стоек) и
+  `verify_collisions` (зонд в стойку). v2-классы заметно меньше легаси-
+  архетипов (lite 0.24×0.24 м против 2.6×2.2 м), поэтому раньше стойки
+  стояли на ±2.7 м от центра ворот, а теперь на ±(half_w + thickness)
+  своего класса.
+- Новая проверка проёма: два свипа с ±2 м по локальной Y (нормаль ворот) в
+  центр; провал, если первое попадание несёт id ворот. Хит-зона в коллизии
+  не участвует, рама её не перекрывает: внутренняя грань стойки ровно на
+  `half_w`.
+- Проверка проверена негативным прогоном (временно стойка в центре):
+  bake дал `checks fail 200` и `CONTRACT ERROR`; после отката снова 0.
+
+## [DONE]
+
+| Метрика | До A3-54 | После A3-54 |
+|---|---|---|
+| collision tris | 37968 | **37968** (не изменилось) |
+| … террейн / препятствия / ворота | 32768 / 4800 / 400 | **32768 / 4800 / 400** |
+| стоек ворот | 200 | **200** |
+| `gates_skipped` / `checks fail` | 0 / 0 | **0 / 0** |
+| FNV-1a32 collision soup | `f2fff977` | **`2d87aa31`** |
+| FNV-1a64 merged VBO | `5f522ea42ded2086` | **`5f522ea42ded2086`** (не изменился) |
+
+- Бюджет: 32768 + 4800 + 400 = 37968 ≤ `MAX_TRIS` 40000 (запас 2032).
+- Native == WASM: `[world] bake` лог из браузера (Emscripten,
+  `web/index.html`) совпадает с native:
+  `coll tris 37968 (terrain 32768 obs 4800 gate 400) hash 5f522ea42ded2086/2d87aa31 … checks fail 0 | OK`.
+- Тесты: `build_native.ps1` exit 0, ctest **33/33**; `test_world`,
+  `test_track`, `test_qa_regressions` зелёные. `build_wasm.ps1` exit 0
+  (`ace.wasm` 658.7 КБ).
+- Golden: в `test_qa_regressions` обновлён только `collision_hash`
+  (`f2fff977` → `2d87aa31`). **Для A6:** это осознанная смена контента
+  коллизии (стойки ворот по v2-классам), а не регрессия; merged hash и
+  `collision_tris` не менялись, `test_world` подтверждает детерминизм двух
+  прогонов.
+- Замечание (не блокер): `GateClassSpec.solid == 0` у классов flags/check
+  в коллизии пока не учитывается (у check-ворот нет меша, у flags только
+  мачты). Если их пропускать, изменятся `gates_skipped` и golden
+  `collision_tris` — это отдельное решение с A6/3b.
+- PR: https://github.com/kotik-1337/fpv_sim/pull/51 (`gh.exe`, не мержить).
