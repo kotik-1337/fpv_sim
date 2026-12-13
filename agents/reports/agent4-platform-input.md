@@ -77,3 +77,38 @@
 - **PR:** #18 — https://github.com/kotik-1337/fpv_sim/pull/18 (не мержить: решение оркестратора).
 - **Вне моей зоны:** `HANDOFF.md` (Agent 6) и `FPV_SIM_TECH_SPEC.md` §6.1 всё ещё описывают старую
   раскладку (W/S pitch, A/D roll, Q/E yaw, ↑/↓ газ) — нужна правка владельцами.
+
+## TASK-14 завершение: A4-05 → A4-04 → A4-03 → A4-02
+
+Ветка: `agent/agent4-platform-input/A4-04-real-hid-integration` (worktree `agent3a`, от origin/main `57f6943`).
+Порядок работ задан оркестратором; каждый пункт — отдельный коммит.
+
+### [PLAN]
+
+1. **A4-05**: `InputPipeline<N>` в `include/platform/input_queue.h` (HID → SPSC с timestamp → `popNearest`),
+   в `sim/loop.cpp` выборка на каждом физическом шаге берёт ближайшую к времени шага; клавиатурный
+   эмулятор продолжает работать (его образцы тоже идут через очередь). `tests/test_hid.cpp`:
+   фейковый `IHid` + реальные функции конвейера (порядок, потеря при переполнении, ближайший образец).
+2. **A4-04**: в `sim/loop.cpp` вместо безусловного эмулятора — цепочка
+   `hid_create_native()` → `hid_create_fallback()` → `hid_create_emulator()`; `FCInput`/`make_fc_input`
+   не меняются, `IHid`/`StickSample` заморожены. `radio_connected` в UI — только для не-эмулятора.
+3. **A4-03**: `src/platform/hid_web.cpp` (`#ifdef __EMSCRIPTEN__`): `fs_hid_push` (KEEPALIVE) →
+   `InputQueue`; `web/shell.html` — кнопка «Подключить пульт» (`navigator.hid.requestDevice` по жесту,
+   фильтр 1209:4F54), `inputreport` → wasm-очередь, fallback Gamepad внутри `WebHid::poll`.
+   Проверка: `build_wasm.ps1` + консоль Chrome на localhost:8765 без ошибок.
+4. **A4-02**: `src/platform/hid_linux.cpp` (`#ifdef __linux__`): `/dev/hidraw*` по uevent VID/PID,
+   O_NONBLOCK, `EVIOCGRAB`, `clock_gettime(CLOCK_MONOTONIC)`; udev-правило в `README.md`.
+   Native-сборка Windows не меняется; Linux-файл проверяется кросс-компиляцией/синтаксисом, если доступен.
+
+Проверка после каждого пункта: `.\scripts\build_native.ps1` (exit 0, все ctest); для A4-03/A4-02 —
+`.\scripts\build_wasm.ps1` (exit 0) и консоль браузера.
+
+### [PROGRESS]
+
+- **A4-05 (коммит `A4-05: sim: ...`)**: `InputPipeline<N>` в `include/platform/input_queue.h`:
+  `pump(IHid*, max_polls)` опрашивает HID и кладёт образцы в `InputQueue` (переполнение = дроп нового),
+  `pop(t_us, out)` = `popNearest`. В `sim/loop.cpp` на каждом физическом шаге: `pump` (до 4 опросов) →
+  шаг получает образец, ближайший к своему времени `now - (steps-1-s)·1 мс`; эмулятор клавиатуры идёт
+  через тот же конвейер, `make_fc_input`/`FCInput` не тронуты. `tests/test_hid.cpp` +3 сценария на
+  фейковом `IHid` через реальные `pump/pop`: порядок без дублей, переполнение (4 из 6), ближайший образец.
+  `.\scripts\build_native.ps1` → exit 0, ctest **27/27 passed**.

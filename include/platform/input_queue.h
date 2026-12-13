@@ -54,4 +54,34 @@ private:
     bool has_stash_ = false;
 };
 
+// A4-05: конвейер ввода главного цикла «HID → SPSC-очередь → ближайший образец
+// к шагу физики». Живёт в sim/loop.cpp, экспортируется для tests/test_hid.cpp,
+// чтобы проверять реальный путь, а не только класс очереди.
+template<u32 N>
+class InputPipeline {
+public:
+    // Опрашивает hid не более max_polls раз; возвращает число образцов,
+    // реально попавших в очередь (при переполнении новые дропаются).
+    u32 pump(IHid* hid, u32 max_polls) {
+        if (!hid) return 0;
+        u32 n = 0;
+        StickSample s{};
+        while (n < max_polls) {
+            if (!hid->poll(s)) break;
+            if (!q_.push(s)) break;   // очередь полна: новый образец потерян
+            ++n;
+        }
+        return n;
+    }
+
+    // Ближайший к t_us образец; false = очередь пуста (out не меняется).
+    bool pop(u64 t_us, StickSample& out) { return q_.popNearest(t_us, out); }
+
+    void clear() { q_.clear(); }
+    u32 size() const { return q_.size(); }
+
+private:
+    InputQueue<N> q_;
+};
+
 } // namespace fs

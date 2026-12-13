@@ -5,6 +5,7 @@
 #include "core/constants.h"
 #include "core/math.h"
 #include "platform/hid.h"
+#include "platform/input_queue.h"
 #include "platform/mouse.h"
 #include "fc/fc_api.h"
 #include "physics/physics.h"
@@ -52,6 +53,12 @@ u32 g_frame_idx = 0;
 u32 g_bench_seconds = 0;
 IHid* g_hid = nullptr;
 StickSample g_sample{};
+// A4-05: HID-выборка с timestamp кладётся в SPSC-очередь, а физический шаг
+// забирает из неё ближайший по времени образец (ТЗ §6.1). Потребитель один —
+// главный цикл, поэтому InputQueue без блокировок.
+constexpr u32 INPUT_QUEUE_CAP = 64;
+constexpr u32 INPUT_POLLS_PER_STEP = 4;   // за шаг 1 кГц — до 4 кГц опроса устройства
+InputPipeline<INPUT_QUEUE_CAP> g_input;
 Track g_track;
 CollisionWorld g_world;
 
@@ -194,8 +201,16 @@ static void sim_frame() {
     if (ui_quit_requested()) g_quit = true;
 
     const u32 steps = g_stepper.advance(delta);
+    const u64 step_dt_us = static_cast<u64>(PHYS_DT * 1e6f);
     for (u32 s = 0; s < steps; ++s) {
-        if (g_hid) g_hid->poll(g_sample);   // BUG-05: выборка ввода на каждом шаге
+        // A4-05: шаги догоняют окно [now - steps*dt, now]; время шага s внутри
+        // окна. Опрос HID кладёт образцы в очередь, popNearest выбирает
+        // ближайший к шагу и отбрасывает устаревшие (BUG-05 сохранён).
+        g_input.pump(g_hid, INPUT_POLLS_PER_STEP);
+        const u64 back = static_cast<u64>(steps - 1 - s) * step_dt_us;
+        const u64 step_t = back < now ? now - back : 0;
+        StickSample nearest;
+        if (g_input.pop(step_t, nearest)) g_sample = nearest;
         const FCInput in = make_fc_input(phys_state(), g_ticks + s);
         FCOutput out{};
         for (u32 k = 0; k < FC_RATIO; ++k) fc_step(&in, &out);
