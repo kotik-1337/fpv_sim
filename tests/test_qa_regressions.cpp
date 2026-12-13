@@ -65,9 +65,10 @@ static void test_world_golden() {
     // мира — таксономии ворот v2 и rule-engine размещения препятствий.
     // A3-38 (3b): повторный пересчёт после расширения реестра анкеров
     // (floor/ceiling/wall/corner/stand/track/platform) и посадки по поверхности
-    // анкера. Структурные проверки ниже не менялись; детерминизм (два вызова
-    // world_generate с одним seed) проверяет test_world.
-    CHECK(baked.hash == 0x7e799b16251177b4ULL);
+    // анкера. A3-34 (3e, merge): merged-хэш учитывает LED-полосы ворот, коллизия
+    // не изменилась. Структурные проверки ниже не менялись; детерминизм
+    // (два вызова world_generate с одним seed) проверяет test_world.
+    CHECK(baked.hash == 0xa02e9f4f07d88b8fULL);
     CHECK(baked.collision_hash == 0x8fa0f4abu);
     CHECK(baked.collision_tris == 37968u);
 

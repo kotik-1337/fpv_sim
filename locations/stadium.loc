@@ -12,7 +12,7 @@ location "Night Bowl" {
   kit "stadium_modular_v1"
 
   zone pitch  { rect -50 -30 50 30 floor 0 ceiling 24 theme grass }
-  zone stands { ring 50 70 floor 0 ceiling 18 theme concrete }
+  zone stands { ring 50 70 floor 0 ceiling 18 theme concrete overlap 1 }
   zone tunnel { rect -8 -44 8 -30 floor 0 ceiling 3.0 tag launch }
 
   rule seats  { kit stand_block count 200 place stand  zone stands }
@@ -30,12 +30,12 @@ location "Night Bowl" {
     sector "climb"  { from 0.35 to 0.65 style hex }
     sector "stands" { from 0.65 to 0.85 style ladder }
     sector "dive"   { from 0.85 to 1.00 style dive }
-    gate start  { at 5   height 1.0  size 3.0 2.4 }
+    gate start  { at 5   height 1.2  size 3.0 2.4 }
     gate hex    { at 50  height 4.0  size 2.0 2.0 }
     gate ladder { at 90  height 8.0  size 2.0 2.0 anchor scoreboard }
     gate dive   { at 130 height 10.0 size 2.4 2.2 angle 35 }
     gate check  { at 160 height 2.0  size 4.0 4.0 anchor tunnel_exit }
   }
 
-  constraints { corridor_clear 2.0 gate_clear 5.0 max_verts 190000 max_gates 34 min_gate_spacing 8 max_turn_deg 90 climb_max_deg 35 }
+  constraints { corridor_clear 2.0 gate_clear 5.0 max_verts 190000 max_gates 34 min_gate_spacing 8 max_turn_deg 90 climb_max_deg 35 track_length 360 }
 }

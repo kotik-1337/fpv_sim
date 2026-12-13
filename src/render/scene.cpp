@@ -305,15 +305,22 @@ Mat4 camera_projection(const CameraSettings& s, f32 aspect) {
     return mat4_perspective(s.fov_deg * DEG2RAD, a, CAM_NEAR, CAM_FAR);
 }
 
-Mat4 camera_view(Vec3 body_p, Quat body_q, const CameraSettings& s) {
+Vec3 camera_eye(Vec3 body_p, Quat body_q, const CameraSettings& s) {
+    return v3_add(body_p, q_rotate(body_q, Vec3{s.offset_x, s.offset_y, s.offset_z}));
+}
+
+Mat4 camera_view_from_eye(Vec3 eye, Quat body_q, const CameraSettings& s) {
     // Tilt положительный = камера смотрит вверх: поворот вокруг правой оси (+Y)
     // на отрицательный угол (right-hand rule для +Y уводит нос вниз).
     const Quat tilt = q_axis_angle(Vec3{0.0f, -1.0f, 0.0f}, s.tilt_deg * DEG2RAD);
     const Quat cam_q = q_mul(body_q, tilt);
-    const Vec3 eye = v3_add(body_p, q_rotate(body_q, Vec3{s.offset_x, s.offset_y, s.offset_z}));
     const Vec3 fwd = q_rotate(cam_q, Vec3{1.0f, 0.0f, 0.0f});
     const Vec3 up = q_rotate(cam_q, Vec3{0.0f, 0.0f, 1.0f});
     return mat4_look_at(eye, v3_add(eye, fwd), up);
+}
+
+Mat4 camera_view(Vec3 body_p, Quat body_q, const CameraSettings& s) {
+    return camera_view_from_eye(camera_eye(body_p, body_q, s), body_q, s);
 }
 
 static void draw_scene(const BodyState& s) {
@@ -329,8 +336,13 @@ static void draw_scene(const BodyState& s) {
         gfx_depth_test(true);
     }
     const CameraSettings cam = camera_settings();
-    const Vec3 eye = v3_add(s.p, q_rotate(s.q, Vec3{cam.offset_x, cam.offset_y, cam.offset_z}));
-    const Mat4 view = camera_view(s.p, s.q, cam);
+    // A3-15: глаз не ниже земли + запас. Near-plane перпендикулярен оси
+    // взгляда, поэтому при тангаже вниз земля у нижнего края кадра
+    // оказывается ближе CAM_NEAR и срезается, даже если дрон её не пробил.
+    Vec3 eye = camera_eye(s.p, s.q, cam);
+    const f32 ground = world_height_at(eye.x, eye.y);
+    if (eye.z < ground + CAM_GROUND_MARGIN) eye.z = ground + CAM_GROUND_MARGIN;
+    const Mat4 view = camera_view_from_eye(eye, s.q, cam);
     const Mat4 proj = camera_projection(cam, g_aspect);   // BUG-11: aspect = окно
     const Mat4 vp = mat4_mul(proj, view);
     // Направление взгляда камеры (с учётом tilt) — из третьей строки view-матрицы.

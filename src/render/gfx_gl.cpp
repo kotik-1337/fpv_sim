@@ -135,12 +135,15 @@ bool load_gl() {
     return true;
 }
 
-GLuint g_prog = 0, g_post_prog = 0, g_tex = 0, g_dyn_tex = 0;
+GLuint g_prog = 0, g_post_prog = 0;
 // BUG-04: отслеживаем все созданные VBO/текстуры для корректного shutdown.
 // A3-03: уровни динамического разрешения занимают до 7 текстур/FBO сверх
 // двух FBO post-прохода, поэтому массивов хватает с запасом.
+// A6-18-5: сюда же регистрируются RGBA- и dynamic-текстуры (атлас мира, дрон,
+// blob shadow, HUD): раньше их id писался в единственный g_tex/g_dyn_tex и
+// затирал предыдущую текстуру (владелец терял учёт для shutdown).
 GLuint g_buffers[16] = {0};
-GLuint g_fbos[16] = {0}, g_extra_tex[16] = {0};
+GLuint g_fbos[16] = {0}, g_extra_tex[32] = {0};
 u32 g_buffer_count = 0, g_fbo_count = 0, g_extra_tex_count = 0;
 GLint g_u_mvp = -1, g_u_light = -1, g_u_tex = -1, g_u_alpha = -1;
 GLint g_post_u_mvp=-1, g_post_u_cur=-1, g_post_u_prev=-1,
@@ -311,8 +314,6 @@ void gfx_shutdown() {
     for (u32 i = 0; i < g_buffer_count; ++i)
         if (g_buffers[i]) glDeleteBuffers(1, &g_buffers[i]);
     g_buffer_count = 0;
-    if (g_tex) { glDeleteTextures(1, &g_tex); g_tex = 0; }
-    if (g_dyn_tex) { glDeleteTextures(1, &g_dyn_tex); g_dyn_tex = 0; }
     if (g_prog) { glDeleteProgram(g_prog); g_prog = 0; }
 }
 
@@ -326,25 +327,32 @@ u32 gfx_vbo(const void* vertices, u32 bytes) {
 }
 
 u32 gfx_texture_rgba(const u8* rgba, u32 w, u32 h) {
-    glGenTextures(1, &g_tex);
-    glBindTexture(GL_TEXTURE_2D, g_tex);
+    // A6-18-5: каждый вызов создаёт НОВУЮ текстуру и регистрирует её для
+    // shutdown. Вызывающий хранит свой id (atlas, drone, shadow, HUD) и не
+    // зависит от того, сколько текстур создано после него.
+    GLuint id = 0;
+    glGenTextures(1, &id);
+    if (g_extra_tex_count < 32) g_extra_tex[g_extra_tex_count++] = id;
+    glBindTexture(GL_TEXTURE_2D, id);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT);
     glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
-    return static_cast<u32>(g_tex);
+    return static_cast<u32>(id);
 }
 
 u32 gfx_texture_dynamic(u32 w, u32 h) {
-    glGenTextures(1, &g_dyn_tex);
-    glBindTexture(GL_TEXTURE_2D, g_dyn_tex);
+    GLuint id = 0;
+    glGenTextures(1, &id);
+    if (g_extra_tex_count < 32) g_extra_tex[g_extra_tex_count++] = id;
+    glBindTexture(GL_TEXTURE_2D, id);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
     glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
-    return static_cast<u32>(g_dyn_tex);
+    return static_cast<u32>(id);
 }
 
 void gfx_texture_update(u32 tex, const u8* rgba, u32 w, u32 h) {
@@ -355,7 +363,7 @@ void gfx_texture_update(u32 tex, const u8* rgba, u32 w, u32 h) {
 u32 gfx_texture_empty(u32 w, u32 h) {
     GLuint id = 0;
     glGenTextures(1, &id);
-    if (g_extra_tex_count < 16) g_extra_tex[g_extra_tex_count++] = id;
+    if (g_extra_tex_count < 32) g_extra_tex[g_extra_tex_count++] = id;
     glBindTexture(GL_TEXTURE_2D, id);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);

@@ -17,5 +17,8 @@ void sim_set_hud(bool enabled);          // отладочный слой (F1)
 // TASK-15r: запись/воспроизведение входного таймлайна. record=true пишет
 // record в path, иначе проигрывает path. nullptr/пусто выключает replay.
 void sim_set_replay(const char* path, bool record);
+// A4-13/A4-14: мир из `.loc`-файла вместо дефолтной open-локации от seed.
+// watch=true перечитывает файл при изменении mtime и пересобирает мир.
+void sim_set_location(const char* path, bool watch);
 
 } // namespace fs
