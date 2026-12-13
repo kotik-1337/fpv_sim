@@ -140,3 +140,4 @@ PR: [#14](https://github.com/kotik-1337/fpv_sim/pull/14) (OPEN, не мержи�
 - Изменённые файлы: `FEATURE_BACKLOG.md`, `docs/features/world-locations.md` (новый), `FPV_SIM_TECH_SPEC.md` (Приложение K), `agents/reports/agent8-features.md`.
 - Только `.md`; C++/CMake не тронуты.
 - Ветка: `agent/agent8-features/A8-15-world-locations`; PR: см. ниже.
+- PR: [#42](https://github.com/kotik-1337/fpv_sim/pull/42) (OPEN, не мержится мной).
