@@ -15,11 +15,6 @@ void world_gen_layout(WorldBuilder& b, Rng32& rng, Track& track) {
     track_generate(track.seed, track);
 }
 
-// [2] Heightfield-террейн (3d).
-void world_gen_terrain(WorldBuilder& b, Rng32& rng, const Track& track) {
-    (void)b; (void)rng; (void)track;
-}
-
 // [3] Структуры: ворота/препятствия (3b).
 void world_gen_structures(WorldBuilder& b, Rng32& rng, Track& track) {
     (void)b; (void)rng; (void)track;
