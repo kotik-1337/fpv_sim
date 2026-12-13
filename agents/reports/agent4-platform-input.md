@@ -373,3 +373,52 @@ Hot reload, проверенный прогоном `--loc=watch.loc --loc-watch
 - **Ветка:** `agent/agent4-platform-input/A4-17-hotplug-fixes`; коммит
   `A4-17: hid: fix stale selection and connected events`.
 - **PR:** #58 — https://github.com/kotik-1337/fpv_sim/pull/58 (не мержить: решение оркестратора).
+
+## A4-18 (P2) — round-trip `--loc-export` → `loc_parse` → тот же `loc_hash`
+
+Ветка: `agent/agent4-platform-input/A4-18-loc-export-roundtrip` (worktree `agent3e`, от origin/main `8cdaf79`).
+Источник: finding A6-20-1 (Agent 6). XFAIL-тест `tests/test_loc_golden.cpp` не редактировался.
+
+### [PLAN]
+
+- Причины из A6-20-1: у `location` нет `{}`; у `circle` печатались 4 числа; пустые имена писались как `-`;
+  пустой `style`; потерян `track_length`; финальный `hash` без `#`.
+- Сериализатор: полный документ схемы 1 (все хэшируемые поля явно), имена всегда в кавычках с
+  экранированием `"` и `\`, f32 через `%.9g` (9 значащих цифр достаточно для побитового round-trip
+  binary32), детерминированный порядок секций; хэш в конце — только `#`-комментарий.
+- Проверка: `.\scripts\build_native.ps1` → exit 0, все ctest; вручную export→parse→hash для
+  `locations/*.loc` и стресс-файла со спецсимволами.
+
+### [PROGRESS]
+
+- `src/sim/loc_cli.cpp`: `loc_cli_export_txt` переписан: `location "<имя>" { … }` и все секции
+  (`schema`, `seed`, `archetype`, `terrain`, `palette`, `lighting`, `kit`, `zone`, `rule`, `anchor`,
+  `route`, `pin`, `constraints`); `track_length` добавлен в `constraints`; `hash` → `# hash 0x…`.
+- Помощники `write_num` (`%.9g`) и `write_str` (кавычки + экранирование); формы зон по `shape`:
+  rect 4 числа, circle 3, ring 2.
+- Пустые имена (`rule zone/material`, `sector style`, `gate anchor`, `zone theme/tag`) пишутся
+  как `""`, а не `-`.
+- `docs/locations/loc-dsl-guide.md` §11.2: актуальные флаги CLI вместо «ещё не реализован» +
+  контракт round-trip выгрузки.
+
+### [DONE]
+
+- **Сборка:** `.\scripts\build_native.ps1` → exit 0, ctest **39/39 passed**.
+- **Round-trip (hash исходного файла → hash повторного разбора выгрузки):**
+
+  | локация | исходный hash | после export→parse | результат |
+  |---|---|---|---|
+  | `minimal.loc` | `0x77D5FE8CEE8C91B2` | `0x77D5FE8CEE8C91B2` | совпал |
+  | `open_dune.loc` | `0x17784D515109029C` | `0x17784D515109029C` | совпал |
+  | `parking.loc` | `0xD67CDFF8C07D2531` | `0xD67CDFF8C07D2531` | совпал |
+  | `stadium.loc` | `0x5E84251A49C9916A` | `0x5E84251A49C9916A` | совпал |
+
+- **До фикса:** разбор выгрузки падал: `build\loc_rt\open_dune.txt:3: ожидалось '{' после имени
+  локации` (та же ошибка, что в A6-20-1).
+- **Идемпотентность текста:** `export(parse(export(desc)))` побайтно равен первому экспорту для
+  4 локаций и стресс-файла (кавычки/слэш в имени, пустые строки, circle/ring, pin, пустой style,
+  palette -1).
+- **Файлы:** `src/sim/loc_cli.cpp`, `docs/locations/loc-dsl-guide.md`, этот отчёт.
+- **Ветка:** `agent/agent4-platform-input/A4-18-loc-export-roundtrip`; коммит
+  `A4-18: tool: loc-export round-trip`.
+- **PR:** (заполняется после `gh pr create`).
