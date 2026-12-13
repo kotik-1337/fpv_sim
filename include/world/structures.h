@@ -12,11 +12,13 @@ namespace fs {
 // Грамматика вместо случайных кубов: каждый архетип собирается
 // параметрической функцией (базовая форма → детали → декор), материал
 // берётся из реестра 3e (world/texture_gen.h), оттенок — из палитры
-// сектора. Размещение: jittered grid + Poisson rejection, посадка на
-// террейн через world_height_at, коридор трассы и проёмы ворот свободны.
+// сектора. Размещение: движок правил (якорь → правило → маска), Poisson
+// rejection, посадка на террейн через world_height_at, коридор трассы и
+// проёмы ворот свободны.
 
 // Архетип ворот: индекс = Gate.type & 3 (стиль задаёт грамматика сектора,
-// слой [1], а не голый rng).
+// слой [1], а не голый rng). Обратная совместимость: таксономия v2
+// (ниже) кодируется в старших битах type, младшие биты не меняются.
 constexpr u32 GATE_ARCHETYPES = 4;
 enum GateArchetype : u16 {
     GATE_ARCH_SQUARE = 0,   // квадратная рама: стойки, перекладина, раскосы
@@ -38,24 +40,149 @@ enum ObstacleArchetype : u16 {
     OBS_ARCH_BARRIER      // сегментный барьер
 };
 
-// Флаги Gate.flags (конвенция 3b для старта/финиша).
+// ── A3-32: таксономия ворот v2 ────────────────────────────────────────
+// Кодирование без изменения POD Track::Gate:
+//   type = arch | (class << 4) | (variant << 8)
+// arch (2 бита) сохраняет старых потребителей (scene, lap, world_bake
+// читают type & 3); class (4 бита) — класс из таблицы §3 спеки
+// world-locations; variant (8 бит) выбирает детали внутри класса.
+constexpr u16 GATE_TYPE_ARCH_MASK    = 0x0003;
+constexpr u16 GATE_TYPE_CLASS_MASK   = 0x00F0;
+constexpr u16 GATE_TYPE_VARIANT_MASK = 0xFF00;
+constexpr u32 GATE_TYPE_CLASS_SHIFT   = 4;
+constexpr u32 GATE_TYPE_VARIANT_SHIFT = 8;
+
+// 13 классов таблицы §3 + AUTO (0) = класс не задан, легаси-поведение.
+enum GateClass : u16 {
+    GATE_CLASS_AUTO = 0,
+    GATE_CLASS_SQUARE,     // Square race 1.52×1.52 м
+    GATE_CLASS_CHAMP,      // Championship 2.13×1.83 м
+    GATE_CLASS_HEX,        // Hex, апофема 2.0 м
+    GATE_CLASS_RING,       // Ring ⌀ 2.0–2.5 м
+    GATE_CLASS_ARCH,       // Arch (whoop) 1.07×0.6 м
+    GATE_CLASS_LITE,       // Lite glowing 0.48×0.48 м (19″)
+    GATE_CLASS_MICRO,      // Micro 1.02×1.22 м
+    GATE_CLASS_DIVE,       // Dive: square, наклон 20–40°, высота
+    GATE_CLASS_LAUNCH,     // Launch: вход снизу, выход вверх
+    GATE_CLASS_FLAGS,      // Flags/slalom: плоскость без проёма
+    GATE_CLASS_START,      // Start/finish 3.0×2.4 м+ с таймингом
+    GATE_CLASS_LADDER,     // Ladder/tower/double: составной
+    GATE_CLASS_CHECK,      // Invisible checkpoint
+    GATE_CLASS_COUNT
+};
+static_assert(GATE_CLASS_COUNT <= 16, "GateClass должен влезать в 4 бита type");
+
+// Маска проёма (хит-зона A3-35). Хит-зона НЕ участвует в коллизии:
+// коллизия — только рама/стойки (A3-33, A3-54).
+enum GateMask : u8 {
+    GATE_MASK_RECT = 0,     // |u| ≤ hw && |w| ≤ hh
+    GATE_MASK_ELLIPSE,     // (u/hw)² + (w/hh)² ≤ 1
+    GATE_MASK_HEX,         // |u| ≤ hw && |w| ≤ hh − |u|·k
+    GATE_MASK_PLANE,       // без ограничений (флаги/чекпоинт)
+    GATE_MASK_MULTI_RECT   // несколько прямоугольных проёмов (ladder)
+};
+
+// Полное описание класса: размеры проёма (half_w/half_h), толщина профиля,
+// маска хит-зоны, материал рамы и признак эмиссии (A3-34: яркий vertex
+// color, не зависящий от освещения).
+struct GateClassSpec {
+    f32 half_w;
+    f32 half_h;
+    f32 thickness;
+    u8 mask;       // GateMask
+    u8 base_arch;  // GateArchetype для младших бит type
+    u16 material;  // MaterialId (реестр 3e)
+    u8 emissive;   // 1 = LED/эмиссия
+    u8 solid;      // 1 = рама участвует в коллизии, 0 = только хит-зона
+};
+
+// Спека по полному type: если class == AUTO, поведение легаси (4 архетипа).
+GateClassSpec gate_class_spec(u16 type);
+
+// Кодирование/декодирование type.
+u16 gate_type_encode(u16 arch, u16 gate_class, u16 variant);
+u16 gate_type_arch(u16 type);
+u16 gate_type_class(u16 type);
+u16 gate_type_variant(u16 type);
+// Имя класса для отчётов/логов ("square", "champ", ...).
+const char* gate_class_name(u16 type);
+
+// Флаги Gate.flags (конвенция 3b).
 constexpr u16 GATE_FLAG_START_FINISH = 0x1;
+constexpr u16 GATE_FLAG_EMISSIVE     = 0x2;   // класс с LED/эмиссией (A3-34)
 
 // Параметры размещения и бюджеты (§6.7.4/§6.7.5).
 constexpr f32 STRUCT_OBSTACLE_MIN_DIST = OBSTACLE_MIN_DIST;  // Poisson, м (2.5)
 constexpr f32 STRUCT_TRACK_CLEAR      = 5.5f;   // свободный коридор у трассы, м
 constexpr f32 STRUCT_GATE_CLEAR_R     = 6.0f;   // свободная зона ворот (в плоскости), м
 constexpr f32 STRUCT_GATE_CLEAR_DEPTH = 6.0f;   // ...и по нормали ворот, м
+constexpr f32 STRUCT_START_CLEAR_R    = 12.0f;  // запретная зона стартовой площадки
 constexpr u32 DECOR_PER_SECTOR_MAX    = 32;     // лимит декораций на сектор
 constexpr u32 DECOR_MAX_ITEMS         = 160;    // общий лимит декораций
 
 // Архетип ворот → параметры проёма, м (half_w/half_h — внутренний проём).
+// Для полного v2-type возвращает размеры класса; для 0..3 (без class) —
+// легаси-размеры, на которые опираются world_bake и lap.
 struct GateSpec {
     f32 half_w;
     f32 half_h;
     f32 thickness;
 };
 GateSpec gate_archetype_spec(u16 archetype);
+
+// ── A3-33: движок правил размещения ──────────────────────────────────
+// Каждый объект появляется из правила с якорем и маской; rng выбирает
+// только вариант внутри правила. Якоря:
+//   ZONE  — открытая зона/площадка сектора (start plaza),
+//   GRID  — регулярная сетка модулей (sweeper),
+//   BAY   — ряды вдоль трассы (chicane),
+//   RIDGE — линия хребта/склона (elevation),
+//   CLUSTER — центр композиции (hero).
+enum PropAnchor : u8 {
+    PROP_ANCHOR_ZONE = 0,
+    PROP_ANCHOR_GRID,
+    PROP_ANCHOR_BAY,
+    PROP_ANCHOR_RIDGE,
+    PROP_ANCHOR_CLUSTER,
+    PROP_ANCHOR_COUNT
+};
+const char* prop_anchor_name(u8 anchor);
+
+// Иерархия композиции (правило 1-3-9): hero/supporting/filler.
+enum PropTier : u8 {
+    PROP_TIER_HERO = 0,
+    PROP_TIER_SUPPORTING,
+    PROP_TIER_FILLER,
+    PROP_TIER_COUNT
+};
+const char* prop_tier_name(u8 tier);
+
+// Диагностика последнего размещения: сколько объектов дал каждый якорь/
+// уровень и сколько кандидатов отсеяно какой маской.
+struct PlacementStats {
+    u32 placed_tier[PROP_TIER_COUNT];
+    u32 placed_anchor[PROP_ANCHOR_COUNT];
+    u32 gate_classes[GATE_CLASS_COUNT];   // сколько ворот каждого класса
+    u32 rejected_corridor;   // коридор трассы
+    u32 rejected_gate;       // проём/подход ворот
+    u32 rejected_slope;      // склон/посадка
+    u32 rejected_poisson;    // минимальная дистанция / пересечение OBB
+    u32 rejected_arena;      // за ареной или в стартовой зоне
+    u32 rejected_budget;    // вершины/лимит Track
+    u32 anchors;             // всего якорных слотов
+    u32 clusters;            // композиций hero/supporting/filler
+    u32 hash;                // FNV-1a по (rule, anchor, tier, type)
+};
+const PlacementStats& structures_placement_stats();
+
+// Журнал размещения [3]: на каждый Obstacle.id записаны правило, якорь и
+// уровень иерархии. count = число размещённых препятствий в последнем мире.
+struct PropPlacement {
+    u8 rule;    // PropTier + 1 (0 = слот не размещён)
+    u8 anchor;  // PropAnchor
+    u8 tier;    // PropTier
+};
+const PropPlacement* structures_placement_log(u32& count);
 
 // ── Детерминизм ──────────────────────────────────────────────────────
 // FNV-1a по битам полей: используется отчётом и будущими тестами
