@@ -153,6 +153,87 @@ static void test_input_queue_loss() {
     CHECK(!q.popNearest(9999, s));
 }
 
+namespace {
+
+// A4-05: фейковый пульт с заданными timestamp — проверяем реальный путь
+// loop.cpp (InputPipeline::pump/pop), не окно и не устройство.
+class FakeHid final : public IHid {
+public:
+    FakeHid(const u64* times, u32 n) : times_(times), n_(n), i_(0), seq_(0) {}
+    bool open() override { return true; }
+    void close() override {}
+    bool poll(StickSample& out) override {
+        if (i_ >= n_) return false;
+        out = sample(times_[i_++]);
+        out.seq = ++seq_;
+        return true;
+    }
+    const char* name() const override { return "fake-hid"; }
+private:
+    const u64* times_;
+    u32 n_, i_;
+    u8 seq_;
+};
+
+} // namespace
+
+// A4-05: реальный путь главного цикла: pump ограничен за шаг, pop отдаёт
+// образцы строго по порядку и ровно один раз.
+static void test_pipeline_real_path() {
+    InputPipeline<8> p;
+    const u64 times[] = {1000, 2000, 3000, 4000, 5000};
+    FakeHid hid(times, 5);
+
+    CHECK(p.pump(&hid, 4) == 4);      // за шаг не больше лимита
+    StickSample s{};
+    CHECK(p.pop(1400, s)); CHECK(s.t_us == 1000);
+    CHECK(p.pop(1600, s)); CHECK(s.t_us == 2000);
+
+    CHECK(p.pump(&hid, 4) == 1);      // остался один отчёт
+    CHECK(p.pop(2600, s)); CHECK(s.t_us == 3000);
+    CHECK(p.pop(3600, s)); CHECK(s.t_us == 4000);
+    CHECK(p.pop(4600, s)); CHECK(s.t_us == 5000);
+    CHECK(!p.pop(5000, s));           // очередь пуста
+
+    CHECK(p.pump(&hid, 4) == 0);      // устройство молчит
+    CHECK(p.pump(nullptr, 4) == 0);   // без пульта конвейер не падает
+}
+
+// A4-05: переполнение в реальном пути: новые образцы дропаются, старые
+// выдаются по порядку без дублей.
+static void test_pipeline_overflow() {
+    InputPipeline<4> p;
+    const u64 times[] = {100, 200, 300, 400, 500, 600};
+    FakeHid hid(times, 6);
+    u32 pushed = 0, n = 0;
+    while ((n = p.pump(&hid, 4)) > 0) pushed += n;
+    CHECK(pushed == 4);               // 5-й и 6-й не влезли
+
+    u32 popped = 0;
+    StickSample s{};
+    for (u64 t = 100; t <= 400; t += 100) {   // шаг «идёт» вслед за образцами
+        CHECK(p.pop(t, s));
+        CHECK(s.t_us == t);
+        ++popped;
+    }
+    CHECK(popped == 4);
+    CHECK(!p.pop(400, s));
+}
+
+// A4-05: ближайший к шагу образец выбирается и в конвейере, а отложенный
+// образец не теряется на следующем шаге.
+static void test_pipeline_nearest() {
+    InputPipeline<8> p;
+    const u64 times[] = {1000, 2000, 3000};
+    FakeHid hid(times, 3);
+    CHECK(p.pump(&hid, 8) == 3);
+    StickSample s{};
+    CHECK(p.pop(1400, s)); CHECK(s.t_us == 1000);
+    CHECK(p.pop(1600, s)); CHECK(s.t_us == 2000);   // был отложен
+    CHECK(p.pop(2600, s)); CHECK(s.t_us == 3000);
+    CHECK(!p.pop(2600, s));
+}
+
 int main() {
     test_crsf_parse();
     test_spsc_order_loss();
@@ -161,6 +242,9 @@ int main() {
     test_pop_nearest_stale();
     test_pop_nearest_order();
     test_input_queue_loss();
+    test_pipeline_real_path();
+    test_pipeline_overflow();
+    test_pipeline_nearest();
     if (failures) {
         std::printf("test_hid: FAILED (%d)\n", failures);
         return 1;

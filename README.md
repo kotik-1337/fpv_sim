@@ -26,6 +26,25 @@
 - **Space** — ARM / DISARM (при DISARM моторы стоят, при ARM работает dynamic idle ~1500 RPM)
 - **R** — сброс дрона, **F1** — включить/выключить отладочный HUD, **F4** — запустить PID autotune
 
+Порядок источников стиков: реальный пульт (Win32 HID / Linux hidraw / WebHID) → SDL Gamepad →
+клавиатурный эмулятор. Все источники отдают одинаковые каналы CRSF Mode 2, `FCInput` не меняется.
+
+### Реальный пульт на Linux (udev)
+
+USB-пульт EdgeTX/RadioMaster определяется как HID `1209:4F54` и читается из `/dev/hidraw*`.
+Чтобы открывать его без root, добавьте udev-правило:
+
+```bash
+# /etc/udev/rules.d/99-ace-fpv.rules
+KERNEL=="hidraw*", ATTRS{idVendor}=="1209", ATTRS{idProduct}=="4f54", MODE="0660", TAG+="uaccess"
+```
+
+Применить и переподключить пульт:
+
+```bash
+sudo udevadm control --reload-rules && sudo udevadm trigger
+```
+
 FC по умолчанию уже настроен под наш плант: roll/pitch autotuned (`P40/I40/D30`,
 перерегулирование ~1.00, bounce-back 0), yaw — Betaflight `use_integrated_yaw`
 с рекомендованным тюном `P30/I0/D25 F60` (D поднят с 20 для демпфирования).

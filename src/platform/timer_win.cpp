@@ -1,5 +1,5 @@
 #include "core/timer.h"
-#ifndef __EMSCRIPTEN__
+#if defined(_WIN32) && !defined(__EMSCRIPTEN__)   // A4-02: не мешаем Linux-ветке
 #include <windows.h>
 
 namespace fs {
@@ -17,4 +17,4 @@ u64 timer_now_us() {
 }
 
 } // namespace fs
-#endif // !__EMSCRIPTEN__
+#endif // _WIN32 && !__EMSCRIPTEN__
