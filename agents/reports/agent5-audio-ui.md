@@ -40,4 +40,35 @@
   меню; выход через QUIT/закрытие окна) — координация с Agent 3/4.
 - `tests/test_ui.cpp`: стек, фокус/навигация, Enter, Esc, QUIT, клик мышью,
   disabled, масштаб координат. `build_native.ps1` → exit 0, **23/23 ctest**.
+- `README.md`: управление меню (Esc/Tab, стрелки/мышь, Enter) и выход через QUIT.
+- Проверка в браузере (WASM): клавиатурный ввод в in-app браузере автоматизировать
+  нельзя (CDP-нажатие слишком короткое для покадрового edge-детекта, синтетические
+  KeyboardEvent до SDL не доходят). Рендер экранов проверен в WASM-сборке со
+  временно открытым меню: Main/Radio/PID/RATES отрисованы в браузере, затем
+  временный код убран и WASM пересобран. Навигацию клавишами проверил на native
+  `ace.exe` через `PostMessage` (меню, фокус, Radio, PID) по скриншотам.
+
+## [DONE]
+
+- Изменённые файлы: `include/ui/ui.h`, `src/ui/ui.cpp`, `include/render/hud.h`,
+  `src/render/hud.cpp`, `src/sim/loop.cpp`, `src/platform/window_sdl.cpp`
+  (Esc больше не закрывает приложение), `tests/test_ui.cpp`, `README.md`,
+  `agents/reports/agent5-audio-ui.md`.
+- Экраны: **Main** (CONTINUE / RADIO / PID TUNING / RATES / QUIT),
+  **Radio** (статус подключения, VBAT/ARMED, live-бары THR/ROL/PIT/YAW из
+  `g_sample`, CONNECT-заглушка, BACK), **PID Tuning** (P/I/D/FF R/P/Y из
+  `fc_get_config`, read-only P-слайдеры до A5-12, RATES, LPF, BACK),
+  **Rates** (заглушка A5-13: RATE/CURVE/CENTER, BACK).
+- Управление: Esc/Tab открывают меню; ↑/↓ или мышь — фокус; Enter или клик —
+  активация; Esc — назад. Клики мыши не влияют на полёт, стики работают всегда;
+  стрелки при открытом UI не меняют камеру.
+- Сборка: `.\scripts\build_native.ps1` → exit 0; `.\scripts\build_wasm.ps1` → OK.
+- Тесты: **23/23 ctest** (включая `test_ui`, `test_bounce`, `test_dynamic`,
+  `test_integration`, `test_yaw_inertia`).
+- WASM-консоль: только штатный stderr-лог запуска (`[world] ...`, `[sim] spawn ...`),
+  реальных ошибок JS/WebGL нет.
+- Координация: `window_sdl.cpp` (зона Agent 3/4) изменён минимально; подсказка в
+  `web/shell.html` («ESC — выход из цикла») устарела — обновить Agent 4.
+- Коммит: `A5-14: ui: screen stack, navigation and HUD integration`.
+- PR: создаётся после push ветки (см. финальный коммит отчёта).
 
