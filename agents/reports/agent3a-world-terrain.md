@@ -91,4 +91,52 @@
 - Слой [1] реализован; `Track` расширен по §5.9; helper `track_layout_at` готов для
   [2] террейна (3d), структур (3b) и bake (3f).
 - Сборка и все 21 тест зелёные; блокеров нет.
-- PR: см. ссылку в задаче/ответе координатору.
+- PR: см. ссылку в задаче/ответу координатору.
+
+## A3-16f: спавн на поверхности трассы (A9-07a)
+
+Ветка: `agent/agent3a-world-terrain/A3-16f-spawn-height` (от `origin/main` `17ddd42`).
+
+### [PLAN]
+
+- Источник бага (находка A6-15): `world_gen_layout` брал точку сплайна t=0 (z ≈ 1.99 м)
+  и добавлял 0.5 м → `spawn.z = 2.49` при земле 0.00. Но коридор трассы и стартовая
+  площадка по контракту слоя [2] плоские (`z = 0`), значит спавн должен стоять на
+  поверхности + клиренс, а не на высоте гоночной линии.
+- Исправить только `track_layout.cpp`: `spawn` в XY на гоночной линии t=0,
+  `spawn.z = клиренс`, `spawn_q` по тангенсу. Секторы/ворота не трогать.
+- Проверка: `tests/test_spawn.cpp` (CMake подхватывает `tests/test_*.cpp`);
+  `test_world.cpp` принадлежит A6 и не изменяется.
+
+### [PROGRESS]
+
+- `LAYOUT_SPAWN_CLEARANCE = 0.5f`, обоснование: нижняя точка корпуса дрона —
+  центральная сфера `DRONE_SPHERE_R = 0.03 м` под центром (лучевые сферы
+  `ARM_SPHERE_R = 0.022 м`, камера 0.018 м на +0.015 м), т.е. остаётся ≥ 0.47 м
+  посадочного запаса; 0.5 м совпадает с нижней границей зажима высоты спавна в
+  `sim/loop.cpp` (`ground + 0.5`).
+- `world_gen_layout`: z сплайна больше не переносится на спавн (секторная волна
+  высоты строится для ворот и рельефа); `spawn_q = spawn_quat(tan)` без изменений.
+- `tests/test_spawn.cpp`: `spawn.z <= 0.6`, `|spawn.z − (world_height_at + 0.5)| ≤ 0.05`,
+  `clearance ≥ DRONE_SPHERE_R`, XY совпадает с `track_layout_at(0)`, `q_rotate(spawn_q, +X)`
+  совпадает с тангенсом.
+
+### Результат
+
+```
+до:    spawn z=2.49 ground=0.00
+после: spawn (-5.81 43.53 0.50) ground 0.00 clearance 0.50 q=(-0.18 -0.05 -0.01 0.98)
+```
+
+`test_world` (A6): `spawn z=0.50 ground=0.00`, коридор по-прежнему плоский
+(`corridor 0.000`), остальные метрики мира не изменились.
+
+### [DONE]
+
+- Изменённые файлы: `src/world/track_layout.cpp`, `tests/test_spawn.cpp` (новый),
+  `agents/reports/agent3a-world-terrain.md`.
+- Сборка: `.\scripts\build_native.ps1` → exit 0; ctest **24/24 passed**.
+- Коммит: `A3-16: world: fix spawn height on track surface` (66c945b).
+- PR: [#27](https://github.com/kotik-1337/fpv_sim/pull/27)
+  `A3-16: world: fix spawn height on track surface` (создан через
+  `C:\Program Files\GitHub CLI\gh.exe`; не смержен).
