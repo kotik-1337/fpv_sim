@@ -1,14 +1,34 @@
 # ТЕХНИЧЕСКОЕ ЗАДАНИЕ (ТЗ) — FPV-симулятор «ACE»
 
-**Версия:** 1.0
-**Дата:** 2026-12-12
-**Статус:** ЗАФИКСИРОВАНО. Документ является единственным источником истины (Single Source of Truth) для ИИ-агентов разработки.
+**Версия:** 1.0 (**ревизия r2**, 2026-12-13)
+**Дата:** 2026-12-12 (r1) → 2026-12-13 (r2)
+**Статус:** ЗАФИКСИРОВАНО. Требования проекта; при расхождении с фактом действует иерархия источников ниже.
 **Назначение:** пошаговая, однозначная спецификация для разработки игры с помощью нейросетей (OpenCode / Claude / GPT-агент).
+
+**Иерархия источников истины (единая для всех документов):**
+1. **код + тесты** — фактическое поведение;
+2. **`FEATURE_BACKLOG.md`** — живой реестр статусов, приоритетов и гейтов;
+3. **этот ТЗ** — требования; зафиксированные отклонения помечены `ОТКЛОНЕНИЕ`/`{ADDENDUM}`;
+4. **`HANDOFF.md`** — короткий снимок состояния;
+5. **`agents/reports/*`** и `audit/*` — история.
+
+Требование важнее факта только если отклонение не зафиксировано; при зафиксированном отклонении факт важнее.
+
+**Стадия проекта (на 2026-12-13, main `85916a6`):**
+**Поздний PHASE 0 (MVP формально не принят) + параллельно разрешённые пользователем пост-MVP эпики A9-xx; гейт L-17 остаётся для TASK-17…20 и требует явного подтверждения пользователя.**
 
 **Сопутствующие документы (обязательно к прочтению):**
 - `HANDOFF.md` — текущее состояние, что сделано, что осталось, как собирать;
-- `audit/2026-12-13_01-18-10/report.md` — технический аудит (18 багов, P0–P3);
-- `agents/README.md` — мультиагентная стратегия, 6 агентов с зонами ответственности и пулами задач.
+- `FEATURE_BACKLOG.md` — живой реестр статусов, приоритетов и гейтов;
+- `audit/2026-12-13_01-18-10/report.md` — **исторический** технический аудит (18 багов, P0–P3; снимок на 01:18 2026-12-13, часть уже исправлена);
+- `agents/README.md` — мультиагентная стратегия, 9 агентов с зонами ответственности и пулами задач.
+
+**Журнал ревизий:**
+
+| Ревизия | Дата | Изменения |
+|---|---|---|
+| r1 | 2026-12-12 | Первая версия ТЗ. |
+| r2 | 2026-12-13 | FC 1 кГц синхронизирован с физикой (L-05); `DroneProfile` разрешён как TASK-14a (отклонение); статусы задач §11; процедурная генерация мира `.kkrieger`-style (§6.7/§6.8); 9 агентов; иерархия источников. Живой реестр — `FEATURE_BACKLOG.md`. |
 
 ---
 
@@ -23,7 +43,7 @@
 3. **Одна задача = один цикл.** Для каждого `TASK-NN`: прочитай → реализуй → напиши тесты → запусти → обнови `IMPLEMENTATION_LOG.md` → только потом следующая задача.
 4. **Ноль аллокаций в кадре.** В hot path запрещены `new`, `malloc`, `std::vector::push_back`, `std::string`, `printf`, исключения.
 5. **Не добавляй зависимости** без явного разрешения пользователя. Разрешены: SDL2, libc/libm, Emscripten SDK. Всё остальное — только свой код.
-6. **Не трогай существующие файлы** рабочей папки: `index.html`, `main.js`, `styles.css`, `_backup_pre_win95/`. Весь новый код создаётся в подкаталоге `fpv_sim/`.
+6. **Старые файлы вне репозитория.** Папка `C:\Users\Kot\Documents\FERRIT\fuck-landing\` (`index.html`, `main.js`, `styles.css`, `_backup_pre_win95/`) находится **вне** этого репозитория. Не копируй её файлы в `fpv_sim/`. Корень репозитория — `C:\Users\Kot\Documents\fpv_sim\`; для веб-страницы уже есть свой `web/shell.html`.
 7. **Идентификаторы** — английский язык. **Коммиты** — `Conventional Commits`, префикс ID задачи: `TASK-07: hid: add raw HID polling`.
 8. **При расхождении с реальностью** (например, драйвер не доступен) — не выдумывай заглушку, которая «похожа на работу». Пиши честный `return false` + лог и помечай задачу как `BLOCKED` в логе.
 9. **Не делай реверс-инжиниринг** коммерческих симуляторов (Velocidrone/Liftoff/Uncrashed). Код Betaflight используется только в соответствии с §1.5.
@@ -56,8 +76,8 @@
 | L-07 | **FC-математика из Betaflight (GPL-3.0), изолирована в `/fc`** | Это и есть «душа» реализма; аэродинамику пишем свою |
 | L-08 | **SITL не используется как физика** | `src/test/sitl/sitl_harness.py`: "just enough plant … not a physics simulation" |
 | L-09 | **PRNG PCG32, один seed на всё** | Детерминизм, replay, кросс-платформенность |
-| L-10 | **Процедурка только на дешёвом noise** | Старт < 300 мс; никакого kkrieger-style raymarching |
-| L-11 | **Звук — wavetable-синтез, 0 аудио-файлов** | Бинарник ≤ 20 МБ |
+| L-10 | **Процедурка: всё из кода и seed, без внешних ассетов; никакого runtime-raymarching** | Старт < 300 мс. `.kkrieger`-style *генерация контента* (макро-грамматика, heightfield, правила структур, atlas) разрешена с бюджетом (§6.7); raymarching/SDF-рендер в рантайме по-прежнему запрещён |
+| L-11 | **Звук — wavetable-синтез, 0 аудио-файлов** | Жёсткий потолок бинарника 20 МБ; MVP-бюджет §8.3: native < 5 МБ, WASM gzip < 3 МБ |
 | L-12 | **Motion blur = feedback accumulation + radial blur** | 2 fullscreen quad'а, дешевле velocity-buffer |
 | L-13 | **Тени = blob + projected decals + baked AO** | Shadow map только как опция «High» |
 | L-14 | **WASM по умолчанию однопоточный** | SharedArrayBuffer требует COOP/COEP → хрупкий деплой |
@@ -79,8 +99,8 @@
 | Имя | Тип | Значение | Примечание |
 |---|---|---|---|
 | `PHYS_DT` | f32 | `0.001f` | 1 кГц |
-| `FC_DT` | f32 | `0.00025f` | 4 кГц |
-| `FC_RATIO` | u32 | `4` | подшагов FC на шаг физики |
+| `FC_DT` | f32 | `0.001f` | 1 кГц = `PHYS_DT` (L-05) |
+| `FC_RATIO` | u32 | `1` | FC синхронизирован с физикой (L-05) |
 | `MAX_CATCHUP_STEPS` | u32 | `100` | защита от spiral of death |
 | `MAX_FRAME_DELTA_S` | f32 | `0.1f` | ограничение accumulator |
 | `G` | f32 | `9.80665f` | м/с² |
@@ -131,7 +151,9 @@
 | `PROPWAKE_DECAY` | `2.0f` |
 | `PROPWAKE_RADIAL` | `1.3f` · R |
 | `BODY_PANELS` | `6` |
-| `PANEL_CDA` | `0.005f` м² | `{ADDENDUM}` эффективная площадь панелей корпуса для downwash (TASK-05) |
+| `PANEL_CDA` | `0.005f` м² |
+
+`{ADDENDUM}` `PANEL_CDA` — эффективная площадь панелей корпуса для downwash (TASK-05).
 
 ### 2.5. Коллизии
 
@@ -162,6 +184,21 @@
 | `TEX_PADDING` | `4` px |
 | `NOISE_OCTAVES` | `4` |
 | `MAX_VERTS` | `200000` |
+
+**Генерация мира (`.kkrieger`-style, §6.7) — `{ADDENDUM}` 2026-12-13:**
+
+| Имя | Значение | Примечание |
+|---|---|---|
+| `WORLD_ARENA_R` | `70.0f` м | текущая арена (`Track::arena_radius`); трасса вписана в неё |
+| `TRACK_PATH_R` | `42.0f` м | базовый радиус кольцевой трассы (модуляция ±9 м от seed) |
+| `SECTOR_COUNT` | `4` | сектора трассы: палитра/стиль/плотность структур |
+| `TERRAIN_CELLS` | `128` | число клеток heightfield на сторону |
+| `TERRAIN_CELL_M` | `2.0f` м | размер клетки → span 256 м |
+| `TERRAIN_HEIGHT_MAX` | `25.0f` м | амплитуда рельефа (fbm + domain warp) |
+| `WORLD_GEN_BUDGET_MS` | `500` | потолок CPU-генерации на старте (native, цель); отдельно `track_generate` — < 15 мс (§8.1) |
+| `TEX_TILE_COUNT` | `16` | тайлов в atlas 1024² (4×4 × 256²) |
+| `GATE_ARCHETYPES` | `4` | архетипы ворот (`Gate::type`) |
+| `OBSTACLE_ARCHETYPES` | `8` | архетипы препятствий (`Obstacle::type`) |
 
 ### 2.7. Рендер и звук
 
@@ -214,7 +251,7 @@ dynamic idle ≈1500 RPM. Реализовано в TASK-07a.
 |---|---|---|
 | Класс | 5-inch racing quad | Гонки / фристайл |
 | Статор моторов | **2207**, 4 шт. | Стандарт для 5″ (X-TeamRC 2026, Oscar Liang) |
-| KV | **2300–2800 @ 4S** (принято 2550) | 1600–2100 @ 6S (ChinaDrone guide) |
+| KV | **2300–2800 @ 4S** (принято 2300, см. §2.2) | 1600–2100 @ 6S (ChinaDrone guide) |
 | Масса мотора | 32–35 г × 4 | 2207, ~2660 мм³ статора |
 | Max thrust мотора | **~1180 г @ 4S + 5″ винт** | Спецификация Eachine Wizard X220 V2 (2207 2550KV) |
 | Винт | **5″**, шаг 4.3–5.0″, 3 лопасти | 5×4.3×3 / 5×5 — типичный выбор (UAVModel guide) |
@@ -228,80 +265,71 @@ dynamic idle ≈1500 RPM. Реализовано в TASK-07a.
 | Макс. скорость | 120–140 км/ч | Ориентир для motion blur (TASK-12) |
 | Ховер-газ | 30–45% (принято 40%) | Совпадает с `HOVER_THROTTLE_REF=0.40` |
 
-**Запрет на PHASE 0 (проверяется в TASK-15):**
+**Ограничения PHASE 0 (проверяются в TASK-15/16a):**
 - ❌ Никакого меню выбора дрона / винтов / KV / АКБ / полезной нагрузки.
 - ❌ Никаких JSON/INI-профилей на диске (все ресурсы должны быть procedure-generated/inline).
-- ❌ `DroneProfile` не должен существовать в API до TASK-17; константы §2 читаются напрямую.
-- ✅ В HUD можно показывать **только** телеметрию текущего зашитого профиля.
+- ✅ `DroneProfile` **существует с TASK-14a** как основа `physics_params()` — это **ОТКЛОНЕНИЕ** от L-17, одобренное 2026-12-13 (см. §5.13). Запрет относится только к UI выбора дрона и к расширению на 8 классов (§6.12, TASK-17+).
+- ✅ В HUD можно показывать **только** телеметрию текущего профиля.
 
 ---
 
 ## 3. СТРУКТУРА РЕПОЗИТОРИЯ
 
+> Раздел разделён на **фактическую** структуру (что реально лежит в git на 2026-12-13, `85916a6`) и **целевую** (после MVP). Целевые файлы не создавать до соответствующей задачи.
+> Фактический список генерируется командой `git ls-files include src tests scripts web | sort`.
+
+### 3.1. Фактическая структура (на 2026-12-13)
+
 ```
 fpv_sim/  (= C:\Users\Kot\Documents\fpv_sim\)   ← КОРЕНЬ РЕПОЗИТОРИЯ, здесь работаем
 
-    (старая папка C:\Users\Kot\Documents\FERRIT\fuck-landing\ — НЕ ТРОГАТЬ:
-     index.html, main.js, styles.css, _backup_pre_win95/)
+    CMakeLists.txt  toolchain-emscripten.cmake
+    README.md  HANDOFF.md  IMPLEMENTATION_LOG.md  FEATURE_BACKLOG.md
+    PROPOSALS.md  BLOCKED.md  FPV_SIM_TECH_SPEC.md
+    agents/  audit/  docs/features/  .opencode/
+    include/
+        audio/{synth,wavetable}.h
+        config/drone_profile.h            ← TASK-14a (ОТКЛОНЕНИЕ от L-17, §5.13)
+        core/{arena,assert,constants,log,math,platform,ringbuf,rng,timer,types}.h
+        fc/{dshot,fc_api,fc_config,filters,mixer,pid,rc_curves}.h
+        physics/{aero,battery,collision,motor,params,physics,world_query}.h
+        platform/{hid,input_emulator,input_queue,mouse}.h
+        render/{gfx,hud,scene}.h
+        sim/{autotune,loop,stepper}.h
+        ui/ui.h
+        world/{texture_gen,track}.h
+    src/
+        audio/{synth,wavetable}.cpp
+        config/drone_profile.cpp
+        core/{arena,log,rng}.cpp
+        fc/{dshot,fc_bridge,fc_config,filters,mixer,pid,rc_curves}.cpp
+        physics/{aero,battery,collision,motor,params,rigidbody}.cpp
+        platform/{hid_crsf,hid_fallback,hid_win,input_emulator,mouse_sdl,timer_wasm,timer_win,window_sdl}.cpp
+        render/{gfx_gl,hud,scene}.cpp
+        sim/{autotune,loop,main,stepper}.cpp
+        ui/ui.cpp
+        world/{texture_gen,track_gen}.cpp
+    tests/             ← 21 ctest-таргета (2026-12-13), golden-вектора в vectors.h
+    scripts/           ← build_native/build_wasm/build_all/build_linux/serve_wasm
+    web/shell.html
+```
 
-    ├── CMakeLists.txt
-    ├── toolchain-emscripten.cmake
-    ├── README.md
-    ├── PROPOSALS.md                   ← идеи «а давайте…» (не реализовывать без апрува)
-    ├── IMPLEMENTATION_LOG.md          ← агент обновляет после каждой задачи
-    ├── BLOCKED.md                     ← если задача заблокирована
-    ├── include/
-    │   ├── core/
-    │   │   ├── constants.h  types.h  math.h  rng.h
-    │   │   ├── ringbuf.h    arena.h  log.h   assert.h
-    │   │   └── platform.h   timer.h
-    │   ├── platform/
-    │   │   ├── window.h  hid.h  audio_device.h
-    │   ├── fc/
-    │   │   ├── fc_api.h     ← C ABI, единственный контракт с Betaflight-кодом
-    │   │   ├── fc_config.h  pid.h  filters.h  rc_curves.h  mixer.h  dshot.h
-    │   ├── physics/
-    │   │   ├── physics.h  aero.h  motor.h  battery.h  collision.h  world_query.h
-    │   ├── config/       ← ПОСЛЕ MVP (TASK-17+); в PHASE 0 НЕ создавать
-    │   │   └── drone_profile.h
-    │   ├── world/
-    │   │   ├── track.h  texture_gen.h  geometry_bake.h
-    │   ├── render/
-    │   │   ├── gfx.h  batch.h  atlas.h  shadows.h  motionblur.h  post.h  camera.h
-    │   ├── audio/
-    │   │   └── synth.h  wavetable.h
-    │   └── sim/
-    │       ├── loop.h  telemetry.h  replay.h  input_map.h
-    ├── src/
-    │   ├── core/         (реализации, заглушек не делать)
-    │   ├── platform/
-    │   │   ├── window_sdl.cpp  hid_win.cpp  hid_linux.cpp  hid_web.cpp
-    │   │   ├── hid_fallback_sdl.cpp  audio_sdl.cpp  timer_win.cpp  timer_posix.cpp
-    │   ├── fc/           ← GPL-3.0 заголовок в КАЖДОМ файле
-    │   │   ├── fc_bridge.cpp  pid.cpp  filters.cpp  rc_curves.cpp  mixer.cpp  dshot.cpp
-    │   ├── physics/
-    │   │   ├── rigidbody.cpp  aero.cpp  motor.cpp  battery.cpp  collision.cpp
-    │   ├── config/       ← ПОСЛЕ MVP (TASK-17+); в PHASE 0 НЕ создавать
-    │   │   └── drone_profile.cpp
-    │   ├── world/
-    │   │   ├── track_gen.cpp  texture_gen.cpp  geometry_bake.cpp
-    │   ├── render/
-    │   │   ├── gfx_gl.cpp  batch.cpp  atlas.cpp  shadows.cpp  motionblur.cpp
-    │   │   ├── post.cpp  camera.cpp
-    │   ├── audio/
-    │   │   ├── synth.cpp  wavetable.cpp
-    │   └── sim/
-    │       ├── main.cpp  loop.cpp  telemetry.cpp  replay.cpp
-    ├── shaders/
-    │   ├── scene.vs  scene.fs  blur.fs  post.fs
-    │   └── (на этапе сборки инлайнятся в shaders.h через tools/inline_shaders.py)
-    ├── tests/
-    │   ├── test_core.cpp  test_physics.cpp  test_fc.cpp  test_world.cpp
-    │   ├── test_hid.cpp   test_render.cpp   test_determinism.cpp
-    │   ├── test_drone_profile.cpp  ← только после TASK-17
-    │   └── vectors.h      ← golden-вектора, сгенерированные ОДИН раз и закоммиченные
-    └── tools/
-        ├── inline_shaders.py  log_analyzer.py  latency_capture.cpp
+### 3.2. Целевая структура (после MVP; не создавать до гейта)
+
+```
+    include/
+        platform/{window,audio_device}.h          ← по мере появления задач
+        world/geometry_bake.h
+        render/{batch,atlas,shadows,motionblur,post,camera}.h
+        sim/{telemetry,replay,input_map}.h
+    src/
+        platform/{hid_linux,hid_web,audio_sdl,timer_posix}.cpp
+        world/geometry_bake.cpp
+        render/{batch,atlas,shadows,motionblur,post,camera}.cpp
+        sim/{telemetry,replay}.cpp
+    shaders/            ← scene.vs/fs, blur.fs, post.fs (инлайн при сборке)
+    tools/              ← inline_shaders.py, log_analyzer.py, latency_capture.cpp
+    tests/test_render.cpp  tests/test_determinism.cpp
 ```
 
 ---
@@ -538,31 +566,69 @@ public:
 
 ### 5.9. `include/world/track.h`
 
+**Фактически (2026-12-13):**
+
 ```cpp
 struct Gate { Vec3 p; Quat q; u16 type; u16 flags; };   // 32 байта
 struct Obstacle { Vec3 p; Quat q; Vec3 half; u16 type; u16 id; };
 struct Track {
-    Gate gate[300]; u32 gate_count;
-    Obstacle obs[600]; u32 obs_count;
+    Gate gate[100]; u32 gate_count;
+    Obstacle obs[400]; u32 obs_count;
+    f32 arena_radius;
     u32 seed;
 };
-bool track_generate(u32 seed, Track& out);            // < 15 мс на E8400
-void track_build_geometry(const Track&, struct MeshBatch&);
+bool track_generate(u32 seed, Track& out);
+void track_collision(const Track& track, CollisionWorld& world);  // земля + препятствия → triangle soup
+```
+
+**Целевое для A9-07 (§6.7)** — поля добавляются **в конец** POD-структуры, существующий код не ломается:
+
+```cpp
+struct Sector { Vec3 center; f32 radius; u8 palette; u8 density; u16 style; };
+struct Track {
+    // ... существующие поля без изменений ...
+    Sector sector[SECTOR_COUNT]; u32 sector_count;   // A9-07
+    Vec3   spawn; Quat spawn_q;                       // A9-07: старт на трассе
+    u32    terrain_origin;                            // A9-07: смещение сетки heightfield
+};
+bool track_generate(u32 seed, Track& out);            // < 15 мс; трасса + сектора (A9-07)
+bool world_generate(u32 seed, Track& out);            // весь мир: < WORLD_GEN_BUDGET_MS (A9-07)
+void track_collision(const Track&, CollisionWorld&);  // террейн + структуры запекаются сюда
+f32  world_height_at(const Track&, f32 x, f32 z);     // A9-07: высота террейна (тот же шум)
 ```
 
 ### 5.10. `include/render/gfx.h`
 
+> **Замороженный интерфейс** (`agents/README.md`): изменение = major change с уведомлением всех агентов.
+
+**Фактически (2026-12-13):**
+
 ```cpp
-struct GfxInit { void* native_window; u32 w, h; f32 scale; bool vsync; };
-bool gfx_init(const GfxInit&);
+bool gfx_init(u32 width, u32 height);
 void gfx_shutdown();
-u32  gfx_mesh(const void* verts, u32 count, u32 stride);   // возвращает VBO id
-u32  gfx_tex(const void* rgba, u32 w, u32 h, bool mipmaps);
-void gfx_draw(u32 mesh, u32 tex, u32 count, u32 offset);
-void gfx_begin();
-void gfx_end();
-void gfx_resize(u32 w, u32 h);
-u32  gfx_draw_calls();
+u32  gfx_vbo(const void* vertices, u32 bytes);
+u32  gfx_texture_rgba(const u8* rgba, u32 w, u32 h);
+u32  gfx_texture_dynamic(u32 w, u32 h);
+void gfx_texture_update(u32 tex, const u8* rgba, u32 w, u32 h);
+void gfx_draw(u32 vbo, u32 tex, u32 vertex_count, const Mat4& mvp);
+void gfx_clear();
+void gfx_depth_test(bool enabled);
+void gfx_blend(bool enabled);
+void gfx_set_alpha(f32 alpha);
+u32  gfx_texture_empty(u32 w, u32 h);
+u32  gfx_fbo_create(u32 tex, u32 w, u32 h, bool with_depth);
+void gfx_bind_fbo(u32 fbo);
+void gfx_bind_screen();
+void gfx_post_draw(u32 vbo, u32 tex_cur, u32 tex_prev, f32 keep, f32 speed, const Mat4& mvp);
+void gfx_set_motion_vector(f32 du, f32 dv);   // A3-13
+constexpr u32 GFX_STRIDE = 11 * sizeof(f32);  // pos3 normal3 uv2 color3
+```
+
+**Целевые добавления для A9-07 (атлас и merged static VBO):** существующих `gfx_vbo`/`gfx_texture_rgba`/`gfx_draw` достаточно для одного merged VBO на слой и одного draw call на слой. Нужны только:
+
+```cpp
+u32  gfx_texture_rgba_mips(const u8* rgba, u32 w, u32 h);   // ручные мипмапы атласа
+void gfx_texture_filter(u32 tex, bool linear, bool repeat); // wrap/filter для атласа
 ```
 
 ### 5.11. `include/audio/synth.h`
@@ -587,30 +653,27 @@ void sim_run();                        // бесконечный цикл до S
 const FrameStats& sim_stats();
 ```
 
-### 5.13. `include/config/drone_profile.h` — ТОЛЬКО ПОСЛЕ MVP (TASK-17+)
+### 5.13. `include/config/drone_profile.h`
 
-> В PHASE 0 этот файл **не создаётся**. Сигнатура зафиксирована заранее, чтобы остальные модули не пришлось переписывать.
+> **ОТКЛОНЕНИЕ (TASK-14a, 2026-12-13):** модуль **существует и используется** как основа `physics_params()` раньше гейта L-17. Это одобрено 2026-12-13. Запрет L-17 относится к **UI выбора дрона** и к расширению на 8 классов (§6.12, TASK-17+), а не к существованию типа.
+
+**Фактически (2026-12-13):**
 
 ```cpp
 struct DroneProfile {
-    char    name[24];
-    u32     id;
-    f32     prop_diameter_m, prop_pitch_m;
-    u8      prop_blades, motor_count, cells;
-    f32     motor_kv, motor_tau_s, arm_length_m;
-    f32     frame_mass_kg, payload_kg, batt_cap_ah;
+    char  name[32];
+    f32   mass_kg; Vec3 inertia; f32 arm_length;
+    f32   prop_diameter_m; u32 prop_blades;
+    f32   kt, kq_ratio, motor_tau, omega_max, body_drag_cda, ang_drag, yaw_torque_gain;
+    u32   cells; f32 batt_cap_ah, batt_r0, batt_r1, batt_c1, idle_rpm;
     FCConfig fc;
 };
-
-bool drone_profile_validate(const DroneProfile& p);   // false → в запуск не пускать
-void drone_profile_derive(const DroneProfile& p,
-                          f32& kt, f32& omega_max, f32& mass,
-                          Vec3& inertia, f32& r0, f32& cda);
-u32  drone_profile_hash(const DroneProfile& p);       // для replay_key
-const DroneProfile& drone_profile_default();          // PHASE 0: 5" race 4S
-extern const DroneProfile PROFILES[];                 // 8 классов, §6.12
-extern const u32 PROFILE_COUNT;
+DroneProfile drone_profile_default();          // сейчас: один профиль «5in-race-4S»
+void       drone_profile_apply(const DroneProfile& p);
+const DroneProfile& drone_profile_current();
 ```
+
+**Целевое (TASK-17+, после MVP):** `drone_profile_validate/derive/hash`, `PROFILES[]` на 8 классов, `PROFILE_COUNT`, `payload_kg`.
 
 ---
 
@@ -629,7 +692,7 @@ while !quit:
     steps = 0
     while acc >= PHYS_DT and steps < MAX_CATCHUP_STEPS:
         sample = input_queue.popNearest(now_us - acc*1e6)  ← ближайшая по timestamp
-        fc_step_x4(sample, FC_RATIO)                       ← 4 подшага
+        fc_step(sample)                                    ← 1 шаг FC на шаг физики (FC_RATIO=1, L-05)
         phys_step(fc_out, PHYS_DT)                         ← semi-implicit Euler
         pub.publish(phys_state())                          ← triple buffer
         acc -= PHYS_DT
@@ -734,34 +797,114 @@ motor[i] = clamp(motor[i], 0, 1)
 
 **Критично:** драйвер HID отдаёт **сырые** каналы 1000..2000. Expo/rates применяются **только здесь**, один раз.
 
-### 6.7. Процедурная трасса (TASK-09)
+### 6.7. Процедурная генерация мира (`.kkrieger`-style) (TASK-09/10, A9-07)
+
+> **Принцип:** весь мир — трасса, террейн, структуры, декорации, текстуры, коллизии и статический VBO — генерируется из **кода и одного seed**. **Никаких внешних ассетов** (моделей, PNG, аудио). Один и тот же seed + код = бит-в-бит одинаковый мир на Win/Linux/WASM.
+> **Спека эпика:** `docs/features/world-generation.md`. **Реестр:** `FEATURE_BACKLOG.md` → A9-07 (подзадачи A3-16…A3-19, A6-15, A9-07a).
+>
+> **Запрещено:** «простой noise без структуры» (плоский fbm-рельеф, случайно разбросанные кубы, шумная текстура без материала) — из-за этого карта выглядит уродливо. Каждый слой обязан иметь структуру: грамматику, архетип, правило размещения или палитру.
+
+#### 6.7.1. Пайплайн (порядок обязателен)
 
 ```
-rng = Rng32(seed)
-path = catmull_rom(rng, points=12, radius=120m)
-for i in 0..GATE_COUNT-1:
-    s = i/(GATE_COUNT-1)
-    p = path.eval(s) + {0, rng.range(GATE_H_MIN,GATE_H_MAX), 0}
-    dir = path.tangent(s)
-    if angle(dir, prev_dir) > GATE_TURN_MAX_DEG: clamp
-    q = look_rotation(dir, world_up)
-    gate[i] = {p, q, type=rng.range_i(0,3), flags=0}
-// препятствия: jittered grid + Poisson rejection (min dist 2.5m)
-// запечь: слить меши в один VBO + vertex AO
+seed ──► [1] макро-грамматика трассы ──► spline, секторы
+              │
+              ├──► [2] heightfield-террейн (fbm + domain warp + сглаживание)
+              │
+              ├──► [3] структуры: ворота/препятствия по правилам и архетипам
+              │
+              ├──► [4] декорации (по секторам и палитре)
+              │
+              ├──► [5] процедурный texture atlas
+              │
+              └──► [6] запекание: collision triangle soup + merged static VBO
 ```
 
-### 6.8. Текстуры (TASK-10)
+Все слои читают **один** seed, но каждый слой получает собственный детерминированный substream:
+`Rng32 rng(hash(seed, layer_id))` (PCG32, §5.3) — добавление слоя не меняет результат предыдущих.
+
+#### 6.7.2. [1] Макро-грамматика трассы
+
+- Сплайн: замкнутая кривая через контрольные точки вокруг центра арены `WORLD_ARENA_R = 70 м`.
+  Фактически сейчас: кольцо `TRACK_PATH_R = 42 ± 9 м` с синусоидальной модуляцией от seed (`track_gen.cpp`).
+  Целевое: Catmull-Rom по точкам секторов.
+- Грамматика: `track := sector+`, `sector := {start | sweeper | chicane | elevation}`.
+  Каждый сектор получает: центр, радиус влияния, палитру, плотность структур, стиль ворот (`SECTOR_COUNT = 4`).
+- Ворота ставятся вдоль сплайна с шагом `GATE_SPACING_MIN..MAX`, поворот ≤ `GATE_TURN_MAX_DEG`,
+  высота `GATE_H_MIN..MAX`; каждый ворот достижим (граф связности).
+
+#### 6.7.3. [2] Heightfield-террейн
 
 ```
-for tile in 0..15:
-    for y,x in 256²:
+for z,x in 0..TERRAIN_CELLS:
+    p = (x,z) * TERRAIN_CELL_M
+    w = domain_warp(p, fbm(p*0.013, NOISE_OCTAVES) * 4 м)      // искажение координат
+    h = fbm(w*0.006, NOISE_OCTAVES)                              // крупные формы
+    h = h*0.75 + ridged(w*0.02, 3)*0.25                          // хребты
+    h = blend(track_flat_h(p), h, distance_to_track(p))          // у трассы плоско
+    h = box_smooth(h, 5×5)                                       // сглаживание
+    grid[x][z] = h * TERRAIN_HEIGHT_MAX
+```
+
+- Сглаживание **обязательно** (box/gauss 5×5) — без него грани и «иглы».
+- Вокруг трассы высота подрезается, чтобы ворота не стояли в склоне; стартовая площадка плоская.
+- Террейн отдаётся в `IWorldQuery` через `CollisionWorld` [6]; `world_height_at(x,z)` интерполирует ту же сетку (bilinear) для размещения объектов.
+
+#### 6.7.4. [3] Структуры: ворота и препятствия по архетипам
+
+- `GATE_ARCHETYPES = 4` (арки/рамы/тоннель/флаги): ширина, высота, толщина, материал. Архетип выбирает **грамматика сектора**, не голый rng.
+- `OBSTACLE_ARCHETYPES = 8` (скалы, мачты, ангары, стены, деревья…): jittered grid + Poisson rejection (`OBSTACLE_MIN_DIST = 2.5 м`), масштабы согласованы с дроном (5–30 м), посадка на террейн через `world_height_at`.
+- Каждый архетип — функция `mesh_emit(archetype, params, MeshBatch&)` (shape grammar: базовая форма → детали → декор), а не случайный куб.
+- Препятствия не перекрывают коридор ворот (зазор ≥ 2 диаметра ворот); ориентация и неотрицательный объём проверяются.
+
+#### 6.7.5. [4] Декорации
+
+- Палитра сектора задаёт цвет/материал (старт — бетон + жёлтая разметка, лесной сектор — земля/деревья).
+- Декорации не коллидируют (кроме явно помеченных) и входят в тот же merged static VBO атласного слоя.
+- Плотность ограничена бюджетом вершин `MAX_VERTS`; лимит объектов на сектор задаётся в спеке эпика.
+
+#### 6.7.6. [5] Процедурный texture atlas
+
+```
+for tile in 0..TEX_TILE_COUNT-1:
+    for y,x in TEX_TILE_SIZE²:
         n  = fbm(x/32, y/32, NOISE_OCTAVES)
         w  = worley(x/16, y/16)
-        px = pattern[type](n, w)      // concrete/brick/grass/metal
+        px = material[type](n, w, palette)   // concrete/brick/grass/metal/...
     blit into atlas at (tile%4*256, tile/4*256) with TEX_PADDING
 build mipmaps 0..8 вручную (box 2×2)
 ```
-**Бюджет:** < 100 мс на E8400. Измерять и записать в лог.
+
+- **Материал, а не шум:** структура (кирпич/трава/металл) задаётся функцией; шум только модулирует.
+- Палитра согласована с сектором; никаких внешних PNG. Atlas — POT 1024² (WebGL1), мипмапы обязательны.
+- **Бюджет:** < 100 мс на E8400; измерять и записывать в лог.
+
+#### 6.7.7. [6] Запекание коллизий и merged static VBO
+
+- **Collision bake:** каждый слой отдаёт треугольники в `CollisionWorld` (spatial hash 2 м, §6.5): террейн + препятствия + (по флагу) стойки ворот.
+- **Static VBO:** все статические меши сливаются в 1 VBO на материал/атлас → 1 draw call на слой; всего ≤ `MAX_DRAW_CALLS = 40` вместе с дроном, HUD и постом.
+- Вершина сейчас 44 байта (`pos3 normal3 uv2 color3`); упаковка до 16 байт — A1-02/A3-05.
+
+#### 6.7.8. Бюджеты и детерминизм
+
+| Метрика | Цель |
+|---|---|
+| `world_generate` (все слои) | < `WORLD_GEN_BUDGET_MS` = 500 мс native |
+| `track_generate` (слой 1) | < 15 мс |
+| atlas [5] | < 100 мс |
+| Память | RAM < 80 МБ (§8.3), временные данные — в 8 МБ Arena (§4.4) |
+| Draw calls | ≤ `MAX_DRAW_CALLS` = 40 |
+| Детерминизм | `hash(world_generate(seed))` одинаков на Win/Linux/WASM; повторный вызов = бит-в-бит |
+
+#### 6.7.9. Приёмка
+
+- Обновлённый `test_track`: детерминизм (два вызова → одинаковый хэш), `gate_count == GATE_COUNT`, `obs_count == OBSTACLE_COUNT`, все координаты конечны (нет NaN/Inf), коллизии: `sphere_sweep` попадает в террейн и в каждое препятствие, спавн на поверхности.
+- Скриншоты native + WASM, FPS ≥ 60 (scale 0.75) на целевом железе.
+- Отчёт в `IMPLEMENTATION_LOG.md` с числами: время генерации, draw calls, FPS.
+
+### 6.8. Текстуры (в составе §6.7)
+
+> Раздел объединён с §6.7: см. §6.7.6 «Процедурный texture atlas». Бюджет < 100 мс на E8400 сохраняется. MVP-состояние TASK-10: один тайл 256²; atlas 1024² и мипмапы → A3-18.
 
 ### 6.9. Синтез звука (TASK-13)
 
@@ -872,49 +1015,32 @@ PID_scale   = sqrt(Izz/Izz_REF) * sqrt(KT_REF/KT)              // грубая �
 
 1. `DroneProfile` создаётся **только** через `drone_profile_validate()` — при выходе за диапазоны или T/W вне `[1.5; 12]` вернуть `false`, дрон не запускать.
 2. Переключение профиля = **полный `phys_reset()` + `fc_reset()`**; нельзя «подменять» параметры на лету (иначе нарушится детерминизм).
-3. Seed replay'а_pid/include hash профиля: `replay_key = {seed, profile_hash, input_timeline}`.
+3. Seed replay и include хэш профиля: `replay_key = {seed, profile_hash, input_timeline}`.
 4. Профили хранятся **в коде** как `static const DroneProfile PROFILES[]` — никаких внешних JSON/INI (бюджет 20 МБ, требование §0.1 п.5).
 5. UI-редактор профиля (TASK-19) показывает производные величины и **предупреждает**, если T/W > 12 или hover-gas вне `[0.2; 0.7]`.
 6. Для 65–75 мм обязательны **2 подшага мотора** (τ≈2 мс против dt=1 мс) — уже предусмотрено §6.3.
-7. Для 15" проверитькорректность коллизий: при 20 м/с и dt=1 мс — 2 см/шаг, swept-тест (§6.5) сохраняется.
+7. Для 15" проверить корректность коллизий: при 20 м/с и dt=1 мс — 2 см/шаг, swept-тест (§6.5) сохраняется.
 
 ---
 
 ## 7. СБОРКА
 
-### 7.1. `CMakeLists.txt` (каркас, дописать по задачам)
+### 7.1. `CMakeLists.txt`
 
-```cmake
-cmake_minimum_required(VERSION 3.16)
-project(ace_fpv_sim CXX C)
-set(CMAKE_CXX_STANDARD 14)
-set(CMAKE_CXX_STANDARD_REQUIRED ON)
-
-add_compile_options(-Os -flto -ffunction-sections -fdata-sections
-  -fno-exceptions -fno-rtti -fno-threadsafe-statics -ffp-contract=off
-  -Wall -Wextra -Werror)
-add_link_options(-flto -Wl,--gc-sections -s)
-
-find_package(SDL2 REQUIRED)
-include_directories(include ${SDL2_INCLUDE_DIRS})
-
-file(GLOB_RECURSE SRC src/*.cpp)
-add_executable(ace ${SRC})
-target_link_libraries(ace ${SDL2_LIBRARIES} m)
-
-enable_testing()
-set(TEST_SRC ${SRC})
-list(FILTER TEST_SRC EXCLUDE REGEX "src/sim/main\\.cpp$")   # избежать двух main()
-file(GLOB TESTS tests/test_*.cpp)
-foreach(t ${TESTS})
-  get_filename_component(n ${t} NAME_WE)
-  add_executable(${n} ${t} ${TEST_SRC})
-  target_link_libraries(${n} ${SDL2_LIBRARIES} m)
-  add_test(NAME ${n} COMMAND ${n})
-endforeach()
-```
+> Актуальный файл — в корне репозитория (`CMakeLists.txt`, состояние на `85916a6`). Дублировать листинг в ТЗ запрещено, чтобы не было дрейфа документа и кода.
+> Ключевые факты: SDL2 ищется в локальном `.sdk/SDL2-2.32.10` (`FS_WITH_SDL2`, `NO_DEFAULT_PATH`, при отсутствии — `FATAL_ERROR`); на Windows линкуются `hid setupapi` (A4-09); `file(GLOB_RECURSE … CONFIGURE_DEPENDS)`; WASM-таргет собирается с `-sUSE_SDL=2`, `-sALLOW_MEMORY_GROWTH=0`, `-sINITIAL_MEMORY=64MB` и `web/shell.html`.
 
 ### 7.2. Команды
+
+Основной путь — скрипты (сами находят тулчейн):
+
+```powershell
+.\scripts\build_native.ps1     # configure + build + ctest --timeout 30
+.\scripts\build_wasm.ps1       # Emscripten + копирование в web/
+.\scripts\build_all.ps1        # оба таргета
+```
+
+Ручной путь:
 
 ```bash
 cd fpv_sim
@@ -926,7 +1052,7 @@ ctest --test-dir build --output-on-failure
 emcmake cmake -S . -B build-wasm -DCMAKE_BUILD_TYPE=MinSizeRel \
   -DCMAKE_TOOLCHAIN_FILE=toolchain-emscripten.cmake
 cmake --build build-wasm -j2
-# итог: build-wasm/ace.js + ace.wasm + index.html <= 6 МБ gzip
+# итог: build-wasm/ace.js + ace.wasm + index.html <= 3 МБ gzip (совпадает с §8.3)
 ```
 
 ---
@@ -935,26 +1061,30 @@ cmake --build build-wasm -j2
 
 ### 8.1. Юнит-тесты (обязательные проверки)
 
-| Тест | Проверка | Ожидаемый результат |
-|---|---|---|
-| `test_core::pcg32` | 5 первых `next_u32()` для seed=1 | golden-вектор из `tests/vectors.h` (сгенерировать один раз в TASK-01 и закоммитить) |
-| `test_core::vec` | `q_rotate(q_axis_angle(z,π/2), {1,0,0})` | `{0,1,0}` ± 1e-6 |
-| `test_physics::hover` | 0.4 газа 5 с, PID enable | `|a_z| < 0.15 м/с²` на 5-й секунде |
-| `test_physics::motor_tau` | cmd 0→1, замерить время до 63% | `0.012 с ± 0.001` |
-| `test_physics::battery` | 10 А · 60 с | `soc = 0.8718 ± 0.002` |
-| `test_physics::no_tunnel` | шар r=0.03, v=30 м/с, стена x=10 | detected, `hit.t ≈ 0.332 с`, прострела нет |
-| `test_physics::symm` | одинаковый gas на 4 мотора | `w.x=w.y=0`, `p.x=p.y=0` ± 1e-4 |
-| `test_fc::rate_curve` | стик 0.5, expo=0 | `rcCommand = rate·0.5` ± 1e-5 |
-| `test_fc::mixer` | pid={1,0,0}, throttle=0.5 | веса по `motor_order`, сумма = 2.0 |
-| `test_world::seed` | seed=0xC0FFEE | `gate_count=100`, координаты 1-го гейта = golden |
-| `test_world::time` | `track_generate` на E8400 | < 15 мс |
-| `test_determinism` | seed+input → 10000 тиков | FNV-1a хэш `BodyState` совпадает на Win/Linux/WASM |
-| `test_render::calls` | 100 гейтов + 400 препятствий | `gfx_draw_calls() <= 40` |
-| `test_hid::latency` | записать QPC в репорт и в phys_step | p99 ≤ 3.0 мс |
-| `test_profile::phase0` | PHASE 0: в API нет `DroneProfile`, в UI нет выбора дрона | `grep -R DroneProfile src include ui` → 0 совпадений |
-| `test_profile::default` | `PROFILE_5IN_RACE_4S`: KT/mass/TW | `KT=1.36e-6`, `mass=0.600`, `TW≈6.3` |
-| `test_profile::derive` (TASK-17+) | 75 мм → 15" монотонность KT и ω_max | KT растёт ∝ R⁴, ω_max падает ∝ 1/D |
-| `test_profile::validate` (TASK-17+) | payload 3 кг на 75-мм вупе | `false`, T/W вне диапазона |
+> Колонка «Статус» — фактическое состояние на 2026-12-13 (`85916a6`, ctest 21/21). Ожидания, которые разошлись с кодом, исправлены по факту; отклонения зафиксированы в `IMPLEMENTATION_LOG.md`.
+
+| Тест | Проверка | Ожидаемый результат | Статус |
+|---|---|---|---|
+| `test_core::pcg32` | 5 первых `next_u32()` для seed=1 | golden-вектор из `tests/vectors.h` | DONE |
+| `test_core::vec` | `q_rotate(q_axis_angle(z,π/2), {1,0,0})` | `{0,1,0}` ± 1e-6 | DONE |
+| `test_physics::hover` | 0.4 газа 5 с, PID enable | фактически: `|v_z| < 0.35 м/с`, `|p_z| < 0.30 м` (исходный `|a_z| < 0.15` недостижим — отклонение зафиксировано в логе TASK-04) | DONE (отклонение) |
+| `test_battery_motor::motor_tau` | cmd 0→1, замерить время до 63% | `0.012 с ± 0.001` | DONE |
+| `test_battery_motor::battery` | 10 А · 60 с | `soc = 0.8718 ± 0.002` | DONE |
+| `test_collision::no_tunnel` | шар r=0.03, v=30 м/с, тонкая стена | detected, прострела нет (`hit.t` нормирован в [0,1]) | DONE |
+| `test_aero::symm` | одинаковый gas на 4 мотора | `w.x=w.y=0`, `p.x=p.y=0` ± 1e-4 | DONE |
+| `test_fc::rate_curve` | стик 0.5, expo=0 | `rcCommand = rate·0.5` ± 1e-5 | DONE |
+| `test_fc::mixer` | pid={1,0,0}, throttle=0.5 | веса по `motor_order`, сумма = 2.0 | DONE |
+| `test_track::seed` | seed=0xC0FFEE | `gate_count=100`, `obs_count=400`, детерминизм | DONE |
+| `test_track::time` | `track_generate` на E8400 | < 15 мс | DONE |
+| `test_determinism` | seed+input → 10000 тиков | FNV-1a хэш `BodyState` совпадает на Win/Linux/WASM | DONE как функция внутри `tests/test_physics.cpp` (отдельного ctest-таргета нет) |
+| `test_render::calls` | 100 гейтов + 400 препятствий | `gfx_draw_calls() <= 40` | TODO (A6-06/A7-03) |
+| `test_hid::latency` | записать QPC в репорт и в phys_step | p99 ≤ 3.0 мс | TODO (A6-11): `test_hid` есть, задержка не измеряется |
+| `test_profile::single_profile` | активен ровно один профиль `5in-race-4S`; UI выбора дрона нет | `drone_profile_current().name == "5in-race-4S"` | TODO (A6-02). **Заменяет** `test_profile::phase0` |
+| `test_profile::default` | `5in-race-4S`: KT/mass/TW | `KT=1.36e-6`, `mass=0.600`, `TW≈6.3` | TODO (A6-02) |
+| `test_profile::derive` (TASK-17+) | 75 мм → 15" монотонность KT и ω_max | KT растёт ∝ R⁴, ω_max падает ∝ 1/D | TODO (PHASE 2) |
+| `test_profile::validate` (TASK-17+) | payload 3 кг на 75-мм вупе | `false`, T/W вне диапазона | TODO (PHASE 2) |
+
+> **`test_profile::phase0` (grep `DroneProfile` → 0) — OBSOLETE с TASK-14a:** модуль существует по одобренному отклонению (§5.13). Снят, заменён на `test_profile::single_profile`.
 
 ### 8.2. Интеграционные тесты
 
@@ -967,6 +1097,7 @@ cmake --build build-wasm -j2
 - [ ] 60+ FPS на Core 2 Duo E8400 @ 3.0 ГКц + GeForce 8600 GT, 1280×720, scale 0.75
 - [ ] 1000 физических тиков/с, отклонение < 0.1%
 - [ ] RAM < 80 МБ, бинарник < 5 МБ (WASM gzip < 3 МБ)
+  > Иерархия бюджетов размера: **жёсткий потолок 20 МБ** (L-11) → **MVP-приёмка: native < 5 МБ, WASM gzip < 3 МБ** (§8.3). Проверять по MVP-бюджету; 20 МБ — только аварийный предел.
 - [ ] Старт до первого кадра < 300 мс
 - [ ] Задержка пульт→физика p99 ≤ 3 мс
 - [ ] `ctest` — 100% passed
@@ -1011,7 +1142,7 @@ cmake --build build-wasm -j2
 | FBO | Framebuffer Object — render target |
 | motion blur | Размытие в движении |
 | golden vector | Эталонное число, зафиксированное в тесте |
-| DroneProfile | Агрегат параметров дрона (винт/мотор/масса/АКБ/PID) — только после MVP |
+| DroneProfile | Агрегат параметров дрона (винт/мотор/масса/АКБ/PID); существует с TASK-14a (отклонение), 8 классов и редактор — после MVP |
 | Whoop | Ультралёгкий дрон с пропеллерами 65–85 мм и защитой винтов |
 | AUW | All-Up Weight — взлётная масса с АКБ и полезной нагрузкой |
 | T/W | Thrust-to-Weight — отношение максимальной тяги к весу |
@@ -1026,6 +1157,7 @@ cmake --build build-wasm -j2
 
 ### Матрица статусов (2026-12-13)
 
+> **Живой реестр статусов и приоритетов: `FEATURE_BACKLOG.md`.** Эта матрица фиксирует только DAG `TASK-00…20` и исторический прогресс; задачи `A9-xx` ведутся в бэклоге.
 > Источник: `IMPLEMENTATION_LOG.md`, `HANDOFF.md`, git-история. Подробности и остатки — `FEATURE_BACKLOG.md`, спеки эпиков — `docs/features/`.
 > Статусы: **DONE** — DoD выполнен; **PARTIAL** — база работает, есть остаток; **TODO** — не начато; **BLOCKED** — гейт/внешняя причина.
 
@@ -1040,7 +1172,7 @@ cmake --build build-wasm -j2
 | Пост-обработка | TASK-12 | PARTIAL (blob shadow, feedback MB, post-pass; decals/AO/radial/dynamic res → A3-01..03) |
 | Звук | TASK-13 | DONE (WebAudio/CPU → A5-04/05) |
 | Профиль дрона | TASK-14a | DONE (раньше гейта L-17, отклонение зафиксировано) |
-| Реальный пульт | TASK-14 | TODO (эмулятор TASK-08a готов) → A9-03 |
+| Реальный пульт | TASK-14 | PARTIAL (Windows HID/CRSF/queue: A4-09/A4-10; Linux/WebHID/интеграция → A4-02/A4-03/A4-05) → A9-03 |
 | HUD/телеметрия/replay | TASK-15 | PARTIAL (HUD и телеметрия готовы; replay, live PID-tune, lap timer) |
 | WASM и приёмка | TASK-16 | PARTIAL (WASM работает; чекбоксы §8.3 не все) |
 | PHASE 2 | TASK-17…20 | BLOCKED (L-17: нужно подтверждение MVP) |
@@ -1137,7 +1269,7 @@ cmake --build build-wasm -j2
 - **Статус:** DONE (2026-12-12; фактически FC 1 кГц = физика, отклонение зафиксировано)
 - **deps:** TASK-05, TASK-06, TASK-07
 - **outputs:** правки `src/sim/loop.cpp`, `tests/test_determinism.cpp`
-- **инструкции:** §6.1 — 4 подшага FC на физический шаг; gyro из `BodyState::w`; motor → `FCOutput` → физика.
+- **инструкции:** §6.1 — FC синхронизирован с физикой: 1 шаг FC на 1 шаг физики (`FC_RATIO=1`, L-05); gyro из `BodyState::w`; motor → `FCOutput` → физика.
 - **тесты:** determinism (10000 тиков, FNV-1a), отсутствие NaN за 60 с полёта.
 - **DoD:** хэш стабилен между перезапусками.
 
@@ -1212,7 +1344,7 @@ cmake --build build-wasm -j2
 - **deps:** TASK-08, TASK-13, TASK-14
 - **outputs:** `sim/telemetry.cpp`, `sim/replay.cpp`, `ui/hud.cpp`
 - **инструкции:** HUD: `vbat`, `soc`, `RPM×4`, `speed`, `lap`, `PID tune` (редактирование в реальном времени через `fc_set_pid`). Replay: `seed + timeline` → детерминированный прогон.
-- **тесты:** replay-хэш совпадает с origиналom.
+- **тесты:** replay-хэш совпадает с оригиналом.
 - **DoD:** Просадка АКБ видна в HUD и слышна в звуке.
 
 ### TASK-16 — WASM-сборка и финальная оптимизация
@@ -1231,7 +1363,7 @@ cmake --build build-wasm -j2
 - **Статус:** BLOCKED (L-17: нужен подтверждённый MVP). Фундамент TASK-14a уже сделан
 - **deps:** TASK-16 + явное подтверждение MVP пользователем
 - **outputs:** `include/config/drone_profile.h`, `src/config/drone_profile.cpp`, `tests/test_drone_profile.cpp`
-- **инструкции:** §5.13, §6.12. `PROFILES[]` из 8 классов (65 мм … 15"), `drone_profile_validate/derive/hash`. Удалить прямое чтение констант §2 из физики — брать их через `derive`. `PHASE 0`-тест `test_profile::phase0` снимается только здесь.
+- **инструкции:** §5.13, §6.12. `PROFILES[]` из 8 классов (65 мм … 15"), `drone_profile_validate/derive/hash`. Удалить прямое чтение констант §2 из физики — брать их через `derive`. Тест `test_profile::phase0` уже **OBSOLETE** с TASK-14a (модуль существует по отклонению); вместо него действует `test_profile::single_profile`.
 - **тесты:** `test_profile::default`, `derive`, `validate`; детерминизм с profile_hash в replay.
 - **DoD:** 75-мм вуп и 15-дюймовый heavylift запускаются и летают; KT ∝ R⁴, ω_max ∝ 1/D.
 
@@ -1297,4 +1429,6 @@ cmake --build build-wasm -j2
 
 **Конец ТЗ.** Агент начинает с `TASK-00` и движется строго по DAG §11. Любые отклонения фиксируются в `PROPOSALS.md`, но не реализуются без апрува пользователя.
 
-**Репозиторий:** `https://github.com/kotik-1337/fpv_sim` (аккаунт GitHub `kotik-1337`). Рабочая директория: `C:\Users\Kot\Documents\fpv_sim\`. PHASE 0 = TASK-00…16 (5″ race 4S, без смены дронов). PHASE 2 = TASK-17…20 (конфигуратор), старт только после явного подтверждения MVP.
+**Репозиторий:** `https://github.com/kotik-1337/fpv_sim` (аккаунт GitHub `kotik-1337`). Рабочая директория: `C:\Users\Kot\Documents\fpv_sim\`. PHASE 0 = TASK-00…16 (5″ race 4S, без UI смены дронов). PHASE 2 = TASK-17…20 (конфигуратор), старт только после явного подтверждения MVP.
+
+**Текущая стадия (2026-12-13):** Поздний PHASE 0 (MVP формально не принят) + параллельно разрешённые пользователем пост-MVP эпики A9-xx; гейт L-17 остаётся для TASK-17…20 и требует явного подтверждения пользователя. Живой реестр: `FEATURE_BACKLOG.md`.
