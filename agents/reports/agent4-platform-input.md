@@ -421,4 +421,4 @@ Hot reload, проверенный прогоном `--loc=watch.loc --loc-watch
 - **Файлы:** `src/sim/loc_cli.cpp`, `docs/locations/loc-dsl-guide.md`, этот отчёт.
 - **Ветка:** `agent/agent4-platform-input/A4-18-loc-export-roundtrip`; коммит
   `A4-18: tool: loc-export round-trip`.
-- **PR:** (заполняется после `gh pr create`).
+- **PR:** #64 — https://github.com/kotik-1337/fpv_sim/pull/64 (не мержить: решение оркестратора).
