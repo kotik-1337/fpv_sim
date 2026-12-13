@@ -1,5 +1,6 @@
 #include "render/hud.h"
 #include "render/gfx.h"
+#include "ui/ui.h"
 #include "core/constants.h"
 #include "core/math.h"
 #include <cstdio>
@@ -10,7 +11,7 @@ namespace fs {
 
 namespace {
 
-constexpr u32 CW = 512, CH = 256;
+constexpr u32 CW = static_cast<u32>(HUD_CANVAS_W), CH = static_cast<u32>(HUD_CANVAS_H);
 u8 g_canvas[CW * CH * 4];
 u32 g_vbo = 0, g_tex = 0;
 Mat4 g_ortho = mat4_identity();
@@ -80,6 +81,29 @@ void px(i32 x, i32 y, u8 r, u8 g, u8 b) {
     g_canvas[i]=r; g_canvas[i+1]=g; g_canvas[i+2]=b; g_canvas[i+3]=255;
 }
 
+// A5-14: alpha-blend UI-примитива поверх уже нарисованного HUD.
+void blend_px(i32 x, i32 y, u8 r, u8 g, u8 b, u8 a) {
+    if (a == 0 || x<0 || y<0 || x>=(i32)CW || y>=(i32)CH) return;
+    const u32 i = (static_cast<u32>(y)*CW + static_cast<u32>(x))*4;
+    if (a == 255) {
+        g_canvas[i]=r; g_canvas[i+1]=g; g_canvas[i+2]=b; g_canvas[i+3]=255;
+        return;
+    }
+    const u32 inv = 255u - a;
+    g_canvas[i]   = static_cast<u8>((static_cast<u32>(r)*a + g_canvas[i]  *inv)/255u);
+    g_canvas[i+1] = static_cast<u8>((static_cast<u32>(g)*a + g_canvas[i+1]*inv)/255u);
+    g_canvas[i+2] = static_cast<u8>((static_cast<u32>(b)*a + g_canvas[i+2]*inv)/255u);
+    g_canvas[i+3] = static_cast<u8>(a + static_cast<u32>(g_canvas[i+3])*inv/255u);
+}
+
+void fill_rect(f32 fx, f32 fy, f32 fw, f32 fh, u8 r, u8 g, u8 b, u8 a) {
+    const i32 x0 = static_cast<i32>(fx), y0 = static_cast<i32>(fy);
+    const i32 x1 = static_cast<i32>(fx + fw), y1 = static_cast<i32>(fy + fh);
+    for (i32 y = y0; y < y1; ++y)
+        for (i32 x = x0; x < x1; ++x)
+            blend_px(x, y, r, g, b, a);
+}
+
 void hline(i32 x0,i32 x1,i32 y,u8 r,u8 g,u8 b) {
     for (i32 x=x0;x<=x1;++x) px(x,y,r,g,b);
 }
@@ -107,6 +131,20 @@ void text(i32 x,i32 y,const char* str,u8 r,u8 g,u8 b) {
             for (u32 col=0;col<5;++col)
                 if (gl[row] & (1u<<(4-col))) px(cx+col,y+row,r,g,b);
         cx+=6;
+    }
+}
+
+// A5-14: draw list UI в ту же HUD-текстуру (0 дополнительных draw call'ов).
+void ui_overlay() {
+    const UiDrawItem* items = ui_draw_list();
+    const i32 n = ui_draw_count();
+    for (i32 i = 0; i < n; ++i) {
+        const UiDrawItem& it = items[i];
+        if (it.kind == UI_ITEM_RECT) {
+            fill_rect(it.x, it.y, it.w, it.h, it.r, it.g, it.b, it.a);
+        } else if (it.kind == UI_ITEM_TEXT && it.text) {
+            text(static_cast<i32>(it.x), static_cast<i32>(it.y), it.text, it.r, it.g, it.b);
+        }
     }
 }
 
@@ -195,6 +233,8 @@ void hud_draw(const BodyState& s, const StickSample& in, bool armed) {
     text(6, 90, buf, 160,220,255);
     text(6, 102, armed ? "MODE2 ARMED SPACE DISARM F4 TUNE" : "MODE2 DISARMED SPACE ARM F4 TUNE",
          armed ? (u8)120 : (u8)255, armed ? (u8)230 : (u8)120, (u8)200);
+
+    ui_overlay();   // A5-14: экраны UI поверх HUD в той же текстуре
 
     gfx_texture_update(g_tex, g_canvas, CW, CH);
     gfx_depth_test(false);

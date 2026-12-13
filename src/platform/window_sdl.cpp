@@ -44,7 +44,8 @@ bool platform_window_poll_quit() {
     SDL_Event e;
     while (SDL_PollEvent(&e)) {
         if (e.type == SDL_QUIT) return true;
-        if (e.type == SDL_KEYDOWN && e.key.keysym.sym == SDLK_ESCAPE) return true;
+        // A5-14: Esc больше не закрывает приложение здесь — он открывает/закрывает
+        // меню UI (sim/loop.cpp), выход через пункт QUIT или закрытие окна.
         // A4-08: mouse plumbing для UI (координаты — экранные px окна).
         switch (e.type) {
         case SDL_MOUSEMOTION:

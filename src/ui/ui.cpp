@@ -12,6 +12,7 @@ namespace {
 constexpr i32 MAX_ITEMS  = 512; // ёмкость draw list
 constexpr i32 TEXT_SLOTS = 64;  // арена форматированных строк
 constexpr i32 TEXT_LEN   = 32;
+constexpr i32 MAX_FOCUS  = 64;  // ёмкость фокус-порядка кадра
 
 constexpr f32 LABEL_H   = 10.0f; // строка подписи слайдера
 constexpr f32 TRACK_H   = 8.0f;  // высота трека слайдера
@@ -25,16 +26,22 @@ constexpr Col COL_PANEL_EDGE  = {70, 150, 190, 255};
 constexpr Col COL_TITLE      = {170, 235, 255, 255};
 constexpr Col COL_TEXT       = {215, 240, 255, 255};
 constexpr Col COL_TEXT_DIM   = {120, 200, 230, 255};
+constexpr Col COL_TEXT_OFF   = {90, 100, 110, 255};
 constexpr Col COL_BTN        = {30, 55, 75, 230};
 constexpr Col COL_BTN_HOT    = {45, 85, 115, 240};
 constexpr Col COL_BTN_DOWN   = {70, 130, 170, 255};
 constexpr Col COL_BTN_EDGE   = {60, 110, 140, 255};
+constexpr Col COL_BTN_OFF    = {28, 34, 40, 220};
+constexpr Col COL_EDGE_OFF   = {55, 62, 70, 255};
 constexpr Col COL_TRACK      = {20, 35, 48, 255};
 constexpr Col COL_TRACK_EDGE = {50, 90, 115, 255};
 constexpr Col COL_FILL       = {60, 160, 210, 255};
 constexpr Col COL_KNOB       = {255, 210, 60, 255};
 constexpr Col COL_ON         = {80, 200, 120, 255};
 constexpr Col COL_OFF        = {55, 65, 75, 255};
+constexpr Col COL_FOCUS      = {255, 210, 60, 255};
+
+struct UiRect { f32 x, y, w, h; };
 
 struct UiState {
     UiInput in;
@@ -45,6 +52,17 @@ struct UiState {
     i32 count;
     char text[TEXT_SLOTS][TEXT_LEN];
     i32 text_n;
+
+    // A5-14: фокус и стек экранов.
+    i32 order;                  // индекс следующего виджета в фокус-порядке
+    i32 focus;                  // индекс виджета с фокусом
+    i32 focus_count;            // число виджетов в прошлом кадре
+    bool focus_enabled[MAX_FOCUS];
+    UiRect focus_rect[MAX_FOCUS];
+    i8 pending_nav;             // отложенная навигация: фокус-порядок кадра ещё неизвестен
+    UiScreen screens[UI_SCREEN_STACK_MAX];
+    i32 screen_n;
+    bool quit;                  // запрошен выход из приложения
 };
 
 UiState g_ui;
@@ -113,6 +131,63 @@ bool held(u32 id) {
     return g_ui.active == id && g_ui.in.down;
 }
 
+// A5-14: регистрация виджета в фокус-порядке кадра.
+i32 focus_register(bool enabled, f32 x, f32 y, f32 w, f32 h) {
+    const i32 idx = g_ui.order++;
+    if (idx < MAX_FOCUS) {
+        g_ui.focus_enabled[idx] = enabled;
+        g_ui.focus_rect[idx] = UiRect{x, y, w, h};
+    }
+    return idx;
+}
+
+// Фокус на виджете: только включённые виджеты получают подсветку и Enter.
+bool focus_is(i32 idx, bool enabled) {
+    return enabled && idx == g_ui.focus;
+}
+
+// Сдвиг фокуса на следующий включённый виджет по кругу (использует
+// фокус-порядок прошлого кадра: навигация обрабатывается до отрисовки).
+void focus_move(i32 dir) {
+    const i32 n = g_ui.focus_count;
+    if (n <= 0) return;
+    i32 f = g_ui.focus;
+    for (i32 k = 0; k < n; ++k) {
+        f = (f + dir + n) % n;
+        if (f < MAX_FOCUS && g_ui.focus_enabled[f]) { g_ui.focus = f; return; }
+    }
+}
+
+void focus_outline(f32 x, f32 y, f32 w, f32 h) {
+    rect_outline(x - 1.0f, y - 1.0f, w + 2.0f, h + 2.0f, COL_FOCUS);
+}
+
+// Экран рисуется панелью по центру доступного пространства.
+struct PanelBox { f32 x, y, w, h; f32 row; };
+
+PanelBox screen_panel(f32 w, f32 h, const char* title) {
+    PanelBox b;
+    b.w = w; b.h = h;
+    b.x = (static_cast<f32>(g_ui.w) - w) * 0.5f;
+    b.y = (static_cast<f32>(g_ui.h) - h) * 0.5f;
+    if (b.x < 4.0f) b.x = 4.0f;
+    if (b.y < 4.0f) b.y = 4.0f;
+    ui_panel(ui_id(title), b.x, b.y, w, h, title);
+    b.row = b.y + 20.0f;
+    return b;
+}
+
+constexpr f32 ROW_H   = 18.0f;  // высота пункта меню
+constexpr f32 ROW_GAP = 4.0f;   // зазор между пунктами
+
+void screen_back_button(const PanelBox& b, u32 id) {
+    bool pressed = false;
+    // Кнопка BACK прижата к низу панели.
+    ui_button_ex(id, "BACK", b.x + 10.0f, b.y + b.h - ROW_H - 8.0f, b.w - 20.0f,
+                 ROW_H, true, &pressed);
+    if (pressed) ui_pop_screen();
+}
+
 } // namespace
 
 void ui_begin(UiInput in, i32 w, i32 h) {
@@ -122,12 +197,39 @@ void ui_begin(UiInput in, i32 w, i32 h) {
     g_ui.hot = 0;
     g_ui.count = 0;
     g_ui.text_n = 0;
+    g_ui.order = 0;
+    g_ui.quit = false;
+
+    // Навигация по фокус-порядку прошлого кадра (виджеты текущего ещё не вызваны).
+    // Если порядка ещё нет (первый кадр после открытия), событие откладывается до ui_end.
+    if (g_ui.focus >= g_ui.focus_count)
+        g_ui.focus = g_ui.focus_count > 0 ? g_ui.focus_count - 1 : 0;
+    if (g_ui.in.key == UI_KEY_UP || g_ui.in.key == UI_KEY_DOWN) {
+        const i32 dir = g_ui.in.key == UI_KEY_DOWN ? 1 : -1;
+        if (g_ui.focus_count > 0) focus_move(dir);
+        else g_ui.pending_nav = static_cast<i8>(dir);
+    }
+
+    // Esc закрывает верхний экран; виджеты этого кадра событие уже не видят.
+    if (g_ui.in.key == UI_KEY_ESC && g_ui.screen_n > 0) {
+        ui_pop_screen();
+        g_ui.in.key = UI_KEY_NONE;
+    }
 }
 
 void ui_end() {
     // Если кнопку отпустили, а виджет в этом кадре не вызвался — снимаем захват.
     if (!g_ui.in.down) g_ui.active = 0;
     g_ui.hot = 0;
+
+    g_ui.focus_count = g_ui.order < MAX_FOCUS ? g_ui.order : MAX_FOCUS;
+    if (g_ui.focus >= g_ui.focus_count)
+        g_ui.focus = g_ui.focus_count > 0 ? g_ui.focus_count - 1 : 0;
+    // Отложенная навигация: фокус-порядок этого кадра уже известен.
+    if (g_ui.pending_nav != 0) {
+        if (g_ui.focus_count > 0) focus_move(g_ui.pending_nav);
+        g_ui.pending_nav = 0;
+    }
 }
 
 void ui_panel(u32 id, f32 x, f32 y, f32 w, f32 h, const char* title) {
@@ -140,37 +242,53 @@ void ui_panel(u32 id, f32 x, f32 y, f32 w, f32 h, const char* title) {
     rect_outline(x, y, w, h, COL_PANEL_EDGE);
 }
 
-bool ui_button(u32 id, const char* label, f32 x, f32 y, f32 w, f32 h, bool* pressed) {
+bool ui_button_ex(u32 id, const char* label, f32 x, f32 y, f32 w, f32 h,
+                  bool enabled, bool* pressed) {
     if (pressed) *pressed = false;
-    const bool hovered = hit_rect(x, y, w, h);
-    if (hovered) g_ui.hot = id;
+    const i32 idx = focus_register(enabled, x, y, w, h);
+    const bool hovered = enabled && hit_rect(x, y, w, h);
+    if (hovered) { g_ui.hot = id; g_ui.focus = idx; }
+    const bool focused = focus_is(idx, enabled);
 
-    const bool fired = click_release(id, hovered);
+    bool fired = enabled && click_release(id, hovered);
+    if (focused && g_ui.in.key == UI_KEY_ENTER) fired = true;
     if (fired && pressed) *pressed = true;
 
-    const Col bg = (fired || held(id)) ? COL_BTN_DOWN : hovered ? COL_BTN_HOT : COL_BTN;
+    Col bg = COL_BTN;
+    if (!enabled)            bg = COL_BTN_OFF;
+    else if (fired || held(id)) bg = COL_BTN_DOWN;
+    else if (hovered || focused) bg = COL_BTN_HOT;
     push_rect(x, y, w, h, bg);
-    rect_outline(x, y, w, h, hovered ? COL_PANEL_EDGE : COL_BTN_EDGE);
+    rect_outline(x, y, w, h,
+                 !enabled ? COL_EDGE_OFF : (hovered || focused) ? COL_PANEL_EDGE : COL_BTN_EDGE);
     if (label) {
         const f32 tw = static_cast<f32>(text_w(label));
-        push_text(x + (w - tw) * 0.5f, y + (h - 7.0f) * 0.5f, label, COL_TEXT);
+        push_text(x + (w - tw) * 0.5f, y + (h - 7.0f) * 0.5f, label,
+                  enabled ? COL_TEXT : COL_TEXT_OFF);
     }
+    if (focused) focus_outline(x, y, w, h);
     return fired;
 }
 
-bool ui_slider(u32 id, const char* label, f32 x, f32 y, f32 w, f32* value,
-               f32 min, f32 max, f32 step) {
+bool ui_button(u32 id, const char* label, f32 x, f32 y, f32 w, f32 h, bool* pressed) {
+    return ui_button_ex(id, label, x, y, w, h, true, pressed);
+}
+
+bool ui_slider_ex(u32 id, const char* label, f32 x, f32 y, f32 w, f32* value,
+                  f32 min, f32 max, f32 step, bool enabled) {
     if (!value || max <= min || w <= 0.0f) return false;
 
     const f32 track_y = y + LABEL_H + 2.0f;
     const f32 zone_h  = LABEL_H + TRACK_H + 4.0f;
-    const bool hovered = hit_rect(x, y, w, zone_h);
-    if (hovered) g_ui.hot = id;
+    const i32 idx = focus_register(enabled, x, y, w, zone_h);
+    const bool hovered = enabled && hit_rect(x, y, w, zone_h);
+    if (hovered) { g_ui.hot = id; g_ui.focus = idx; }
+    const bool focused = focus_is(idx, enabled);
 
     if (hovered && g_ui.in.clicked && g_ui.active == 0) g_ui.active = id;
 
     bool changed = false;
-    if (g_ui.active == id) {
+    if (enabled && g_ui.active == id) {
         if (g_ui.in.down) {
             // Захват: значение следует за мышью даже за пределами виджета.
             const f32 t = clampf((g_ui.in.mx - x) / w, 0.0f, 1.0f);
@@ -182,31 +300,54 @@ bool ui_slider(u32 id, const char* label, f32 x, f32 y, f32 w, f32* value,
             // Отпускание где угодно: захват снимается, значение остаётся последним.
             g_ui.active = 0;
         }
+    } else if (!enabled && g_ui.active == id) {
+        g_ui.active = 0;   // виджет выключили во время захвата
+    }
+
+    // Клавиатура: ←/→ меняют значение, когда слайдер в фокусе.
+    if (focused && (g_ui.in.key == UI_KEY_LEFT || g_ui.in.key == UI_KEY_RIGHT)) {
+        const f32 d = step > 0.0f ? step : (max - min) * 0.05f;
+        const f32 v = clampf(*value + (g_ui.in.key == UI_KEY_RIGHT ? d : -d), min, max);
+        if (v != *value) { *value = v; changed = true; }
     }
 
     const f32 t = clampf((*value - min) / (max - min), 0.0f, 1.0f);
     push_rect(x, track_y, w, TRACK_H, COL_TRACK);
-    push_rect(x, track_y, w * t, TRACK_H, COL_FILL);
-    push_rect(x + w * t - 1.0f, track_y - 2.0f, 3.0f, TRACK_H + 4.0f, COL_KNOB);
-    rect_outline(x, track_y, w, TRACK_H, hovered ? COL_PANEL_EDGE : COL_TRACK_EDGE);
-    if (label) push_text(x, y, label, COL_TEXT_DIM);
-    push_text(x + w - 24.0f, y, fmt_text(step < 1.0f ? "%.2f" : "%.0f", *value), COL_TEXT);
+    push_rect(x, track_y, w * t, TRACK_H, enabled ? COL_FILL : COL_OFF);
+    push_rect(x + w * t - 1.0f, track_y - 2.0f, 3.0f, TRACK_H + 4.0f,
+              enabled ? COL_KNOB : COL_EDGE_OFF);
+    rect_outline(x, track_y, w, TRACK_H,
+                 focused ? COL_FOCUS : hovered ? COL_PANEL_EDGE : COL_TRACK_EDGE);
+    if (label) push_text(x, y, label, enabled ? COL_TEXT_DIM : COL_TEXT_OFF);
+    push_text(x + w - 24.0f, y, fmt_text(step < 1.0f ? "%.2f" : "%.0f", *value),
+              enabled ? COL_TEXT : COL_TEXT_OFF);
+    if (focused) focus_outline(x, y, w, zone_h);
     return changed;
+}
+
+bool ui_slider(u32 id, const char* label, f32 x, f32 y, f32 w, f32* value,
+               f32 min, f32 max, f32 step) {
+    return ui_slider_ex(id, label, x, y, w, value, min, max, step, true);
 }
 
 bool ui_toggle(u32 id, const char* label, f32 x, f32 y, bool* value) {
     if (!value) return false;
     const f32 w = TOGGLE_BOX + (label ? static_cast<f32>(text_w(label)) + 6.0f : 0.0f);
+    const i32 idx = focus_register(true, x, y, w, TOGGLE_BOX);
     const bool hovered = hit_rect(x, y, w, TOGGLE_BOX);
-    if (hovered) g_ui.hot = id;
+    if (hovered) { g_ui.hot = id; g_ui.focus = idx; }
+    const bool focused = focus_is(idx, true);
 
-    const bool fired = click_release(id, hovered);
+    bool fired = click_release(id, hovered);
+    if (focused && g_ui.in.key == UI_KEY_ENTER) fired = true;
     if (fired) *value = !*value;
 
     push_rect(x, y, TOGGLE_BOX, TOGGLE_BOX, *value ? COL_ON : COL_OFF);
-    rect_outline(x, y, TOGGLE_BOX, TOGGLE_BOX, hovered ? COL_PANEL_EDGE : COL_TRACK_EDGE);
+    rect_outline(x, y, TOGGLE_BOX, TOGGLE_BOX,
+                 hovered || focused ? COL_PANEL_EDGE : COL_TRACK_EDGE);
     if (*value) push_rect(x + 4.0f, y + 4.0f, TOGGLE_BOX - 8.0f, TOGGLE_BOX - 8.0f, COL_TEXT);
     if (label) push_text(x + TOGGLE_BOX + 6.0f, y + 4.0f, label, COL_TEXT);
+    if (focused) focus_outline(x, y, w, TOGGLE_BOX);
     return fired;
 }
 
@@ -218,6 +359,189 @@ u32 ui_id(const char* s) {
     if (s)
         for (const char* p = s; *p; ++p) { h ^= static_cast<u8>(*p); h *= 16777619u; }
     return h ? h : 1u; // 0 зарезервирован под «нет виджета»
+}
+
+void ui_push_screen(UiScreen screen) {
+    if (g_ui.screen_n < UI_SCREEN_STACK_MAX) {
+        g_ui.screens[g_ui.screen_n++] = screen;
+        g_ui.focus = 0;
+        g_ui.focus_count = 0;
+        g_ui.pending_nav = 0;
+    }
+}
+
+bool ui_pop_screen() {
+    if (g_ui.screen_n <= 0) return false;
+    --g_ui.screen_n;
+    g_ui.focus = 0;
+    g_ui.focus_count = 0;
+    g_ui.pending_nav = 0;
+    return true;
+}
+
+void ui_clear_screens() {
+    if (g_ui.screen_n <= 0) return;
+    g_ui.screen_n = 0;
+    g_ui.focus = 0;
+    g_ui.focus_count = 0;
+    g_ui.pending_nav = 0;
+}
+
+UiScreen ui_top_screen() {
+    return g_ui.screen_n > 0 ? g_ui.screens[g_ui.screen_n - 1] : UI_SCREEN_NONE;
+}
+
+bool ui_has_screen() { return g_ui.screen_n > 0; }
+i32 ui_focus() { return g_ui.focus; }
+
+bool ui_focus_rect(f32* x, f32* y, f32* w, f32* h) {
+    if (g_ui.focus < 0 || g_ui.focus >= g_ui.focus_count || g_ui.focus >= MAX_FOCUS)
+        return false;
+    const UiRect& r = g_ui.focus_rect[g_ui.focus];
+    if (x) *x = r.x;
+    if (y) *y = r.y;
+    if (w) *w = r.w;
+    if (h) *h = r.h;
+    return true;
+}
+
+bool ui_quit_requested() { return g_ui.quit; }
+
+void ui_scale_input(UiInput& in, i32 win_w, i32 win_h, i32 ui_w, i32 ui_h) {
+    if (win_w <= 0 || win_h <= 0 || ui_w <= 0 || ui_h <= 0) return;
+    in.mx *= static_cast<f32>(ui_w) / static_cast<f32>(win_w);
+    in.my *= static_cast<f32>(ui_h) / static_cast<f32>(win_h);
+}
+
+// --- Экраны-каркасы (A5-14) ---------------------------------------------------
+// Раскладка ведётся в координатах UI-пространства (HUD-canvas 512x256).
+// Шрифт HUD поддерживает только заглавные латинские буквы, цифры и -.:%+/,
+// поэтому подписи пишутся без строчных и без символов вне этого набора.
+
+namespace {
+
+void bar_row(f32 x, f32 y, f32 w, const char* name, i32 raw, Col fill) {
+    const f32 t = clampf((static_cast<f32>(raw) - 1000.0f) / 1000.0f, 0.0f, 1.0f);
+    push_text(x, y, name, COL_TEXT_DIM);
+    const f32 bx = x + 30.0f, bw = w - 60.0f;
+    push_rect(bx, y, bw, 7.0f, COL_TRACK);
+    push_rect(bx, y, bw * t, 7.0f, fill);
+    rect_outline(bx, y, bw, 7.0f, COL_TRACK_EDGE);
+    push_text(x + w - 26.0f, y, fmt_text("%4d", static_cast<int>(raw)), COL_TEXT);
+}
+
+void screen_main() {
+    const PanelBox b = screen_panel(220.0f, 160.0f, "ACE FPV");
+    static const char* const items[] = {"CONTINUE", "RADIO", "PID TUNING", "RATES", "QUIT"};
+    for (i32 i = 0; i < 5; ++i) {
+        bool pressed = false;
+        ui_button(ui_id(items[i]), items[i], b.x + 10.0f,
+                  b.row + static_cast<f32>(i) * (ROW_H + ROW_GAP),
+                  b.w - 20.0f, ROW_H, &pressed);
+        if (!pressed) continue;
+        switch (i) {
+        case 0: ui_pop_screen(); break;
+        case 1: ui_push_screen(UI_SCREEN_RADIO); break;
+        case 2: ui_push_screen(UI_SCREEN_PID); break;
+        case 3: ui_push_screen(UI_SCREEN_RATES); break;
+        default: g_ui.quit = true; break;
+        }
+    }
+}
+
+void screen_radio(const UiContext& ctx) {
+    const PanelBox b = screen_panel(300.0f, 180.0f, "RADIO");
+    push_text(b.x + 10.0f, b.row, ctx.radio_connected ? "STATUS CONNECTED" : "STATUS NO RADIO",
+              ctx.radio_connected ? COL_ON : COL_TEXT_OFF);
+    push_text(b.x + 10.0f, b.row + 9.0f,
+              fmt_text("VBAT %.1fV %s", static_cast<double>(ctx.vbat),
+                       ctx.armed ? "ARMED" : "DISARMED"),
+              COL_TEXT_DIM);
+
+    // Mode 2: THR=CH3, ROL=CH1, PIT=CH2, YAW=CH4 (порядок в StickSample).
+    static const i32 map[4] = {2, 0, 1, 3};
+    static const char* const names[4] = {"THR", "ROL", "PIT", "YAW"};
+    for (i32 i = 0; i < 4; ++i) {
+        const i32 raw = ctx.ch ? static_cast<i32>(ctx.ch[map[i]]) : 1500;
+        bar_row(b.x + 10.0f, b.row + 22.0f + static_cast<f32>(i) * 11.0f,
+                b.w - 20.0f, names[i], raw, i == 0 ? COL_KNOB : COL_FILL);
+    }
+
+    bool pressed = false;
+    ui_button_ex(ui_id("CONNECT"), "CONNECT", b.x + 10.0f, b.y + b.h - 48.0f,
+                 b.w - 20.0f, ROW_H, !ctx.radio_connected, &pressed);
+    // CONNECT пока заглушка: реальный HID и калибровка в A9-03/A5-15.
+    screen_back_button(b, ui_id("RADIO BACK"));
+}
+
+void screen_pid(const UiContext& ctx) {
+    const PanelBox b = screen_panel(340.0f, 200.0f, "PID TUNING");
+    FCConfig cfg{};
+    if (ctx.fc) cfg = *ctx.fc;
+
+    push_text(b.x + 10.0f, b.row, "         R    P    Y", COL_TEXT_DIM);
+    f32 y = b.row + 10.0f;
+    for (i32 t = 0; t < 4; ++t) {
+        const char* name = t == 0 ? "P " : t == 1 ? "I " : t == 2 ? "D " : "FF";
+        const f32* v = t == 0 ? cfg.p : t == 1 ? cfg.i : t == 2 ? cfg.d : cfg.f;
+        push_text(b.x + 10.0f, y,
+                  fmt_text("%s %3.0f  %3.0f  %3.0f", name,
+                           static_cast<double>(v[0]), static_cast<double>(v[1]),
+                           static_cast<double>(v[2])),
+                  COL_TEXT);
+        y += 9.0f;
+    }
+
+    // P-слайдеры read-only: применение (Apply) появится в A5-12.
+    y += 3.0f;
+    static const char* const axes[3] = {"P ROL", "P PIT", "P YAW"};
+    for (i32 a = 0; a < 3; ++a) {
+        f32 v = cfg.p[a];
+        ui_slider_ex(ui_id(axes[a]), axes[a], b.x + 10.0f, y, b.w - 20.0f,
+                     &v, 0.0f, 120.0f, 1.0f, false);
+        y += 20.0f;
+    }
+
+    push_text(b.x + 10.0f, y,
+              fmt_text("RATES %.0f %.0f %.0f", static_cast<double>(cfg.rates[0]),
+                       static_cast<double>(cfg.rates[1]),
+                       static_cast<double>(cfg.rates[2])), COL_TEXT_DIM);
+    push_text(b.x + 10.0f, y + 9.0f,
+              fmt_text("LPF G %.0f D %.0f", static_cast<double>(cfg.gyro_lpf_hz),
+                       static_cast<double>(cfg.dterm_lpf_hz)), COL_TEXT_DIM);
+    screen_back_button(b, ui_id("PID BACK"));
+}
+
+void screen_rates(const UiContext& ctx) {
+    const PanelBox b = screen_panel(300.0f, 130.0f, "RATES");
+    FCConfig cfg{};
+    if (ctx.fc) cfg = *ctx.fc;
+    push_text(b.x + 10.0f, b.row, "RATES UI A5-13", COL_TEXT);
+    push_text(b.x + 10.0f, b.row + 10.0f,
+              fmt_text("RATE %.0f %.0f %.0f", static_cast<double>(cfg.rates[0]),
+                       static_cast<double>(cfg.rates[1]),
+                       static_cast<double>(cfg.rates[2])), COL_TEXT_DIM);
+    push_text(b.x + 10.0f, b.row + 20.0f,
+              fmt_text("CURVE %.2f %.2f %.2f", static_cast<double>(cfg.rc_expo[0]),
+                       static_cast<double>(cfg.rc_expo[1]),
+                       static_cast<double>(cfg.rc_expo[2])), COL_TEXT_DIM);
+    push_text(b.x + 10.0f, b.row + 30.0f,
+              fmt_text("CENTER %.2f %.2f %.2f", static_cast<double>(cfg.rc_center[0]),
+                       static_cast<double>(cfg.rc_center[1]),
+                       static_cast<double>(cfg.rc_center[2])), COL_TEXT_DIM);
+    screen_back_button(b, ui_id("RATES BACK"));
+}
+
+} // namespace
+
+void ui_draw_screens(const UiContext& ctx) {
+    switch (ui_top_screen()) {
+    case UI_SCREEN_MAIN:  screen_main(); break;
+    case UI_SCREEN_RADIO: screen_radio(ctx); break;
+    case UI_SCREEN_PID:   screen_pid(ctx); break;
+    case UI_SCREEN_RATES: screen_rates(ctx); break;
+    default: break;
+    }
 }
 
 } // namespace fs

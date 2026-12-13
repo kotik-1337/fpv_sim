@@ -5,6 +5,7 @@
 #include "core/constants.h"
 #include "core/math.h"
 #include "platform/hid.h"
+#include "platform/mouse.h"
 #include "fc/fc_api.h"
 #include "physics/physics.h"
 #include "physics/collision.h"
@@ -16,6 +17,7 @@
 #include "render/camera.h"
 #include "render/gfx.h"
 #include "render/hud.h"
+#include "ui/ui.h"
 #include "sim/autotune.h"
 #include "config/drone_profile.h"
 #include "audio/synth.h"
@@ -35,9 +37,13 @@ FixedStepper g_stepper;
 bool g_vsync = true;
 bool g_hud_visible = true;
 bool g_armed = false;
+bool g_quit = false;   // A5-14: выход по пункту QUIT меню
 bool g_prev_f1 = false;
 bool g_prev_space = false;
 bool g_prev_f4 = false;
+bool g_prev_esc = false;
+bool g_prev_tab = false;
+bool g_prev_enter = false;
 bool g_prev_left = false, g_prev_right = false, g_prev_up = false, g_prev_down = false;
 char g_autotune_status[96] = {0};
 f32 g_prev_speed = 0.0f;
@@ -89,9 +95,15 @@ static void sim_frame() {
     g_last = now;
 
     const u64 render_start = now;
+    u32 win_w = 1280, win_h = 720;
+    platform_window_size(&win_w, &win_h);   // BUG-11
+
+    // A5-14: UI-ввод кадра: мышь из platform_mouse_poll() + edge-события клавиш.
+    UiInput ui_in{};
     {
         // BUG-05: HID опрашивается в physics-шаге ниже; здесь только клавиши-переключатели
         const u8* keys = SDL_GetKeyboardState(nullptr);
+        const bool ui_open = ui_has_screen();
         if (keys && keys[SDL_SCANCODE_R]) {
             phys_reset(g_spawn, g_spawn_q);
             fc_reset();
@@ -112,23 +124,74 @@ static void sim_frame() {
             g_hud_visible = !g_hud_visible;
         g_prev_f1 = keys ? (keys[SDL_SCANCODE_F1] != 0) : false;
 
-        // A3-14: стрелки ←/→ меняют FOV, ↑/↓ — tilt (шаг 1°, clamp в camera_set).
+        // A5-14: Esc/Tab открывают меню; Esc в меню закрывает экран (ui_begin).
+        // Стрелки/Enter при открытом UI уходят в навигацию, а не в камеру.
+        const bool esc   = keys && keys[SDL_SCANCODE_ESCAPE];
+        const bool tab   = keys && keys[SDL_SCANCODE_TAB];
+        const bool enter = keys && (keys[SDL_SCANCODE_RETURN] || keys[SDL_SCANCODE_KP_ENTER]);
         const bool left  = keys && keys[SDL_SCANCODE_LEFT];
         const bool right = keys && keys[SDL_SCANCODE_RIGHT];
         const bool up    = keys && keys[SDL_SCANCODE_UP];
         const bool down  = keys && keys[SDL_SCANCODE_DOWN];
-        if ((left && !g_prev_left) || (right && !g_prev_right) ||
-            (up && !g_prev_up) || (down && !g_prev_down)) {
-            CameraSettings c = camera_settings();
-            if (left && !g_prev_left)   c.fov_deg -= 1.0f;
-            if (right && !g_prev_right) c.fov_deg += 1.0f;
-            if (up && !g_prev_up)       c.tilt_deg += 1.0f;
-            if (down && !g_prev_down)   c.tilt_deg -= 1.0f;
-            camera_set(c);
-        }
+        const bool esc_edge   = esc && !g_prev_esc;
+        const bool tab_edge   = tab && !g_prev_tab;
+        const bool enter_edge = enter && !g_prev_enter;
+        const bool left_edge  = left && !g_prev_left;
+        const bool right_edge = right && !g_prev_right;
+        const bool up_edge    = up && !g_prev_up;
+        const bool down_edge  = down && !g_prev_down;
+        g_prev_esc = esc; g_prev_tab = tab; g_prev_enter = enter;
         g_prev_left = left; g_prev_right = right;
         g_prev_up = up;     g_prev_down = down;
+
+        if ((esc_edge || tab_edge) && !ui_open) {
+            ui_push_screen(UI_SCREEN_MAIN);
+        } else if (esc_edge && ui_open) {
+            ui_in.key = UI_KEY_ESC;
+        }
+
+        if (ui_open || esc_edge || tab_edge) {
+            if (ui_in.key == UI_KEY_NONE) {
+                if (up_edge)         ui_in.key = UI_KEY_UP;
+                else if (down_edge)  ui_in.key = UI_KEY_DOWN;
+                else if (left_edge)  ui_in.key = UI_KEY_LEFT;
+                else if (right_edge) ui_in.key = UI_KEY_RIGHT;
+                else if (enter_edge) ui_in.key = UI_KEY_ENTER;
+            }
+        } else if (left_edge || right_edge || up_edge || down_edge) {
+            // A3-14: стрелки ←/→ меняют FOV, ↑/↓ — tilt (шаг 1°, clamp в camera_set).
+            CameraSettings c = camera_settings();
+            if (left_edge)  c.fov_deg -= 1.0f;
+            if (right_edge) c.fov_deg += 1.0f;
+            if (up_edge)    c.tilt_deg += 1.0f;
+            if (down_edge)  c.tilt_deg -= 1.0f;
+            camera_set(c);
+        }
+
+        // A4-08: мышь; координаты окна масштабируются в пространство UI.
+        const MouseState m = platform_mouse_poll();
+        ui_in.mx = m.x; ui_in.my = m.y;
+        ui_in.down = m.down; ui_in.clicked = m.clicked; ui_in.wheel = m.wheel_dy;
+        ui_scale_input(ui_in, static_cast<i32>(win_w), static_cast<i32>(win_h),
+                       HUD_CANVAS_W, HUD_CANVAS_H);
     }
+
+    // A5-14: UI рисуется между ui_begin/ui_end, HUD затем переносит draw list
+    // в свою текстуру (hud.cpp) — без дополнительных draw call'ов.
+    ui_begin(ui_in, HUD_CANVAS_W, HUD_CANVAS_H);
+    if (ui_has_screen()) {
+        FCConfig cfg{};
+        fc_get_config(&cfg);
+        UiContext uctx{};
+        uctx.fc = &cfg;
+        uctx.ch = g_sample.ch;
+        uctx.radio_connected = (g_hid != nullptr);
+        uctx.armed = g_armed;
+        uctx.vbat = phys_state().vbat;
+        ui_draw_screens(uctx);
+    }
+    ui_end();
+    if (ui_quit_requested()) g_quit = true;
 
     const u32 steps = g_stepper.advance(delta);
     for (u32 s = 0; s < steps; ++s) {
@@ -157,8 +220,6 @@ static void sim_frame() {
         audio_set_motors(rpm, thr, speed);
     }
 
-    u32 win_w = 1280, win_h = 720;
-    platform_window_size(&win_w, &win_h);   // BUG-11
     camera_set_aspect(static_cast<f32>(win_w) / static_cast<f32>(win_h > 0 ? win_h : 1));
     const u32 cur = g_frame_idx & 1u;
     const u32 prev = cur ^ 1u;
@@ -170,7 +231,7 @@ static void sim_frame() {
     glViewport(0, 0, static_cast<int>(win_w), static_cast<int>(win_h));
     gfx_post_draw(g_post_vbo, g_scene_tex[cur], g_scene_tex[prev],
                   MB_KEEP, g_prev_speed, mat4_identity());
-    if (g_hud_visible) hud_draw(phys_state(), g_sample, g_armed);
+    if (g_hud_visible || ui_has_screen()) hud_draw(phys_state(), g_sample, g_armed);
     ++g_frame_idx;
     platform_window_swap();
 
@@ -279,10 +340,11 @@ void sim_run() {
     g_bench_start = g_last;
     g_frames = 0; g_ticks = 0;
     g_bench_frames = 0; g_bench_ticks = 0;
+    g_quit = false;
 
 #ifdef __EMSCRIPTEN__
     emscripten_set_main_loop([]() {
-        if (platform_window_poll_quit()) {
+        if (g_quit || platform_window_poll_quit()) {
             emscripten_cancel_main_loop();
             platform_window_shutdown();
             return;
@@ -290,7 +352,7 @@ void sim_run() {
         sim_frame();
     }, 0, 1);
 #else
-    while (!platform_window_poll_quit()) sim_frame();
+    while (!g_quit && !platform_window_poll_quit()) sim_frame();
     platform_window_shutdown();
 #endif
     render_shutdown();
