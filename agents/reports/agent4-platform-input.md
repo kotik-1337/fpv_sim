@@ -117,3 +117,16 @@
   клавиатура работает как раньше. `make_fc_input`/`FCInput`/`IHid`/`StickSample` не менялись.
   `radio_connected` для UI теперь true только для не-эмулятора. `.\scripts\build_native.ps1` → exit 0,
   ctest **27/27 passed** (`test_input`, `test_loop`, `test_hid` в том числе).
+- **A4-03 (коммит `A4-03: web: ...`)**: `src/platform/hid_web.cpp` (`#ifdef __EMSCRIPTEN__`) —
+  `fs_hid_buffer()`/`fs_hid_push()` через `EMSCRIPTEN_KEEPALIVE` (направление JS → C; `EM_JS` умеет
+  только C → JS) пишут разобранный отчёт в `InputQueue<64>`, откуда `popNearest` берёт главный цикл.
+  `WebHid` внутри держит цепочку WebHID → SDL Gamepad → клавиатурный эмулятор. `web/shell.html`:
+  кнопка «Подключить пульт», `navigator.hid.requestDevice({filters:[{vendorId:0x1209,productId:0x4F54}]})`
+  только по жесту, авто-подключение ранее разрешённых через `getDevices()`, `inputreport` →
+  `HEAPU8` → `fs_hid_push`, обработка `disconnect`, кнопка disabled без `navigator.hid`.
+  `sim/loop.cpp`: в WASM первым идёт `hid_create_web()`. `.\scripts\build_wasm.ps1` → exit 0
+  (ace.wasm 586.9 KB). Браузер на `http://127.0.0.1:8765/index.html`: страница крутится,
+  JS-исключений нет; мост проверен вручную (`_fs_hid_push`/`_fs_hid_buffer`/`HEAPU8` доступны,
+  синтетический отчёт прошёл без исключения). Error-level записи консоли — это диагностика самого
+  приложения в stderr (мир/спавн/input) через `printErr` (так было и до задачи) плюс warning
+  `ScriptProcessorNode` из SDL-аудио; ошибок JS нет.

@@ -92,6 +92,14 @@ FCInput make_fc_input(const BodyState& s, u32 tick) {
     return in;
 }
 
+// Нейтраль Mode 2 до первого отчёта источника: центр стиков, газ в нуле.
+void sample_neutral(StickSample& s) {
+    s = StickSample{};
+    s.ch[0] = s.ch[1] = s.ch[3] = 1500;
+    s.ch[2] = 1000;
+    for (u32 i = 4; i < 8; ++i) s.ch[i] = 1500;
+}
+
 // A4-04: источник стиков по приоритету: реальный пульт (raw HID) → SDL
 // Gamepad → клавиатурный эмулятор. FCInput не меняется: каждый источник
 // отдаёт StickSample в порядке CRSF Mode 2. radio=true только для не-эмулятора.
@@ -99,7 +107,7 @@ IHid* create_input(bool& radio) {
     radio = false;
     IHid* h = nullptr;
 #ifdef __EMSCRIPTEN__
-    // A4-03: WebHID-мост встанет сюда; пока WASM идёт через Gamepad/клавиатуру.
+    h = hid_create_web();   // A4-03: WebHID + внутренний Gamepad/клавиатура
 #else
     h = hid_create_native();
 #endif
@@ -379,6 +387,7 @@ void sim_run() {
     drone_profile_apply(drone_profile_default());   // загрузка профиля 5" + PID
     audio_init();                                   // TASK-13 (может упасть без жеста — не фатально)
     phys_reset(g_spawn, g_spawn_q);
+    sample_neutral(g_sample);
     g_hid = create_input(g_radio_connected);
     if (g_hid) std::fprintf(stderr, "[sim] input: %s\n", g_hid->name());
 
