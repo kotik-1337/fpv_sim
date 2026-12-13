@@ -1,6 +1,6 @@
 # Feature: Physics fidelity — ground effect, TPA/anti-gravity, I-term rotation, RPM-телеметрия
 
-**Статус:** NEXT (P1/P2) · **Владелец:** Agent 2 (Physics/FC) · **Со-владелец:** Agent 6 (QA)
+**Статус:** PARTIAL (P1/P2): A2-01 DONE (PR #11); A2-02..04 NEXT · **Владелец:** Agent 2 (Physics/FC) · **Со-владелец:** Agent 6 (QA)
 **ТЗ:** §6.4 (аэро), §6.6 (FC), §8.1 · **Бэклог:** A2-01, A2-02, A2-03, A2-04
 
 ## Цель
@@ -9,7 +9,7 @@
 
 ## Объём и DoD
 
-- **A2-01 Ground effect** (P1): моментная теория, `h/R < 2`; тест в `test_physics.cpp`; без раскачки; ховер у земли требует меньше газа.
+- **A2-01 Ground effect** (P1) — **DONE (PR #11)**: моментная теория, `h/R < 2`; тест `tests/test_ground_effect.cpp` (curve, thrust order, no oscillation, roll symmetry); без раскачки.
 - **A2-02 TPA + anti-gravity** (P2): как в BF 4.5; `test_dynamic` на gas 0.9 без overshoot > 15%.
 - **A2-03 I-term rotation** (P2): поворот I-вектора при yaw; тест FUNNEL-маневра.
 - **A2-04 RPM-телеметрия** (P2): `FCInput.rpm` из модели мотора уже есть; фильтр/валидация + fallback; контур замкнут по RPM.
@@ -25,5 +25,5 @@
 
 ## Зависимости
 
-- Зависит от: A9-01 (P0 gate для правок FC).
+- Зависит от: A9-01 (P0 gate по yaw снят; roll/pitch = A2-09).
 - Связано: A2-05..07 (профили/payload, LATER).

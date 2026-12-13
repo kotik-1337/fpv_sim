@@ -6,8 +6,8 @@
 
 ## Пул задач
 
-- **A6-01** Поддержать `test_bounce`, `test_dynamic`, `test_integration`, `test_physics` как обязательные регрессии. DoD: 15+ тестов зелёные.
-- **A6-02** Перенести 20 аудит-тестов из `audit/.../audit_physics.cpp` в регулярный ctest-набор. DoD: `ctest` 35+.
+- **A6-01** Поддержать `test_bounce`, `test_dynamic`, `test_integration`, `test_physics`, `test_yaw_inertia` как обязательные регрессии. DoD: все зарегистрированные тесты зелёные (21 на 2026-12-13).
+- **A6-02** Перенести 20 аудит-тестов из `audit/.../audit_physics.cpp` в регулярный ctest-набор. DoD: каждый аудит-тест зарегистрирован в ctest и зелёный.
 - **A6-03** Тест на NaN/Inf quarantine: подать NaN в `FCInput`, проверить восстановление из `g_last_good`. DoD: state finite.
 - **A6-04** Тест profile-switch: `drone_profile_apply()` → коллизии/мотор/АКБ используют новые параметры (BUG-01). DoD: зелёный.
 - **A6-05** Тест displaced impulse (BUG-02): удар по лучему меняет `w`, центральный — нет.

@@ -1,6 +1,6 @@
 # Feature: Аудио (TASK-13 follow-ups)
 
-**Статус:** DONE (follow-ups P2) · **Владелец:** Agent 5 (Audio/UI)
+**Статус:** PARTIAL (P2): база DONE (TASK-13); NEXT: A5-04 (CPU/underruns), A5-05 (WebAudio gesture) · **Владелец:** Agent 5 (Audio/UI)
 **ТЗ:** §6.9, §8.3 · **Бэклог:** TASK-13, A5-04, A5-05, A5-01..03
 
 ## Цель
@@ -18,10 +18,10 @@ Wavetable 256 sample, 4 mip, 8 harmonics, turbulence/wind/impact, SDL audio 44.1
 
 ## DoD
 
-- [ ] Chrome: звук после жеста, 0 ошибок консоли.
-- [ ] `audio_underruns() == 0` за 60 с.
-- [ ] CPU аудио < 2% (замер).
-- [ ] 0 аудиофайлов в репозитории.
+- [ ] Chrome: звук после жеста, 0 ошибок консоли (A5-05).
+- [ ] `audio_underruns() == 0` за 60 с (A5-04).
+- [ ] CPU аудио < 2% (замер) (A5-04).
+- [x] 0 аудиофайлов в репозитории (TASK-13).
 
 ## Метрики приёмки
 

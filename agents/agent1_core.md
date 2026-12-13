@@ -6,7 +6,7 @@
 
 ## Пул задач
 
-- **A1-01** Перевести математику на SIMD (SSE2 / WASM SIMD) с fallback: `Vec3`/`Quat`热点 (`v3_cross`, `q_mul`, `q_to_mat3`). DoD: бенчмарк, одинаковые результаты с scalar.
+- **A1-01** Перевести математику на SIMD (SSE2 / WASM SIMD) с fallback: горячие точки `Vec3`/`Quat` (`v3_cross`, `q_mul`, `q_to_mat3`). DoD: бенчмарк, одинаковые результаты с scalar.
 - **A1-02** Упаковать вершины до 16 байт (int16 pos/uv, uint8 color) — требует координации с агентом 3. DoD: RAM < 200 МБ, картинка не изменилась.
 - **A1-03** Заменить `constexpr` константы на `constants.h` single source + профильные override без дублирования. DoD: `grep` на дубли чисел = 0.
 - **A1-04** Добавить `FS_LOG` level filtering и runtime verbosity (`--log=debug|info|warn`). DoD: release-бинарник без лог-строк.

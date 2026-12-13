@@ -1,6 +1,6 @@
 # Feature: UI с мышью (A9-02)
 
-**Статус:** NEXT (P1) · **Владелец:** Agent 5 (Audio/UI) · **Со-владельцы:** Agent 3 (render), Agent 4 (platform), Agent 6 (QA)
+**Статус:** PARTIAL (P1): A5-08 DONE (PR #5), A4-08 DONE (PR #6); NEXT: A5-09, A3-08, A6-10 · **Владелец:** Agent 5 (Audio/UI) · **Со-владельцы:** Agent 3 (render), Agent 4 (platform), Agent 6 (QA)
 **ТЗ:** §3 (`ui/`), §6.10 (рендер), §6.1 (главный цикл) · **Бэклог:** A9-02, A5-08, A5-09, A3-08, A4-08, A6-10
 
 ## Цель
