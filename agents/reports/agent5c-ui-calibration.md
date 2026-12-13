@@ -45,3 +45,4 @@
 - Сборка: `.\scripts\build_native.ps1` → exit 0 (native, MinGW, `-Wall -Wextra -Werror`).
 - Тесты: **24/24 passed** (ctest), включая новый `test_calibration`.
 - Интеграция в UI-экран (A5-15) и профиль (A5-11) не входит в эту задачу.
+- PR: https://github.com/kotik-1337/fpv_sim/pull/30 (не мержить, решение за оркестратором).
