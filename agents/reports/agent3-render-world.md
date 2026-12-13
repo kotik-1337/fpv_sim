@@ -264,3 +264,45 @@ ScriptProcessorNode), `Running (60 Гц, vsync)`, сцена рендеритс�
 - Коммит: `A3-13: render: motion blur along real camera motion with normalized taps`.
 - PR: создан через `gh`.
 
+
+## A3-14 (P1): камера — FOV, tilt и aspect из окна (A9-06)
+
+Ветка: `agent/agent3-render-world/A3-14-camera-fov-tilt` (от `main` e15978a).
+
+### [PLAN]
+1. `include/render/camera.h`: POD `CameraSettings` (FOV, tilt, offset), константы диапазонов,
+   API `camera_defaults/clamp/settings/set`, aspect и чистые `camera_projection/camera_view`.
+2. `src/render/scene.cpp`: убрать хардкод `95°, 1280/720`; проекция из настроек и aspect окна,
+   tilt вокруг правой оси, offset камеры от центра дрона.
+3. `src/sim/loop.cpp`: ←/→ FOV, ↑/↓ tilt (шаг 1°, clamp, edge-детект), aspect из `platform_window_size`,
+   FOV/tilt в заголовке окна.
+4. `tests/test_camera.cpp`: clamp/NaN, FOV→матрица, aspect 16:9 vs 4:3, tilt 0 = прежняя камера, offset.
+5. Native + ctest, WASM, отчёт, коммит, push, PR.
+
+### [PROGRESS]
+- `include/render/camera.h` (новый): `CameraSettings` — POD без heap; диапазоны FOV 60…120°,
+  tilt 0…45°, offset ±0.2 м; near 0.04 / far 400.
+- `src/render/scene.cpp`: состояние камеры (`g_camera` = 95°, tilt 0°, offset 0.07/0/0.015 — как было),
+  `camera_clamp` с явной обработкой NaN → дефолт, aspect окна (`g_aspect`, дефолт 16:9).
+  `render_draw`: `proj = camera_projection(cam, g_aspect)`, `view = camera_view(...)`;
+  tilt положительный = камера смотрит вверх (поворот вокруг +Y корпуса на −tilt);
+  направление для motion blur берётся из view-матрицы (учитывает tilt).
+- `src/sim/loop.cpp`: стрелки ←/→ −1°/+1° FOV, ↑/↓ +1°/−1° tilt с edge-детектом (как F1/F4);
+  `camera_set_aspect(win_w/win_h)` каждый кадр; `FOV/TILT` в заголовке окна.
+  HUD не тронут — его ortho не зависит от FOV/tilt.
+- `tests/test_camera.cpp` (новый): clamp 200→120, −10→60, NaN→95; tilt −10→0, 100→45;
+  offset ±5→±0.2; FOV 60/95/120 → m[5] = 1/tan(fov/2), near/far → NDC ∓1;
+  aspect: m[5] общий, m[0]·aspect одинаков для 16:9 и 4:3; tilt 0 совпадает с прежней формулой
+  look_at, tilt 30° даёт f.z = sin 30°; offset попадает в translation view-матрицы.
+
+Native: `.\scripts\build_native.ps1` → exit 0, ctest **22/22 passed** (`test_camera` #7 Passed).
+WASM: `.\scripts\build_wasm.ps1` → exit 0 (`web/index.html`, `ace.wasm` 493.9 KB);
+браузер в этой среде не запускался.
+
+### [DONE]
+- Изменено: `include/render/camera.h` (новый), `src/render/scene.cpp`, `src/sim/loop.cpp`,
+  `tests/test_camera.cpp` (новый); `agents/reports/agent3-render-world.md`.
+- Маппинг: ←/→ = FOV −/+ (1°, 60…120), ↑/↓ = tilt +/− (1°, 0…45).
+- Ветка: `agent/agent3-render-world/A3-14-camera-fov-tilt`.
+- Коммит: `A3-14: render: camera FOV, tilt and aspect`.
+- PR: создан через `gh.exe`.
