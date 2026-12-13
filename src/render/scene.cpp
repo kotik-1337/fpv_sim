@@ -4,6 +4,8 @@
 #include "render/dynres.h"
 #include "render/camera.h"
 #include "world/lap.h"
+#include "world/gate_pass.h"
+#include "world/structures.h"
 #include "world/texture_gen.h"
 #include "world/world_gen.h"
 #include "world/world_bake.h"
@@ -29,6 +31,20 @@ u32 g_static_vbo = 0, g_drone_vbo = 0, g_tex = 0, g_drone_tex = 0;
 u32 g_shadow_vbo = 0, g_shadow_tex = 0;
 u32 g_static_count = 0, g_drone_count = 0;
 Mat4 g_static_model = mat4_identity();
+
+// A3-37: индикация ворот. Один квад в плоскости ворот на цвет состояния
+// (эмиссивная палитра A3-34) + белая 1x1 текстура.
+enum IndSlot : u32 {
+    IND_NEXT_OK = 0,     // NEXT, подлёт с правильной стороны
+    IND_NEXT_BACK,       // NEXT, с обратной стороны
+    IND_FINISH,          // старт/финиш
+    IND_PASSED,          // PASSED (приглушённый)
+    IND_FLASH_WHITE,     // вспышка PASS
+    IND_FLASH_WRONG,     // вспышка WRONG
+    IND_SLOT_COUNT
+};
+u32 g_ind_vbo[IND_SLOT_COUNT] = {0};
+u32 g_ind_tex = 0;
 
 // A3-13: проекция точки мира в NDC через VP-матрицу (column-major).
 Vec3 project_ndc(const Mat4& vp, Vec3 p) {
@@ -125,6 +141,10 @@ f32 clamp_or(f32 v, f32 lo, f32 hi, f32 def) {
 }
 
 } // namespace
+
+// A3-37: определена ниже, после render_init (используется при инициализации
+// ресурсов индикации).
+void make_ind_quad(u32 slot, Vec3 col);
 
 bool render_init(const Track& track) {
     g_count = 0;
@@ -231,12 +251,32 @@ bool render_init(const Track& track) {
             }
         g_shadow_tex = gfx_texture_rgba(shadow, 64, 64);
         struct V { f32 p[3], n[3], uv[2], c[3]; };
+        // A3-37: Z вверх, поэтому пятно тени лежит в плоскости XY (нормаль +Z),
+        // а не XZ - иначе квад вставал вертикальной стеной.
         const V quad[6] = {
-            {{-0.5f,0,-0.5f},{0,0,1},{0,0},{1,1,1}}, {{ 0.5f,0,-0.5f},{0,0,1},{1,0},{1,1,1}},
-            {{ 0.5f,0, 0.5f},{0,0,1},{1,1},{1,1,1}}, {{-0.5f,0,-0.5f},{0,0,1},{0,0},{1,1,1}},
-            {{ 0.5f,0, 0.5f},{0,0,1},{1,1},{1,1,1}}, {{-0.5f,0, 0.5f},{0,0,1},{0,1},{1,1,1}}
+            {{-0.5f,-0.5f,0},{0,0,1},{0,0},{1,1,1}}, {{ 0.5f,-0.5f,0},{0,0,1},{1,0},{1,1,1}},
+            {{ 0.5f, 0.5f,0},{0,0,1},{1,1},{1,1,1}}, {{-0.5f,-0.5f,0},{0,0,1},{0,0},{1,1,1}},
+            {{ 0.5f, 0.5f,0},{0,0,1},{1,1},{1,1,1}}, {{-0.5f, 0.5f,0},{0,0,1},{0,1},{1,1,1}}
         };
         g_shadow_vbo = gfx_vbo(quad, sizeof(quad));
+    }
+
+    // A3-37: ресурсы индикации ворот - квады цветов состояний (эмиссивная
+    // палитра A3-34) и белая 1x1 текстура.
+    {
+        // A3-34: цвета состояний из общей палитры (не зависят от сектора);
+        // вспышка PASS - белый.
+        const Vec3 cols[IND_SLOT_COUNT] = {
+            gate_state_color(GATE_STATE_NEXT),    // NEXT: правильная сторона
+            gate_state_color(GATE_STATE_WRONG),   // NEXT: обратная сторона
+            gate_state_color(GATE_STATE_FINISH),
+            gate_state_color(GATE_STATE_PASSED),
+            Vec3{1.00f, 1.00f, 1.00f},             // вспышка PASS
+            gate_state_color(GATE_STATE_WRONG)    // вспышка WRONG
+        };
+        for (u32 i = 0; i < IND_SLOT_COUNT; ++i) make_ind_quad(i, cols[i]);
+        const u8 white[4] = {255, 255, 255, 255};
+        g_ind_tex = gfx_texture_rgba(white, 1, 1);
     }
 
     // A3-03: полноэкранный квад для апскейла сцены пониженного разрешения.
@@ -323,6 +363,85 @@ Mat4 camera_view(Vec3 body_p, Quat body_q, const CameraSettings& s) {
     return camera_view_from_eye(camera_eye(body_p, body_q, s), body_q, s);
 }
 
+// A3-37: квад индикации в локальной плоскости ворот (XZ), нормаль совпадает
+// с направлением света gfx_draw → dot = 1, цвет не зависит от освещения
+// (эмиссия в Gouraud-конвейере, конвенция A3-34).
+void make_ind_quad(u32 slot, Vec3 col) {
+    struct V { f32 p[3], n[3], uv[2], c[3]; };
+    const Vec3 L = v3_norm(Vec3{0.45f, 0.35f, 0.82f});
+    const V v[6] = {
+        {{-1,0,-1},{L.x,L.y,L.z},{0,0},{col.x,col.y,col.z}},
+        {{ 1,0,-1},{L.x,L.y,L.z},{1,0},{col.x,col.y,col.z}},
+        {{ 1,0, 1},{L.x,L.y,L.z},{1,1},{col.x,col.y,col.z}},
+        {{-1,0,-1},{L.x,L.y,L.z},{0,0},{col.x,col.y,col.z}},
+        {{ 1,0, 1},{L.x,L.y,L.z},{1,1},{col.x,col.y,col.z}},
+        {{-1,0, 1},{L.x,L.y,L.z},{0,1},{col.x,col.y,col.z}}
+    };
+    g_ind_vbo[slot] = gfx_vbo(v, sizeof(v));
+}
+
+// Модельная матрица квада: локальный X → right·half_w, Z → up·half_h,
+// перенос в центр ворот.
+Mat4 gate_quad_model(const Gate& g, f32 half_w, f32 half_h) {
+    const Mat3 r = q_to_mat3(g.q);
+    Mat4 m;
+    for (u32 row = 0; row < 3; ++row) {
+        m.m[row]      = r.m[row*3 + 0] * half_w;
+        m.m[4 + row]  = r.m[row*3 + 1];
+        m.m[8 + row]  = r.m[row*3 + 2] * half_h;
+    }
+    m.m[3] = m.m[7] = m.m[11] = 0.0f;
+    m.m[12] = g.p.x; m.m[13] = g.p.y; m.m[14] = g.p.z; m.m[15] = 1.0f;
+    return m;
+}
+
+// A3-37: подсветка хит-зоны ТОЛЬКО у NEXT (зелёная с правильной стороны,
+// красная с обратной) и вспышки PASS/WRONG на воротах события.
+void draw_gate_indication(const Mat4& vp) {
+    const u32 count = lap_gate_count();
+    if (count == 0 || !g_ind_tex) return;
+
+    struct Item { u32 gate; u32 slot; f32 alpha; };
+    Item items[2];
+    u32 n = 0;
+
+    const u32 next = lap_info().next_gate;
+    if (next < count) {
+        const GateIndicator ind = lap_gate_indicator(next);
+        u32 slot = IND_NEXT_OK;
+        f32 alpha = 0.10f + 0.18f * ind.glow;
+        switch (ind.state) {
+        case GATE_STATE_FINISH:
+            slot = IND_FINISH; alpha = 0.18f + 0.22f * ind.glow; break;
+        case GATE_STATE_WRONG:
+            slot = IND_FLASH_WRONG; alpha = 0.55f * ind.glow; break;
+        case GATE_STATE_NEXT:
+            slot = ind.approach ? IND_NEXT_OK : IND_NEXT_BACK; break;
+        default: break;
+        }
+        items[n++] = Item{next, slot, alpha};
+    }
+
+    const u32 fg = lap_flash_gate();
+    const f32 flash = lap_flash();
+    if (flash > 0.0f && fg < count && fg != next) {
+        const u32 slot = (lap_flash_kind() == GATE_PASS_FORWARD)
+            ? IND_FLASH_WHITE : IND_FLASH_WRONG;
+        items[n++] = Item{fg, slot, 0.55f * flash};
+    }
+
+    gfx_blend(true);
+    for (u32 i = 0; i < n; ++i) {
+        const Gate* g = lap_gate(items[i].gate);
+        if (!g || !g_ind_vbo[items[i].slot]) continue;
+        const GateClassSpec spec = gate_class_spec(g->type);
+        gfx_set_alpha(clampf(items[i].alpha, 0.0f, 1.0f));
+        gfx_draw(g_ind_vbo[items[i].slot], g_ind_tex, 6,
+                 mat4_mul(vp, gate_quad_model(*g, spec.half_w, spec.half_h)));
+    }
+    gfx_blend(false);
+}
+
 static void draw_scene(const BodyState& s) {
     gfx_clear();
     // A3-03: искусственная нагрузка на закраску (ACE_LOAD_DRAWS) — N
@@ -375,6 +494,9 @@ static void draw_scene(const BodyState& s) {
 
     const Mat4 static_mvp = mat4_mul(vp, g_static_model);
     gfx_draw(g_static_vbo, g_tex, g_static_count, static_mvp);
+
+    // A3-37: подсветка следующего ворот и вспышки PASS/WRONG.
+    draw_gate_indication(vp);
 
     // Blob shadow под дроном (на высоте террейна, если мир сгенерирован)
     if (g_shadow_vbo) {

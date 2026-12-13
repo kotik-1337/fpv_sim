@@ -1,5 +1,6 @@
-// [2] Heightfield-террейн (A3-16, владелец 3d): fbm + domain warp + ridge +
-// сглаживание 5×5, плоская подложка под трассой/стартом, единая функция высоты.
+// [2] Heightfield-террейн (A3-16 / A3-40, владелец 3d): fbm + domain warp +
+// ridged-хребты + мезы с обрывами, сглаживание 5×5, долина вдоль трассы,
+// плоская подложка под трассой/стартом, единая функция высоты.
 //
 // Детерминизм (A3-16c): вся арифметика высот — только + − × ÷ и sqrt на f32
 // (IEEE-754, без тригонометрии и таблиц), контракт сборки держит
@@ -8,6 +9,7 @@
 #include "world/terrain.h"
 #include "world/world_gen.h"
 #include "world/track.h"
+#include "world/texture_gen.h"   // WorldMaterial: единый источник ID тайлов
 #include "core/math.h"
 
 #include <cmath>
@@ -22,10 +24,12 @@ namespace {
 // камера читают через world_height_at. 129² float = 66.6 КБ в BSS, без heap.
 f32 g_height[TERRAIN_POINTS];
 f32 g_scratch[TERRAIN_POINTS];          // временный буфер сглаживания
+f32 g_track_dist[TERRAIN_POINTS];       // расстояние до линии трассы, м
+u8  g_cell_material[TERRAIN_CELLS * TERRAIN_CELLS];  // ID материала клетки
 bool g_ready = false;
 TerrainSectorSample g_sector[TERRAIN_SECTORS];
 
-// ── Параметры рельефа (§6.7.3) ─────────────────────────────────────────
+// ── Параметры рельефа (§6.7.3, A3-40) ─────────────────────────────────
 constexpr f32 WARP_FREQ     = 0.013f;  // частота искажения координат
 constexpr f32 WARP_AMP_M    = 4.0f;    // амплитуда искажения, м
 constexpr f32 BASE_FREQ     = 0.006f;  // крупные формы
@@ -33,6 +37,28 @@ constexpr f32 RIDGE_FREQ    = 0.02f;   // хребты
 constexpr u32 RIDGE_OCTAVES = 3;
 constexpr u32 SMOOTH_R      = 2;       // box 5×5
 constexpr f32 SECTOR_SHIFT_M = 3.0f;   // амплитуда секторного смещения
+
+// A3-40: долина вдоль трассы: у линии ниже, к 60 м полная высота.
+constexpr f32 VALLEY_R0    = 16.0f;
+constexpr f32 VALLEY_R1    = 62.0f;
+constexpr f32 VALLEY_FLOOR = 0.30f;    // доля высоты на дне долины
+
+// A3-40: хребты-обрамление долины (ridged в кольцевой полосе вокруг трассы).
+constexpr f32 WALL_R0    = 22.0f;
+constexpr f32 WALL_R1    = 34.0f;
+constexpr f32 WALL_R2    = 52.0f;
+constexpr f32 WALL_R3    = 74.0f;
+constexpr f32 WALL_AMP_M = 7.0f;
+constexpr f32 WALL_FREQ  = 0.03f;
+
+// A3-40: мезы-лендмарки: 1 hero на сектор + центральная вершина.
+constexpr u32 TERRAIN_MESA_MAX    = TERRAIN_SECTORS + 1;
+constexpr f32 MESA_SKIRT_M        = 9.0f;   // ширина обрыва
+constexpr f32 MESA_RISE_MIN_M     = 6.0f;   // подъём вершины над подошвой
+constexpr f32 MESA_RISE_MAX_M     = 12.0f;
+constexpr f32 MESA_TOP_MIN_M      = 7.0f;   // абсолютная высота вершины
+constexpr f32 MESA_CLEAR_M        = 6.0f;   // обрыв начинается за коридором
+constexpr f32 MESA_CENTER_CLEAR_M = 42.0f;  // центральная вершина только вне трассы
 
 // ── Детерминированный value-noise ─────────────────────────────────────
 // Целочисленный хэш решётки → [0,1): только умножения/сдвиги, без таблиц
@@ -110,6 +136,25 @@ u32 sector_axis(f32 x, f32 y) {
     return (y >= 0.0f) ? 1u : 3u;
 }
 
+// Билинейная выборка готовой сетки (та же, что у world_height_at).
+f32 grid_bilinear(f32 x, f32 y) {
+    f32 gx = (x + TERRAIN_HALF_M) / TERRAIN_CELL_M;
+    f32 gy = (y + TERRAIN_HALF_M) / TERRAIN_CELL_M;
+    gx = clampf(gx, 0.0f, static_cast<f32>(TERRAIN_CELLS));
+    gy = clampf(gy, 0.0f, static_cast<f32>(TERRAIN_CELLS));
+    const u32 i0 = static_cast<u32>(gx);
+    const u32 j0 = static_cast<u32>(gy);
+    const u32 i1 = (i0 < TERRAIN_CELLS) ? i0 + 1 : i0;
+    const u32 j1 = (j0 < TERRAIN_CELLS) ? j0 + 1 : j0;
+    const f32 tx = gx - static_cast<f32>(i0);
+    const f32 ty = gy - static_cast<f32>(j0);
+    const f32 h00 = g_height[j0 * TERRAIN_SIDE + i0];
+    const f32 h10 = g_height[j0 * TERRAIN_SIDE + i1];
+    const f32 h01 = g_height[j1 * TERRAIN_SIDE + i0];
+    const f32 h11 = g_height[j1 * TERRAIN_SIDE + i1];
+    return lerp(lerp(h00, h10, tx), lerp(h01, h11, tx), ty);
+}
+
 // ── Домен генерации: всё, что нужно формуле высоты ─────────────────────
 struct TerrainDomain {
     u32 seed;
@@ -145,8 +190,8 @@ f32 track_distance(const TerrainDomain& d, f32 x, f32 y) {
     return (start_d < best) ? start_d : best;
 }
 
-// Сырая высота до сглаживания (формула ТЗ §6.7.3).
-f32 raw_height(const TerrainDomain& d, f32 x, f32 y) {
+// Сырая высота до сглаживания (формула ТЗ §6.7.3 + A3-40).
+f32 raw_height(const TerrainDomain& d, f32 x, f32 y, f32 dist) {
     // 1) domain warp: p' = p + fbm(p·0.013)·4 м.
     const f32 wx = fbm(d.seed ^ 0x68E31DA4U, x * WARP_FREQ, y * WARP_FREQ,
                        NOISE_OCTAVES) * WARP_AMP_M;
@@ -169,11 +214,19 @@ f32 raw_height(const TerrainDomain& d, f32 x, f32 y) {
     hn += rim * rim * 0.25f;
 
     f32 h = hn * TERRAIN_HEIGHT_MAX;
-    // 4) секторная высота (квадранты ворот): гаснет к центру арены.
+
+    // 4) A3-40: долина вдоль трассы и хребты-обрамление.
+    h *= VALLEY_FLOOR + (1.0f - VALLEY_FLOOR) * smoothstep01(VALLEY_R0, VALLEY_R1, dist);
+    const f32 wall_band = smoothstep01(WALL_R0, WALL_R1, dist) *
+                          (1.0f - smoothstep01(WALL_R2, WALL_R3, dist));
+    h += ridged(d.seed ^ 0x2545F491U, qx * WALL_FREQ, qy * WALL_FREQ, 2) *
+         WALL_AMP_M * wall_band;
+
+    // 5) секторная высота (квадранты ворот): гаснет к центру арены.
     h += sector_bias_at(d, x, y) * SECTOR_SHIFT_M * rim;
 
-    // 5) плоская подложка под трассой и стартом; коридор линии ворот = 0.
-    h *= smoothstep01(TERRAIN_FLAT_IN, TERRAIN_FLAT_OUT, track_distance(d, x, y));
+    // 6) плоская подложка под трассой и стартом; коридор линии ворот = 0.
+    h *= smoothstep01(TERRAIN_FLAT_IN, TERRAIN_FLAT_OUT, dist);
     return clampf(h, 0.0f, TERRAIN_HEIGHT_MAX);
 }
 
@@ -242,26 +295,193 @@ void compute_sector_samples() {
     }
 }
 
-// Меш террейна: квад на клетку, материал земли, нормали считает builder.
-void emit_terrain(WorldBuilder& b) {
-    b.set_material(TERRAIN_MATERIAL_GROUND);
-    b.set_color(Vec3{1.0f, 1.0f, 1.0f});   // тинт оставляет палитре 3e/3b
+// ── A3-40: мезы с плоской читаемой вершиной и крутым обрывом ──────────
+struct MesaShape {
+    f32 cx, cy;   // центр в XY
+    f32 top_r;    // радиус плоской вершины до волнистости кромки
+    f32 skirt;    // ширина обрыва
+    f32 top_z;    // абсолютная высота плоской вершины
+    u32 seed;     // соль волнистости кромки
+};
+MesaShape g_mesa[TERRAIN_MESA_MAX];
+u32 g_mesa_count = 0;
+TerrainPlatform g_platform[TERRAIN_MESA_MAX];
+u32 g_platform_count = 0;
+
+// Волнистость кромки: низкочастотный шум, чтобы меза не была цилиндром.
+// Внутри 0.78·top_r маска гарантированно равна 1.
+f32 mesa_mask(const MesaShape& m, f32 x, f32 y) {
+    const f32 dx = x - m.cx, dy = y - m.cy;
+    const f32 dist = std::sqrt(dx * dx + dy * dy);
+    const f32 wob = value_noise(m.seed ^ 0x51ED270BU, x * 0.045f, y * 0.045f);
+    const f32 top_r = m.top_r * (1.0f + 0.22f * wob);
+    const f32 t = (dist - top_r) / m.skirt;
+    return 1.0f - smoothstep01(0.0f, 1.0f, t);
+}
+
+// Параметры мез: по одной на сектор трассы (+ центральная вершина, если
+// центр арены свободен). Для сектора перебираются смещения наружу от
+// кольца трассы; берётся ближайшее к трассе, где плоская вершина не
+// задевает коридор. Высота вершины = база в центре + подъём.
+void build_mesas(const Track& track, const TerrainDomain& d) {
+    g_mesa_count = 0;
+    g_platform_count = 0;
+    const u32 nsec = (track.sector_count < TERRAIN_SECTORS) ? track.sector_count
+                                                           : TERRAIN_SECTORS;
+    static const f32 kOffsets[3] = {18.0f, 26.0f, 34.0f};
+
+    for (u32 s = 0; s < nsec && g_mesa_count < TERRAIN_MESA_MAX; ++s) {
+        const Sector& sec = track.sector[s];
+        const f32 r = std::sqrt(sec.center.x * sec.center.x +
+                               sec.center.y * sec.center.y);
+        const f32 ux = (r > 1e-3f) ? sec.center.x / r : 0.0f;
+        const f32 uy = (r > 1e-3f) ? sec.center.y / r : 1.0f;
+        const f32 r01 = 0.5f + 0.5f * value_noise(d.seed ^ 0xC8013EA4U,
+                                                 static_cast<f32>(s) * 3.1f, 5.2f);
+        const f32 jitter = value_noise(d.seed ^ 0xA341316CU,
+                                      static_cast<f32>(s) * 7.3f, 1.7f) * 6.0f;
+        const f32 rise01 = 0.5f + 0.5f * value_noise(d.seed ^ 0x7FEB352DU,
+                                                    static_cast<f32>(s) * 5.7f, 9.1f);
+        for (u32 oi = 0; oi < 3; ++oi) {
+            MesaShape m;
+            const f32 out_r = sec.radius + kOffsets[oi] + jitter;
+            m.cx = clampf(sec.center.x + ux * out_r,
+                          -TERRAIN_HALF_M + 26.0f, TERRAIN_HALF_M - 26.0f);
+            m.cy = clampf(sec.center.y + uy * out_r,
+                          -TERRAIN_HALF_M + 26.0f, TERRAIN_HALF_M - 26.0f);
+            m.top_r = lerp(7.0f, 11.0f, r01);
+            m.skirt = MESA_SKIRT_M + 3.0f * (1.0f - r01);
+            m.seed  = d.seed ^ (0x9E3779B9U * (s + 1u));
+            // Клиренс: плоская вершина целиком за коридором.
+            if (track_distance(d, m.cx, m.cy) <
+                TERRAIN_FLAT_OUT + MESA_CLEAR_M + m.top_r) continue;
+            // Перекрытие с уже принятой мезой.
+            bool overlap = false;
+            for (u32 k = 0; k < g_mesa_count; ++k) {
+                const f32 dx = m.cx - g_mesa[k].cx, dy = m.cy - g_mesa[k].cy;
+                const f32 rr = m.top_r + g_mesa[k].top_r + 4.0f;
+                if (dx * dx + dy * dy < rr * rr) { overlap = true; break; }
+            }
+            if (overlap) continue;
+            m.top_z = clampf(grid_bilinear(m.cx, m.cy) +
+                                 lerp(MESA_RISE_MIN_M, MESA_RISE_MAX_M, rise01),
+                             MESA_TOP_MIN_M, TERRAIN_HEIGHT_MAX);
+            g_mesa[g_mesa_count++] = m;
+            TerrainPlatform& p = g_platform[g_platform_count++];
+            p.center = Vec3{m.cx, m.cy, m.top_z};
+            p.top_radius = m.top_r * 0.70f;   // маска вершины = 1
+            p.base_radius = m.top_r + m.skirt;
+            break;
+        }
+    }
+
+    // Центральная вершина-лендмарк: только если трасса далеко от центра.
+    if (g_mesa_count < TERRAIN_MESA_MAX &&
+        track_distance(d, 0.0f, 0.0f) > MESA_CENTER_CLEAR_M) {
+        MesaShape m;
+        m.cx = 0.0f;
+        m.cy = 0.0f;
+        m.top_r = 10.0f;
+        m.skirt = MESA_SKIRT_M;
+        m.seed  = d.seed ^ 0x51ED270BU;
+        const f32 rise01 = 0.5f + 0.5f * value_noise(d.seed ^ 0x7FEB352DU, 3.3f, 8.8f);
+        m.top_z = clampf(grid_bilinear(m.cx, m.cy) +
+                             lerp(MESA_RISE_MIN_M, MESA_RISE_MAX_M, rise01),
+                         MESA_TOP_MIN_M, TERRAIN_HEIGHT_MAX);
+        g_mesa[g_mesa_count++] = m;
+        TerrainPlatform& p = g_platform[g_platform_count++];
+        p.center = Vec3{m.cx, m.cy, m.top_z};
+        p.top_radius = m.top_r * 0.70f;
+        p.base_radius = m.top_r + m.skirt;
+    }
+}
+
+// Наложение мез на сглаженную сетку: h = lerp(рельеф, вершина, маска).
+// Внутри вершины маска ровно 1 → площадка идеально плоская; на склоне вниз
+// это обрыв, на склоне вверх — терраса-полка. Сглаживание обрыв не трогает
+// (мезы добавляются после box 5×5), а маска коридора гарантирует
+// неизменность рельефа в 20 м от трассы и на старте.
+void add_mesas() {
+    for (u32 j = 0; j < TERRAIN_SIDE; ++j) {
+        const f32 y = -TERRAIN_HALF_M + static_cast<f32>(j) * TERRAIN_CELL_M;
+        for (u32 i = 0; i < TERRAIN_SIDE; ++i) {
+            const u32 idx = j * TERRAIN_SIDE + i;
+            const f32 clear = smoothstep01(TERRAIN_FLAT_OUT,
+                                          TERRAIN_FLAT_OUT + MESA_CLEAR_M,
+                                          g_track_dist[idx]);
+            if (clear <= 0.0f) continue;
+            const f32 x = -TERRAIN_HALF_M + static_cast<f32>(i) * TERRAIN_CELL_M;
+            f32 h = g_height[idx];
+            for (u32 k = 0; k < g_mesa_count; ++k) {
+                const f32 t = mesa_mask(g_mesa[k], x, y) * clear;
+                if (t > 0.0f) h = lerp(h, g_mesa[k].top_z, t);
+            }
+            g_height[idx] = clampf(h, 0.0f, TERRAIN_HEIGHT_MAX);
+        }
+    }
+}
+
+// Материал клетки: трасса → обрыв → камень → трава (ID тайлов 3e).
+void classify_materials() {
+    constexpr f32 TRACK_MAT_R = 3.5f;   // ширина утоптанной полосы, м
+    constexpr f32 SLOPE_CLIFF = 0.50f;  // ≈ 27°: обрыв
+    constexpr f32 SLOPE_ROCK  = 0.15f;  // ≈ 9°: каменистый грунт
+    constexpr f32 H_ROCK      = 22.0f;  // высокие вершины — голая скала
+    constexpr f32 H_ROUGH     = 6.0f;
+
     for (u32 j = 0; j < TERRAIN_CELLS; ++j) {
-        const f32 y0 = -TERRAIN_HALF_M + static_cast<f32>(j) * TERRAIN_CELL_M;
-        const f32 y1 = y0 + TERRAIN_CELL_M;
         for (u32 i = 0; i < TERRAIN_CELLS; ++i) {
-            const f32 x0 = -TERRAIN_HALF_M + static_cast<f32>(i) * TERRAIN_CELL_M;
-            const f32 x1 = x0 + TERRAIN_CELL_M;
             const u32 i0 = j * TERRAIN_SIDE + i;
-            const u32 i1 = i0 + 1;
-            const u32 i2 = i0 + TERRAIN_SIDE + 1;
-            const u32 i3 = i0 + TERRAIN_SIDE;
-            const Vec3 a = {x0, y0, g_height[i0]};
-            const Vec3 c = {x1, y0, g_height[i1]};
-            const Vec3 d = {x1, y1, g_height[i2]};
-            const Vec3 e = {x0, y1, g_height[i3]};
-            // Виток CCW сверху: нормаль вверх (важно для коллизий [6]).
-            b.push_quad(a, c, d, e, TERRAIN_MATERIAL_GROUND);
+            const f32 h00 = g_height[i0];
+            const f32 h10 = g_height[i0 + 1];
+            const f32 h01 = g_height[i0 + TERRAIN_SIDE];
+            const f32 h11 = g_height[i0 + TERRAIN_SIDE + 1];
+            const f32 dx = ((h10 + h11) - (h00 + h01)) * 0.5f / TERRAIN_CELL_M;
+            const f32 dy = ((h01 + h11) - (h00 + h10)) * 0.5f / TERRAIN_CELL_M;
+            const f32 slope = std::sqrt(dx * dx + dy * dy);
+            const f32 h_avg = 0.25f * (h00 + h10 + h01 + h11);
+            const f32 dist = g_track_dist[i0];
+
+            MaterialId mat = WORLD_MAT_GROUND;
+            if (dist < TRACK_MAT_R)          mat = WORLD_MAT_TRACK;
+            else if (slope >= SLOPE_CLIFF ||
+                     h_avg >= H_ROCK)       mat = WORLD_MAT_ROCK;
+            else if (slope >= SLOPE_ROCK ||
+                     h_avg >= H_ROUGH)      mat = WORLD_MAT_GROUND_ROCK;
+            g_cell_material[j * TERRAIN_CELLS + i] = static_cast<u8>(mat);
+        }
+    }
+}
+
+// Меш террейна: 4 прохода по материалам (≤ 4 секции builder'а), нормали
+// считает builder. Вершин столько же, сколько у одного прохода: клетка
+// попадает ровно в один материал.
+void emit_terrain(WorldBuilder& b) {
+    static const MaterialId kOrder[4] = {
+        WORLD_MAT_GROUND, WORLD_MAT_GROUND_ROCK, WORLD_MAT_TRACK, WORLD_MAT_ROCK
+    };
+    b.set_color(Vec3{1.0f, 1.0f, 1.0f});   // тинт оставляет палитре 3e/3b
+    for (u32 pass = 0; pass < 4; ++pass) {
+        const MaterialId mat = kOrder[pass];
+        b.set_material(mat);
+        for (u32 j = 0; j < TERRAIN_CELLS; ++j) {
+            const f32 y0 = -TERRAIN_HALF_M + static_cast<f32>(j) * TERRAIN_CELL_M;
+            const f32 y1 = y0 + TERRAIN_CELL_M;
+            for (u32 i = 0; i < TERRAIN_CELLS; ++i) {
+                if (g_cell_material[j * TERRAIN_CELLS + i] != mat) continue;
+                const f32 x0 = -TERRAIN_HALF_M + static_cast<f32>(i) * TERRAIN_CELL_M;
+                const f32 x1 = x0 + TERRAIN_CELL_M;
+                const u32 i0 = j * TERRAIN_SIDE + i;
+                const u32 i1 = i0 + 1;
+                const u32 i2 = i0 + TERRAIN_SIDE + 1;
+                const u32 i3 = i0 + TERRAIN_SIDE;
+                const Vec3 a = {x0, y0, g_height[i0]};
+                const Vec3 c = {x1, y0, g_height[i1]};
+                const Vec3 e = {x1, y1, g_height[i2]};
+                const Vec3 f = {x0, y1, g_height[i3]};
+                // Виток CCW сверху: нормаль вверх (важно для коллизий [6]).
+                b.push_quad(a, c, e, f, mat);
+            }
         }
     }
 }
@@ -270,7 +490,8 @@ void emit_terrain(WorldBuilder& b) {
 
 void terrain_build(const Track& track, u32 seed) {
     TerrainDomain d;
-    d.seed = seed;
+    // A3-40: terrain_origin (слой [1]) сдвигает фазу рельефа каждого мира.
+    d.seed = seed ^ track.terrain_origin;
     d.gates = track.gate;
     d.gate_count = track.gate_count;
     d.arena_r = (track.arena_radius > 1.0f) ? track.arena_radius : 70.0f;
@@ -296,14 +517,25 @@ void terrain_build(const Track& track, u32 seed) {
         d.sector_bias[s] = clampf(ez * 2.0f - er * 2.0f, -1.0f, 1.0f);
     }
 
+    // [2a] базовый рельеф + расстояние до трассы.
     for (u32 j = 0; j < TERRAIN_SIDE; ++j) {
         const f32 y = -TERRAIN_HALF_M + static_cast<f32>(j) * TERRAIN_CELL_M;
         for (u32 i = 0; i < TERRAIN_SIDE; ++i) {
             const f32 x = -TERRAIN_HALF_M + static_cast<f32>(i) * TERRAIN_CELL_M;
-            g_height[j * TERRAIN_SIDE + i] = raw_height(d, x, y);
+            const u32 idx = j * TERRAIN_SIDE + i;
+            const f32 dist = track_distance(d, x, y);
+            g_track_dist[idx] = dist;
+            g_height[idx] = raw_height(d, x, y, dist);
         }
     }
+    // [2b] сглаживание шумовой основы (коридор остаётся ровно нулевым:
+    // TERRAIN_FLAT_IN больше радиуса box 5×5).
     box_blur_5();
+    // [2c] мезы/обрывы добавляются после сглаживания: кромка остаётся крутой.
+    build_mesas(track, d);
+    add_mesas();
+    // [2d] материалы клеток и секторные сэмплы по итоговой сетке.
+    classify_materials();
     compute_sector_samples();
     g_ready = true;
 }
@@ -312,21 +544,7 @@ bool terrain_ready() { return g_ready; }
 
 f32 world_height_at(f32 x, f32 y) {
     if (!g_ready) return 0.0f;
-    f32 gx = (x + TERRAIN_HALF_M) / TERRAIN_CELL_M;
-    f32 gy = (y + TERRAIN_HALF_M) / TERRAIN_CELL_M;
-    gx = clampf(gx, 0.0f, static_cast<f32>(TERRAIN_CELLS));
-    gy = clampf(gy, 0.0f, static_cast<f32>(TERRAIN_CELLS));
-    const u32 i0 = static_cast<u32>(gx);
-    const u32 j0 = static_cast<u32>(gy);
-    const u32 i1 = (i0 < TERRAIN_CELLS) ? i0 + 1 : i0;
-    const u32 j1 = (j0 < TERRAIN_CELLS) ? j0 + 1 : j0;
-    const f32 tx = gx - static_cast<f32>(i0);
-    const f32 ty = gy - static_cast<f32>(j0);
-    const f32 h00 = g_height[j0 * TERRAIN_SIDE + i0];
-    const f32 h10 = g_height[j0 * TERRAIN_SIDE + i1];
-    const f32 h01 = g_height[j1 * TERRAIN_SIDE + i0];
-    const f32 h11 = g_height[j1 * TERRAIN_SIDE + i1];
-    return lerp(lerp(h00, h10, tx), lerp(h01, h11, tx), ty);
+    return grid_bilinear(x, y);
 }
 
 Vec3 world_normal_at(f32 x, f32 y) {
@@ -358,6 +576,26 @@ u32 terrain_hash() {
         h = (h ^ bits) * 16777619u;
     }
     return h;
+}
+
+u32 terrain_platform_count() { return g_ready ? g_platform_count : 0u; }
+
+bool terrain_platform(u32 index, TerrainPlatform& out) {
+    if (!g_ready || index >= g_platform_count) return false;
+    out = g_platform[index];
+    return true;
+}
+
+u16 terrain_material_at(f32 x, f32 y) {
+    if (!g_ready) return TERRAIN_MATERIAL_GROUND;
+    f32 gx = (x + TERRAIN_HALF_M) / TERRAIN_CELL_M;
+    f32 gy = (y + TERRAIN_HALF_M) / TERRAIN_CELL_M;
+    const f32 last = static_cast<f32>(TERRAIN_CELLS - 1);
+    gx = clampf(gx, 0.0f, last);
+    gy = clampf(gy, 0.0f, last);
+    const u32 i = static_cast<u32>(gx);
+    const u32 j = static_cast<u32>(gy);
+    return static_cast<u16>(g_cell_material[j * TERRAIN_CELLS + i]);
 }
 
 u32 terrain_collision_triangle_count() { return TERRAIN_COLLISION_TRIS; }

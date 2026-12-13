@@ -2,6 +2,7 @@
 #include "render/gfx.h"
 #include "render/dynres.h"
 #include "world/lap.h"
+#include "world/gate_pass.h"
 #include "ui/ui.h"
 #include "core/constants.h"
 #include "core/math.h"
@@ -61,6 +62,10 @@ const u8* glyph(char c) {
     G(gPct,0x19,0x19,0x02,0x04,0x08,0x13,0x13);
     G(gPlus,0,0x04,0x04,0x1F,0x04,0x04,0);
     G(gSlash,0x01,0x01,0x02,0x04,0x08,0x10,0x10);
+    // A5-24: ASCII-стрелки направления на следующее ворота.
+    G(gUp,   0x04,0x0E,0x15,0x04,0x04,0x00,0x00);
+    G(gLeft, 0x04,0x08,0x10,0x08,0x04,0x00,0x00);
+    G(gRight,0x04,0x02,0x01,0x02,0x04,0x00,0x00);
     #undef G
 
     if (c>='0'&&c<='9') { static const u8* d[10]={g0,g1,g2,g3,g4,g5,g6,g7,g8,g9}; return d[c-'0']; }
@@ -73,6 +78,7 @@ const u8* glyph(char c) {
         case 'V': return gV; case 'W': return gW; case 'Y': return gY; case 'Z': return gZ;
         case '-': return gMinus; case '.': return gDot; case ':': return gColon;
         case '%': return gPct; case '+': return gPlus; case '/': return gSlash;
+        case '^': return gUp; case '<': return gLeft; case '>': return gRight;
         default: return blank;
     }
 }
@@ -148,6 +154,21 @@ void ui_overlay() {
             text(static_cast<i32>(it.x), static_cast<i32>(it.y), it.text, it.r, it.g, it.b);
         }
     }
+}
+
+// A5-24: ASCII-стрелка на следующее ворота в горизонтальной плоскости корпуса:
+// '^' впереди, '>' справа, '<' слева, 'V' позади (через шрифт 5×7).
+char gate_arrow(Quat q, Vec3 pos, const Gate* g) {
+    if (!g) return '^';
+    const Vec3 fwd = q_rotate(q, Vec3{1.0f, 0.0f, 0.0f});
+    const Vec3 right = q_rotate(q, Vec3{0.0f, 1.0f, 0.0f});
+    const Vec3 d = v3_sub(g->p, pos);
+    const f32 ang = std::atan2(d.x * right.x + d.y * right.y,
+                              d.x * fwd.x + d.y * fwd.y) * RAD2DEG;
+    if (ang > 135.0f || ang <= -135.0f) return 'V';
+    if (ang > 45.0f) return '>';
+    if (ang > -45.0f) return '^';
+    return '<';
 }
 
 void num(i32 x,i32 y,f32 v,const char* unit) {
@@ -236,21 +257,67 @@ void hud_draw(const BodyState& s, const StickSample& in, bool armed) {
     text(6, 102, armed ? "MODE2 ARMED SPACE DISARM F4 TUNE" : "MODE2 DISARMED SPACE ARM F4 TUNE",
          armed ? (u8)120 : (u8)255, armed ? (u8)230 : (u8)120, (u8)200);
 
-    // A3-06: таймер круга. Шрифт HUD только заглавный, поэтому "S" вместо "s".
+    // A5-24: гонка. Шрифт HUD только заглавный ("S" вместо "s"); всё
+    // рисуется в canvas HUD-текстуры, поэтому дополнительных draw call'ов нет.
     const LapInfo lap = lap_info();
     if (lap.enabled) {
+        // Время круга и лучший круг.
         if (lap.has_best)
             std::snprintf(buf, sizeof(buf), "LAP %5.1f S  BEST %5.1f S", lap.current_s, lap.best_s);
         else
             std::snprintf(buf, sizeof(buf), "LAP %5.1f S  BEST --.- S", lap.current_s);
         text(300, 6, buf, 255, 220, 120);
+
+        // Следующий ворот: номер, состояние FSM, стрелка и дистанция.
+        const u32 next = lap.next_gate;
+        const GateIndicator gi = lap_gate_indicator(next);
+        const Gate* gate = lap_gate(next);
+        const f32 dist = gate ? v3_len(v3_sub(gate->p, s.p)) : 0.0f;
+        std::snprintf(buf, sizeof(buf), "GATE %u/%u %s %c %2.0fM",
+                      next + 1u, lap_gate_count(), gate_state_name(gi.state),
+                      gate_arrow(s.q, s.p, gate), dist);
+        text(300, 18, buf, gi.r, gi.g, gi.b);
+
+        // Дельта последнего сплита к лучшему: быстрее - зелёный, медленнее - красный.
+        if (lap.has_delta) {
+            const bool faster = lap.delta_s <= 0.0f;
+            std::snprintf(buf, sizeof(buf), "D %+.2f S", lap.delta_s);
+            text(300, 30, buf, faster ? (u8)120 : (u8)255,
+                 faster ? (u8)230 : (u8)80, faster ? (u8)140 : (u8)60);
+        }
+
+        // Сплит сектора (накопленное время) с тем же цветовым кодом.
+        if (lap.split_count > 0) {
+            const u32 k = lap.split_count - 1;
+            const bool has_ref = lap.has_best_split && lap.best_split_s[k] > 0.0f;
+            const f32 d = has_ref ? lap.split_s[k] - lap.best_split_s[k] : 0.0f;
+            u8 r = 150, g = 200, b = 240;
+            if (has_ref && d > 0.0f)       { r = 255; g = 80;  b = 60; }
+            else if (has_ref)             { r = 120; g = 230; b = 140; }
+            std::snprintf(buf, sizeof(buf), "SPLIT %u %5.1f S", k + 1, lap.split_s[k]);
+            text(300, 42, buf, r, g, b);
+        }
+
+        // Последний завершённый круг.
+        if (lap.has_last) {
+            std::snprintf(buf, sizeof(buf), "LAST %5.1f S", lap.last_s);
+            text(300, 54, buf, 170, 200, 220);
+        }
+
+        // WRONG WAY: вспышка обратного пролёта или подлёт к воротам не с той
+        // стороны плоскости; мигаем 4 Гц по времени круга.
+        const bool wrong_flash = lap_flash() > 0.0f && lap_flash_kind() == GATE_PASS_BACKWARD;
+        if (wrong_flash || !gi.approach) {
+            const bool on = (static_cast<i32>(lap.current_s * 4.0f) & 1) == 0;
+            if (on || wrong_flash) text(300, 66, "WRONG WAY", 255, 60, 50);
+        }
     }
 
     // A3-03: фактический масштаб сцены (динамическое разрешение).
     const f32 res_scale = dynres_applied();
     if (res_scale < 0.999f) {
         std::snprintf(buf, sizeof(buf), "RES %3.0f%%", res_scale * 100.0f);
-        text(300, 18, buf, 120, 200, 230);
+        text(300, 78, buf, 120, 200, 230);
     }
 
     ui_overlay();   // A5-14: экраны UI поверх HUD в той же текстуре

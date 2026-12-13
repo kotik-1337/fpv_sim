@@ -13,6 +13,8 @@
 #include "physics/physics.h"
 #include "physics/collision.h"
 #include "world/track.h"
+#include "world/lap.h"
+#include "world/gate_pass.h"
 #include "world/world_gen.h"
 #include "world/loc_dsl.h"
 #include "world/world_bake.h"
@@ -54,6 +56,9 @@ bool g_prev_enter = false;
 bool g_prev_left = false, g_prev_right = false, g_prev_up = false, g_prev_down = false;
 char g_autotune_status[96] = {0};
 f32 g_prev_speed = 0.0f;
+// A5-23: фронт вспышки lap-индикации → событие звука ворот.
+f32 g_prev_lap_flash = 0.0f;
+u32 g_lap_flash_key = 0xFFFFFFFFu;
 u32 g_scene_tex[2] = {0,0}, g_scene_fbo[2] = {0,0}, g_post_vbo = 0;
 u32 g_frame_idx = 0;
 u32 g_bench_seconds = 0;
@@ -356,6 +361,22 @@ void sim_set_location(const char* path, bool watch) {
     g_loc_watch = watch;
 }
 
+// A5-23: звук ворот по lap-индикации. Новая вспышка (значение выросло или
+// сменились ворота/вид) - одно событие PASS/WRONG; очередь в audio ограничена,
+// а WRONG приоритетнее PASS, поэтому серия событий не засоряет канал.
+void pump_gate_sound() {
+    const f32 flash = lap_flash();
+    const u32 gate = lap_flash_gate();
+    const u8 kind = lap_flash_kind();
+    const u32 key = (gate << 8) | kind;
+    if (flash > 0.0f && (flash > g_prev_lap_flash || key != g_lap_flash_key)) {
+        if (kind == GATE_PASS_BACKWARD) audio_gate_wrong();
+        else audio_gate_pass();
+    }
+    g_prev_lap_flash = flash;
+    g_lap_flash_key = (flash > 0.0f) ? key : 0xFFFFFFFFu;
+}
+
 static void sim_frame() {
     const u64 now = timer_now_us();
     const f64 delta = static_cast<f64>(now - g_last) * 1e-6;
@@ -460,7 +481,8 @@ static void sim_frame() {
         fc_get_config(&cfg);
         UiContext uctx{};
         uctx.fc = &cfg;
-        uctx.ch = g_sample.ch;
+        uctx.stick = &g_sample;
+        uctx.radio_name = g_hid ? g_hid->name() : nullptr;
         uctx.radio_connected = g_radio_connected;
         uctx.armed = g_armed;
         uctx.vbat = phys_state().vbat;
@@ -530,7 +552,8 @@ static void sim_frame() {
     const u32 prev = cur ^ 1u;
     gfx_bind_fbo(g_scene_fbo[cur]);
     glViewport(0, 0, 1280, 720);
-    render_draw(phys_state());
+    render_draw(phys_state());   // внутри шагает lap_update
+    pump_gate_sound();           // A5-23: PASS/WRONG ворот → звук
 
     gfx_bind_screen();
     glViewport(0, 0, static_cast<int>(win_w), static_cast<int>(win_h));

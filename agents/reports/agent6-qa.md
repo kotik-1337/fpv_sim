@@ -1,5 +1,330 @@
 # Agent 6 (QA) — отчёт
 
+## A6-20: golden-тесты DSL локаций
+
+Ветка: `agent/agent6-qa/A6-20-dsl-golden` (worktree `agent3d`, от `origin/main` `e64deab`).
+
+### [PLAN]
+- Новый `tests/test_loc_golden.cpp` (CMake подхватывает `tests/test_*.cpp`); авторские
+  `test_loc_dsl`/`test_loc_cli` не трогать.
+- Golden-хэши всех `locations/*.loc` константами: два прогона → одинаково, изменение
+  файла → падение с явным сообщением; чувствительность к правке доказать вставкой `pin`.
+- Каталог ошибок: по одному входу на каждый `LocErrorCode` (IO, SYNTAX, UNEXPECTED,
+  UNKNOWN_KEY, DUPLICATE, RANGE, ENUM, REQUIRED, SCHEMA, TRUNCATED, CAPACITY, SEMANTIC)
+  с проверкой кода и номера строки.
+- Границы: 100/101 ворот; зоны/правила/якоря/пины/секторы на лимите и на 1 больше;
+  seed 2^24+1, u32, > u32, hex > 32 бит; heading ±360; palette -1.
+- Канонический порядок: `zone`/`anchor`/`pin` не зависят от порядка, `rule`/`gate` зависят.
+- Lint всех примеров, устойчивость к мусору/обрезкам/фаззингу; round-trip экспорта A4-13.
+
+### [PROGRESS]
+
+Golden-таблица (эталон снят на `e64deab`; печатается тестом при каждом прогоне):
+
+| файл | `loc_hash` | lint |
+|---|---|---|
+| `locations/minimal.loc` | `0x77D5FE8CEE8C91B2` | 1 WARN («в route нет ворот» — минимальный пример, задумано) |
+| `locations/open_dune.loc` | `0x17784D515109029C` | 1 INFO (зона не используется правилами) |
+| `locations/parking.loc` | `0xD67CDFF8C07D2531` | 1 INFO (зона не используется правилами) |
+| `locations/stadium.loc` | `0x5E84251A49C9916A` | 1 INFO (зона не используется правилами) |
+
+Два прогона каждого файла дают равный хэш; вставка `pin golden_probe (1, 2, 3)` перед
+финальной `}` меняет хэш (golden не слеп); расхождение с константой печатает файл,
+фактический и эталонный хэш и подсказку «обновлять только после ревью мира».
+
+Каталог ошибок (код → вход → строка; всё достигнуто, 12/12):
+
+| Код | Вход | Строка |
+|---|---|---|
+| IO | `loc_parse_file("loc_golden_no_such_file.loc")`; `nullptr` | 0 |
+| SYNTAX | `@` | 1 |
+| UNEXPECTED | лишний текст после `}` локации | 4 |
+| UNKNOWN_KEY | `bogus 1` в location | 3 |
+| DUPLICATE | `schema 1` дважды | 3 |
+| RANGE | `palette { fog 1.5 }` | 3 |
+| ENUM | `terrain { mode swamp }` | 3 |
+| REQUIRED | `zone z { floor 0 }` без формы | 3 |
+| SCHEMA | `schema 2` | 2 |
+| TRUNCATED | незакрытый `location` | 3 |
+| CAPACITY | 17-й `pin` | 19 |
+| SEMANTIC | `sector "a" { from 0.5 to 0.5 }` | 4 |
+
+Границы (все прошли): зоны 16 OK / 17 → CAPACITY (строка 19); правила 24/25; якоря 16/17;
+пины 16/17; секторы 8 (покрывают [0,1]) / 9; ворота 100 OK / 101 → CAPACITY; seed
+`16777217` сохраняется точно (f32 округлил бы), `4294967295`/`0xFFFFFFFF` OK,
+`4294967296` и `0x1FFFFFFFF` → RANGE; heading `±360` OK, `±360.5` → RANGE; palette
+`-1` и `3` OK, `4` → RANGE.
+
+Канонический хэш: перестановка `zone`/`anchor`/`pin` хэш не меняет, перестановка
+`rule` и `gate` (оба порядка валидны: `min_gate_spacing 0`, одинаковый `at`) — меняет;
+смена значения `pin` меняет хэш.
+
+Устойчивость: пустой ввод, `@@@`, незакрытая строка, 2 KiB мусора, **каждый префикс**
+`open_dune.loc` (1945 обрезок: полный текст валиден, любой отказ несёт код) и 200
+детерминированных фазз-строк из алфавита DSL — без падений.
+
+### Находки
+
+- **A6-20-1 (BUG, P2; владелец Agent 4, A4-13 `loc_cli`, формат согласовать с Agent 3c).**
+  `--loc-export` пишет нормализованный дамп, который `loc_parse` не принимает, поэтому
+  round-trip «экспорт → парс → тот же hash» невозможен. Repro:
+  `ace --loc-export=locations/open_dune.loc --loc-export-out=loc_export_evidence.txt`
+  → парс выгруженного текста → `<loc>:3: ожидалось '{' после имени локации`.
+  Причины (по фактическому экспорту):
+  1. `location "Dune Basin"` без `{`/`}` — парсер ждёт блок;
+  2. `zone basin { circle 0 0 70 0 floor … }` — 4 числа у circle (парсер читает 3 и
+     ждёт следующий ключ);
+  3. `material -`, `anchor -`, `zone -` для пустых значений — `-` не идентификатор
+     (лексер: «некорректное число»);
+  4. пустой `style ` у сектора забирает следующий токен как стиль;
+  5. `constraints` без `track_length` (`open_dune` 420) — даже после парсинга хэш
+     заведомо другой;
+  6. финальная строка `hash 0x…` — неизвестное объявление верхнего уровня.
+  Красное доказательство (строгий вариант теста до XFAIL):
+  ```
+  round-trip minimal.loc       : экспорт не парсится: <loc>:3: ожидалось '{' после имени локации
+  round-trip open_dune.loc     : экспорт не парсится: <loc>:3: ожидалось '{' после имени локации
+  round-trip parking.loc      : экспорт не парсится: <loc>:3: ожидалось '{' после имени локации
+  round-trip stadium.loc      : экспорт не парсится: <loc>:3: ожидалось '{' после имени локации
+  FAIL tests/test_loc_golden.cpp:594: parsed
+  test_loc_golden: FAILED (5)
+  ```
+  (5-й FAIL той итерации — неполная маска каталога, добавлен CAPACITY; к находке
+  относятся 4 round-trip. В закоммиченном тесте кейс помечен XFAIL: печатается
+  `XFAIL round-trip … (finding A6-20-1)`, ctest зелёный; после фикса экспорта он
+  автоматически станет строгим и проверит равенство хэшей.)
+  Поле `hash` в экспорте уже сейчас сверяется с `loc_hash(desc)` строго.
+
+### [DONE]
+- Изменённые файлы: `tests/test_loc_golden.cpp` (новый), `agents/reports/agent6-qa.md`.
+- Сборка: `.\scripts\build_native.ps1` → exit 0; ctest **39/39 passed**
+  (`test_loc_golden` 0.09 с). Обязательные регрессии `test_bounce`, `test_dynamic`,
+  `test_integration`, `test_physics` зелёные.
+- Ветка: `agent/agent6-qa/A6-20-dsl-golden`; коммит
+  `A6-20: qa: DSL golden and error catalog tests`.
+- PR: [#62](https://github.com/kotik-1337/fpv_sim/pull/62) `A6-20: qa: DSL golden and
+  error catalog tests` (создан через `gh.exe`, не смержен).
+
+## A6-19: независимые QA-тесты игрового цикла ворот (маски, FSM, лап-таймер)
+
+Ветка: `agent/agent6-qa/A6-19-gate-tests` (worktree `agent3e`, от `origin/main` `c90d769`).
+
+### [PLAN]
+- Новый `tests/test_gate_qa.cpp` (CMake подхватывает `tests/test_*.cpp`); авторские
+  `test_gate_pass`/`test_lap`/`test_lap_seq` не трогать и не дублировать.
+- Маски: все 13 классов → все 5 GateMask; границы RECT/ELLIPSE/HEX/PLANE/MULTI_RECT;
+  запас `GATE_PASS_DRONE_MARGIN` 0.05 м на границе проёма.
+- Сегмент: forward/backward/outside/near-miss, спавн ровно на плоскости, прибытие на
+  плоскость, повёрнутые/перенесённые ворота, высокая скорость.
+- Трекер: пропуск, повтор, обратный пролёт, near-miss, телепорт-гард, замыкание next,
+  cooldown ровно 249/250/251 мс и раздельность по воротам, несколько ворот за тик.
+- FSM: LOCKED→NEXT→PASSED→FINISH, WRONG и возврат, PASS/WRONG-вспышки по тикам,
+  подсветка хит-зоны только NEXT.
+- Лап: сплиты, best, дельта, интерполяция времени события, рестарт; полный круг,
+  монотонность сплитов, best только на быстром круге; инварианты (NaN, next < N,
+  время не назад).
+- Сборка `.\scripts\build_native.ps1` → exit 0, все ctest зелёные; отчёт, push, PR.
+
+### [PROGRESS]
+
+Таблица кейсов (`tests/test_gate_qa.cpp`, 13 групп). Строки FAIL — подтверждённые
+дефекты продуктового кода: тест фиксирует их диагностикой (`printf`) и инвариантами,
+верными при любом фиксе, чтобы ctest оставался зелёным до фикса владельца зоны.
+
+| # | Кейс | Что проверено | Вердикт |
+|---|---|---|---|
+| 1 | Маски классов | все 13 классов → встречаются все 5 GateMask; центр и оси проёма внутри | PASS |
+| 2 | Границы масок | RECT/ELLIPSE/HEX/PLANE/MULTI_RECT: граница включительно, симметрия, выход за неё | PASS |
+| 3 | Вырожденные размеры | нулевой полуразмер → false до выбора маски | PASS (A6-19-6) |
+| 4 | Сегмент: направления | forward/backward через центр; outside сбоку и сверху в обе стороны | PASS |
+| 5 | Запас 0.05 м | `half+0.01` внутри, `hw-0.01` внутри, `hw+0.01` снаружи (обе оси) | PASS |
+| 6 | Спавн на плоскости | `da == 0` → NONE вперёд/назад/в точку; прибытие `db == 0` → PASS, t=1 | PASS |
+| 7 | Поворот/перенос | q 90° вокруг Z: forward по −X; u/w и точка hit в мире | PASS |
+| 8 | Трекер: порядок/пропуск/повтор | не ожидаемые ворота игнорируются, next не меняется | PASS |
+| 9 | Трекер: обратный пролёт | BACKWARD у ожидаемых без прогресса; у пройденных — тишина | PASS |
+| 10 | Трекер: near-miss | пересечение плоскости вне проёма → событий нет | PASS |
+| 11 | Телепорт-гард | 100 м за 0.01 с → нет событий, next цел; позиция обновлена | PASS |
+| 12 | Замыкание next | последние ворота → next 0; клампинг gate_count (1000→100, 0) | PASS |
+| 13 | Cooldown 249/250/251 | 0.124 → подавлен, 0.125 → принят, 0.126 → принят; backward не блокируется | PASS |
+| 14 | Cooldown по воротам | PASS gate0 → сразу PASS gate1; повтор gate0 в окне подавлен | PASS |
+| 15 | Несколько ворот за тик | 31 м за 0.4 с (80 м/с) через 3 ворот → 1 событие, 2 потеряны | **FAIL (A6-19-2)** |
+| 16 | FSM базовый | LOCKED/NEXT/PASSED/FINISH, цвета палитры, approach по стороне, gate ≥ N | PASS |
+| 17 | FSM WRONG | назад по NEXT → WRONG; 0.28 с горит, 0.32 с → снова NEXT | PASS |
+| 18 | FSM PASS-вспышка | белая 100 мс → зелёная 150 мс → PASSED; чужие ворота не трогаются | PASS |
+| 19 | Хит-зона только NEXT | ровно одни подсвеченные ворота (NEXT/FINISH/WRONG) = next во всех фазах | PASS |
+| 20 | Сплиты | N=8 → ворота 1/3/5/7; split_count 4, сплиты монотонны; best_split | PASS |
+| 21 | Дельта к лучшему | тот же темп: actual −1.750 vs expected 0 (split 0), +0.500 vs 0 (split 1) | **FAIL (A6-19-1)** |
+| 22 | Интерполяция события | t=0.5, dt=0.25 → сплит 0.125; split ≤ current | PASS |
+| 23 | Рестарт | `lap_restart` чистит прогресс/сплиты, best сохранён; `lap_init` чистит best | PASS |
+| 24 | Интеграция круга | полный круг → lap 2 + best; быстрый круг < медленного; медленный не ухудшает; 3 круга → lap 4, delta > 0 | PASS |
+| 25 | Пропуск/обратный проход | пропуск блокирует next до прохода; backward пройденных не откатывает | PASS |
+| 26 | Телепорт лапа | 12.0 м — не телепорт, 12.1 м — сброс прогресса с сохранением best | PASS |
+| 27 | Согласованность порогов | 15 м за 0.25 с (60 м/с, правдоподобно для gate_pass) сбрасывает круг | **FAIL (A6-19-3)** |
+| 28 | Короткая трасса | N=1..3 → индекс сплита `0xFFFFFFFF` (SEGV при вызове); N=4 полный круг | **FAIL (A6-19-4, crash)** |
+| 29 | Ladder-маска | pitch 1.870 vs реальный 1.770; w=0.88 в реальном проёме отвергнут | **FAIL (A6-19-5)** |
+| 30 | Пределы | пустая трасса безопасна; `gate_count=200` клампится до 100 | PASS |
+| 31 | Инварианты | NaN/Inf dt и позиций: нет NaN, next < N, время круга не назад, best не хуже | PASS |
+
+### Находки
+
+- **A6-19-1 (BUG, P2; владелец Agent 3, world/lap).** Дельта к лучшему считается от
+  чужого сплита: `finish_lap` копирует `g_split_cur` в `g_split_best` по индексу **ворот**
+  (`lap.cpp:81`), а `on_event` читает `g_split_best[split]` по индексу **сплита**
+  (`lap.cpp:121-123`). Для N=8 сплиты — ворота 1/3/5/7, поэтому дельта на них сравнивается
+  с временами ворот 0/1/2/3; на индексе 0 лежит полное время лучшего круга (его пишет
+  финиш: `lap.cpp:106`). Второй круг с тем же темпом (шаг клампится `LAP_MAX_DT`)
+  печатает: `A6-19-1 delta split0: actual -1.750 expected +0.000 (best lap 1.875
+  best split0 0.125)` и `A6-19-1 delta split1: actual +0.500 expected +0.000`.
+  HUD показывает эти «впереди/сзади» неверно. Фикс: хранить лучшие сплиты по индексу
+  сплита (или читать `g_split_best[ev.gate]`).
+- **A6-19-2 (ограничение модели, P3; владелец Agent 3, world/gate_pass).**
+  `gate_pass_update` проверяет только `t.next`, поэтому за один swept-сегмент
+  регистрируется максимум одни ворота. При 31 м за тик (80 м/с, dt 0.4) пересечены
+  ворота 0, 1 и 2, но событие одно (`events=1 next=1`); ворота 1 и 2 уже позади и
+  без возврата назад потеряны навсегда. Заголовок прямо фиксирует «на шаг
+  пересекается не более одного ворот», но `GATE_PASS_MAX_EVENTS = 4` и docs §4
+  предполагают скан нескольких. Repro: `test_high_speed_multi_gate`; после возврата
+  и повторного пролёта прогресс восстанавливается.
+- **A6-19-3 (несогласованность порогов, P3; владелец Agent 3, world/lap).**
+  `LAP_TELEPORT_M = 12 м` фиксирован, а `GATE_PASS_MAX_SPEED = 80 м/с` при
+  `LAP_MAX_DT = 0.25 с` допускает до 20 м за шаг. Отрезок 15 м за 0.25 с (60 м/с)
+  считается правдоподобным в gate_pass, но lap сбрасывает прогресс:
+  `A6-19-3 teleport: 15 m @ 0.25 s (60 m/s): lap=0 running=0 next=0`. Проявляется на
+  лагах/низком FPS. Фикс: порог из `MAX_SPEED·dt` (или тот же критерий в обоих слоях).
+- **A6-19-4 (BUG, P1 crash; владелец Agent 3, world/lap).** `lap_info()` для
+  `gate_count < LAP_MAX_SPLITS` вычисляет `((k+1)·N)/4 − 1` в u32: при N≤3 это
+  `0 − 1 = 0xFFFFFFFF`, чтение `g_split_cur[huge]` → SEGV (`lap.cpp:209-211`).
+  Наблюдено реальным падением `test_gate_qa` (ctest `***Exception: SegFault`) на N=1;
+  gdb: `Thread 1 received signal SIGSEGV ... in fs::lap_info()` ← `test_single_gate_track()`.
+  После оформления находки тест не вызывает `lap_info()` при N<4, а печатает корень:
+  `A6-19-4 lap_info N=1: split gate index k=0 -> 4294967295 (>= 100)`.
+  Боевая трасса всегда 100 ворот, но `Track` допускает любое `gate_count`, и тестовые/будущие
+  режимы с 1-3 воротами падают. Фикс: клампить `gate` к `g_gate_count-1` или считать сплиты
+  только при N ≥ LAP_MAX_SPLITS.
+- **A6-19-5 (BUG low; владельцы Agent 3 world/gate_pass + 3b structures).** Маска
+  `MULTI_RECT` не совпадает с раскладкой `emit_gate_ladder`. Шаг проёмов считается от
+  `half_h` **с запасом** (`ladder_step(hh + 0.05)` = 1.870 вместо реальных 1.770,
+  `gate_pass.cpp:40`), центры симметричны `Gate.p`, а реальные проёмы стоят в
+  `0.125 + k·(2·hh0+0.25)` с полувысотой `hh0+0.07` (`structures.cpp:533-541`).
+  Проба w=0.88 м внутри реального проёма `[-0.705..0.955]` (0.075 м до перекладины)
+  отвергается маской: `A6-19-5 ladder: mask pitch 1.870 vs real 1.770; probe w=0.880
+  ... mask=0` — ложный не-проход на ladder-воротах. Фикс: шаг от номинального `half_h`,
+  центры по реальной раскладке.
+- **A6-19-6 (наблюдение; владелец Agent 3).** `gate_aperture` проверяет
+  `half_w/half_h > 0` до `switch`, поэтому `PLANE` («без ограничений», флаги/чекпоинт)
+  возвращает false при вырожденных полуразмерах. Сейчас недостижимо (классы FLAGS/CHECK
+  задают положительные размеры), но противоречит контракту маски.
+
+### [DONE]
+- Изменённые файлы: `tests/test_gate_qa.cpp` (новый), `agents/reports/agent6-qa.md`.
+- Сборка: `.\scripts\build_native.ps1` → exit 0; ctest **39/39 passed**
+  (`test_gate_qa` 0.07 с). Обязательные регрессии `test_bounce`, `test_dynamic`,
+  `test_integration`, `test_physics` зелёные; авторские `test_gate_pass`,
+  `test_lap`, `test_lap_seq` зелёные.
+- Ветка: `agent/agent6-qa/A6-19-gate-tests`; коммит
+  `A6-19: qa: independent gate and lap tests`.
+- PR: [#61](https://github.com/kotik-1337/fpv_sim/pull/61)
+  `A6-19: qa: independent gate and lap tests` (создан через
+  `C:\Program Files\GitHub CLI\gh.exe`, не смержен).
+
+## A6-21: независимые QA-тесты радиоканала (hot plug, гейт, калибровка, персистентность)
+
+Ветка: `agent/agent6-qa/A6-21-radio-tests` (worktree `agent3e`, от `origin/main` `e23fb89`).
+
+### [PLAN]
+- Новый `tests/test_radio_qa.cpp` (CMake подхватывает `tests/test_*.cpp`); авторские
+  `test_hid`/`test_ui`/`test_calibration`/`test_radio_calibration` не трогать, не дублировать.
+- Hot plug на фейковом бэкенде: переполнение списка устройств, несуществующий/устаревший index,
+  отказ `open`, переполнение кольца событий, владение handle (open/close), nullptr-входы,
+  глобальный `hid_*` API до `hid_hotplug_init`.
+- Гейт ввода: без калибровки реальный пульт → нейтраль Mode 2; после калибровки → `cal_apply`;
+  эмулятор и replay не гейтятся. Гейт живёт в анонимном namespace `loop.cpp`, поэтому реальный TU
+  компилируется в тест через include под `fs::fs` (продуктовый код не меняется) — это закрывает
+  остаточный пробел, зафиксированный в A6-16.
+- Калибровка: NaN/Inf, min==max, инверсия каждой оси, граница deadband, газ отдельно от остальных,
+  асимметричные/узкие endpoints, инварианты каналов, захват окна.
+- Персистентность: нет файла, битая версия, обрезанный blob, NaN-подобный payload, round-trip, reset,
+  read-only файл, граница длины пути.
+- `.\scripts\build_native.ps1` → exit 0, все ctest зелёные; отчёт, commit, push, PR через `gh.exe`.
+
+### [PROGRESS]
+
+Таблица кейсов (`tests/test_radio_qa.cpp`): все проверки теста PASS, строки «finding» –
+обнаруженные дефекты продуктового кода (тест их фиксирует диагностикой, не красным ассертом,
+чтобы ctest оставался зелёным; красное доказательство A6-21-1 приложено ниже).
+
+| # | Кейс | Что проверено | Вердикт |
+|---|---|---|---|
+| 1 | CRSF длина | len 18 = минимум, 17 и nullptr → отказ, `out` не меняется, buttons 0xFFFF | PASS |
+| 2 | CRSF raw | весь 16-битный raw: выход 1000..2000, монотонность, опорные 2048→1500, клипы | PASS |
+| 3 | Hot plug, устаревший index | выбранное устройство исчезло, остальные есть | **FAIL (A6-21-1)** |
+| 4 | Hot plug, переполнение списка | enumerate 12 при заполненных 8, select(9) | **FAIL (A6-21-2)** |
+| 5 | Hot plug, отказ open | CONNECTED-событие без открытого устройства, повтор | **FAIL (A6-21-3)** |
+| 6 | Hot plug, кольцо событий | 5 замен подряд, переполнение 4-слотового кольца, последнее событие = текущее | PASS |
+| 7 | Hot plug, владение | select того же index не переоткрывает; другого → DISC+CONN; деструктор закрывает ровно раз | PASS |
+| 8 | Hot plug, nullptr | `info=nullptr`, `backend=nullptr`, `device_name` до/после connect | PASS |
+| 9 | Глобальный API до init | `hid_enumerate/select/poll/connected/name/hotplug_input` — безопасные значения | PASS |
+| 10 | Калибровка NaN/Inf | все оси, ±Inf, 1e30, неверная ось → конечный результат в диапазоне | PASS |
+| 11 | Калибровка min==max | невалидна, но apply конечен; битые (перевёрнутые/узкие) endpoints → нейтраль | PASS |
+| 12 | Инверсия осей | каждая ось по отдельности, соседние не затронуты, двойная инверсия | PASS |
+| 13 | Deadband граница | ровно ±db → 0, ±db+0.5 → маленькое ненулевое; clamp по меньшей стороне центра | PASS |
+| 14 | Газ отдельно | center не влияет, reverse до deadband, trim сдвигает idle и зажимается, db 500 | PASS |
+| 15 | Асимметричные endpoints | 950..2050: ±1 на краях, 0 в центре, монотонность; диапазон < 100 us → нейтраль | PASS |
+| 16 | Инварианты калибровки | 6 калибровок × 18 raw: нет NaN/Inf, газ [0,1], оси [-1,1]; `cal_apply_raw/cal_apply` = `cal_apply_axis` | PASS |
+| 17 | Захват окна | begin 0/15/16/513 → target 16/16/16/512; clamp 800..2200; полное окно | PASS |
+| 18 | Захват пусто/неполно | finish/apply отказывают, `out` очищается; частичное применение осей | PASS |
+| 19 | Захват min==max | стик не двигался → moved_mask 0, apply не трогает калибровку | PASS |
+| 20 | Файл, round-trip | захваченная калибровка, точный размер, `.tmp` убран, перезапись, reset | PASS |
+| 21 | Файл, порча | чужая версия, обрезанный blob, версия payload, NaN-подобный 0x7FFF, битый reverse_mask; `cal` не меняется | PASS |
+| 22 | Файл, края | невалидную не сохраняем (старый файл цел), нет каталога, путь 259/260, read-only reset = false | PASS |
+| 23 | Мастер + hot plug | отключение в середине захвата: нет краха/утечки, окно дошло до REVIEW, SAVE не было | PASS (см. A6-21-4) |
+| 24 | Гейт закрыт | пульт без калибровки: любой стик → rc 0; rc 0 == `cal_apply` нейтрали (1000/1500/1500/1500) | PASS |
+| 25 | Гейт открыт | пульт + калибровка → `cal_apply`; порядок Mode 2: rc[0]=THR, [1]=ROLL, [2]=PITCH, [3]=YAW | PASS |
+| 26 | Эмулятор | не гейтится и не калибруется ни с калибровкой, ни без | PASS |
+| 27 | Replay | не гейтится без калибровки (даже при подключённом пульте); с калибровкой → `cal_apply` | PASS |
+| 28 | Инварианты гейта | 160 комбинаций (4 калибровки × пульт × replay × калиброван): диапазоны; закрытый гейт = ровно 0 | PASS |
+| 29 | Гейт и файл | `radio_cal_commit` открывает гейт, `radio_cal_clear` закрывает | PASS |
+
+### Находки
+
+- **A6-21-1 (BUG, P2; владелец Agent 4, platform/input).** `HidHotplug::rescan()` клампит index
+  только для `info` (`list[selected_ < filled ? selected_ : 0]`), а `ensure_open()` передаёт в
+  `backend_->open(selected_)` устаревший `selected_`. Если выбранное устройство исчезло, а другие
+  остались, менеджер шлёт CONNECTED на оставшееся устройство, но пытается открыть несуществующий
+  index → `current_ == nullptr`, `connected() == false` навсегда (повтор `open` каждые 500 мс).
+  Repro (`test_hotplug_selected_index_stale`): 2 устройства → `select(1)` → poll (открыт B) →
+  убрать B → poll: DISC → poll: CONNECTED(A), но `open(1)` при count=1 → `WinHid::open` =
+  INVALID_HANDLE. Вывод теста:
+  `hotplug stale index: selected=1 devices=1 connected=0 last_open=1`.
+  Красное доказательство при ожидании `connected()==true`:
+  `FAIL tests/test_radio_qa.cpp:260: hp.connected()` / `test_radio_qa: FAILED (1)` / EXIT=1.
+  Фикс: при rescan клампить `selected_` к `filled ? filled - 1 : 0`.
+- **A6-21-2 (BUG low; владелец Agent 4).** `select(index)` валидирует по общему числу `n` из
+  `enumerate()`, а открыть можно только index из заполненного среза (≤ `HID_DEVICES_MAX`).
+  Контракт enumerate допускает `n > max` (комментарий в `hid_hotplug.cpp`), поэтому `select(9)`
+  возвращает true, но `open(9)` невозможен. Вывод: `hotplug overflow: select(9)=1 selected=9
+  last_open=9 connected=0`. Фикс: `if (index >= n || index >= HID_DEVICES_MAX) return false;`.
+- **A6-21-3 (BUG low; владелец Agent 4).** `HID_EVT_CONNECTED` отправляется до/без успешного
+  `open` (обещание `hid.h`: «При HID_EVT_CONNECTED пульт уже открыт»), а последующий успешный
+  повторный open не порождает события, хотя `update_input_hotplug()` обновляет
+  `g_radio_connected` только по событию. Вывод: `hotplug open failure: event=CONNECTED
+  connected=0 opens=0`, затем poll без события → connected=1. Последствие: главный цикл может
+  остаться на fallback при уже открытом пульте.
+- **A6-21-4 (наблюдение, не блокер; владельцы Agent 5 UI + Agent 4).** Мастер калибровки не
+  привязан к hot plug: при отключении пульта в середине захвата цикл переключается на fallback,
+  а `radio_cal_feed()` продолжает принимать его семплы (в тесте окно завершилось, дошло до
+  REVIEW). Нет краха/утечки и без SAVE ничего не сохраняется, но пользователь может сохранить
+  калибровку, снятую с эмулятора, думая, что это пульт. Решение (отменять мастер по disconnect)
+  за владельцами.
+
+### [DONE]
+- Изменённые файлы: `tests/test_radio_qa.cpp` (новый), `agents/reports/agent6-qa.md`.
+- Сборка: `.\scripts\build_native.ps1` → exit 0; ctest **36/36 passed** (`test_radio_qa` 0.08 с).
+  Обязательные регрессии `test_bounce`, `test_dynamic`, `test_integration`, `test_physics` зелёные.
+- Ветка: `agent/agent6-qa/A6-21-radio-tests`; коммит `A6-21: qa: independent radio pipeline tests`.
+- PR: [#56](https://github.com/kotik-1337/fpv_sim/pull/56) `A6-21: qa: independent radio pipeline tests`
+  (создан через `gh.exe`, не смержен).
+
 ## A6-15: приёмочные тесты процедурного мира (A9-07)
 
 Ветка: `agent/agent6-qa/A6-15-world-tests` (worktree `docs-ui`, от `origin/main` `1e1d2c2`).

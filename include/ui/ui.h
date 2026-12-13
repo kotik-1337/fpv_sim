@@ -1,6 +1,7 @@
 #pragma once
 #include "core/types.h"
 #include "fc/fc_api.h"
+#include "platform/hid.h"
 
 namespace fs {
 
@@ -57,8 +58,9 @@ constexpr i32 UI_SCREEN_STACK_MAX = 8;
 // Данные для экранов-каркасов: заполняет цикл (PID из fc_get_config,
 // каналы из StickSample). nullptr-поля экран показывает как «нет данных».
 struct UiContext {
-    const FCConfig* fc;   // текущий конфиг FC
-    const i16* ch;        // сырые каналы 1000..2000 (8 шт.)
+    const FCConfig* fc;       // текущий конфиг FC
+    const StickSample* stick; // живой сырой семпл пульта (8 каналов)
+    const char* radio_name;   // имя HID-устройства (IHid::name) или nullptr
     bool radio_connected;
     bool armed;
     f32 vbat;

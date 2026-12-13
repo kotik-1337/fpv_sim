@@ -77,8 +77,8 @@ static void test_world_golden() {
     // меса, арка, дерево-гигант) и декорации старта/обрыва; размещение
     // препятствий не менялось, изменился только merged VBO.
     // Для A6: значения native-прогона; детерминизм проверяет test_world.
-    CHECK(baked.hash == 0x4626ed6efe776f83ULL);
-    CHECK(baked.collision_hash == 0xbf307a67u);
+    CHECK(baked.hash == 0x71f1667992c497d2ULL);
+    CHECK(baked.collision_hash == 0x478fa135u);
     CHECK(baked.collision_tris == 37968u);
 
     // Бюджеты: 32768 террейн (полная 2-м сетка) + 4800 препятствия + 400 ворота.

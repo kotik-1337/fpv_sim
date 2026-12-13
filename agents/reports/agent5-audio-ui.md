@@ -1,76 +1,79 @@
 # Agent 5 (Audio & UI) — отчёт
 
-Ветка: `agent/agent5-audio-ui/A5-12-live-pid-tune`
-Задача: **A5-12** (P3, эпик A9-04) — UI «PID Tuning»: P/I/D/FF по R/P/Y слайдерами,
-Apply / Reset / Autotune.
+Ветка: `agent/agent5-audio-ui/A5-23-24-gate-feedback` (worktree docs-ui, от origin/main `628f531`).
 
-## [PLAN]
+## [PLAN] A5-23 + A5-24
 
-- `src/ui/ui.cpp`, экран PID Tuning:
-  - сетка 3×4 слайдеров (P/I/D/FF × ROL/PIT/YAW), значения в конфигураторских
-    единицах Betaflight; диапазоны A8-10: P/I 0..150, D 0..100, FF 0..200;
-  - состояние правки живёт между кадрами; пока нет правок — слайдеры следуют
-    за `fc_get_config()` (обратная связь после Apply/Autotune/F4);
-  - APPLY пишет изменённые термы через `fc_set_pid()` (в живой конфиг, не в
-    кадровый снимок; без изменений — no-op), RESET грузит дефолты
-    `fc_config_default()` в слайдеры, AUTOTUNE вызывает тот же
-    `autotune_run()`, что и F4;
-  - сессия правки сбрасывается при входе/выходе с экрана (`ui_push_screen`/
-    `ui_pop_screen`/`ui_clear_screens`).
-- Использовать `ui/theme` (`ui_metrics_for`, `UiRect`, `ui_grid_cell`) и
-  `ui/text` (`text_format`); убрать дублирующий локальный `UiRect`.
-- Экран Rates (A5-13) не трогать (заглушка до A5-18).
-- `tests/test_ui.cpp`: правка слайдера мышью и клавиатурой, clamp, Reset,
-  Apply в FC.
-- Сборка: `.\scripts\build_native.ps1` → exit 0, все ctest зелёные;
-  `.\scripts\build_wasm.ps1` → exit 0, браузер (8765) без ошибок консоли,
-  screenshot экрана PID.
+### A5-23 Звук ворот
+- `include/audio/synth.h`: режим `GATE_SFX_NONE/SWOOSH/PING` (дефолт PING = вкл.),
+  `audio_set_gate_sfx`/`audio_gate_sfx`/`audio_gate_sfx_name`, события
+  `audio_gate_pass()`/`audio_gate_wrong()`, очередь `audio_gate_pending()`,
+  офлайн-рендер `audio_render()` для тестов без устройства.
+- `src/audio/synth.cpp`: маленькая очередь событий (лимит, WRONG вытесняет
+  ожидающие PASS), один голос в callback: PING — чистый тон с затуханием,
+  SWOOSH — шумовой свист, BUZZ при WRONG — низкий дребезг. Без wav-файлов.
+- `src/sim/loop.cpp`: фронт вспышки lap-индикации → событие ворот.
+- `src/ui/ui.cpp`: пункт главного меню `GATE SOUND: NONE/SWOOSH/PING`.
+- `tests/test_audio.cpp`: режимы, приоритет WRONG, лимит очереди, ненулевой
+  рендер ping/buzz и затухание.
 
-## [PROGRESS]
+### A5-24 HUD индикация
+- `src/render/hud.cpp`: номер следующего ворот + ASCII-стрелка направления
+  (глифы `^ < >` в том же шрифте 5×7), сплит и дельта зелёный/красный,
+  `WRONG WAY` (мигание), время круга, последний круг.
+- Только canvas HUD-текстуры: 0 дополнительных draw call'ов. HUD рисуется
+  после post (не размывается motion blur), canvas очищается каждый кадр.
+- Хит-зону в HUD не дублируем (подсветка A3-37 уже в 3D).
 
-- Старт: ветка от `origin/main` `57f6943`, дерево чистое.
-- `src/ui/ui.cpp`: экран PID Tuning переписан на реальные слайдеры + Apply/
-  Reset/Autotune, состояние правки, конвертация единиц BF ↔ FCConfig
-  (`BF_*_SCALE` из `core/constants.h`; FF дополнительно `BF_FF_CONFIG_SCALE`
-  = 0.01 из `fc_config.cpp`). `TEXT_LEN` арены увеличен 32 → 64 под строку
-  LIVE. Локальный `UiRect` заменён на `fs::UiRect` из `ui/theme.h`.
-- `tests/test_ui.cpp`: новый `test_pid_tuning` (клавиатура RIGHT/LEFT, протяжка
-  мыши 70% → 105, clamp за границей → 150, Reset не пишет в FC, Apply после
-  Reset возвращает дефолты). `build_native.ps1`: 27/27 ctest зелёные.
-- Замечание A2-10: `fc_set_pid()` → `apply_config()` → `PidAxis::init()` →
-  `reset()` обнуляет I-term и фильтры, поэтому APPLY на лету даёт скачок.
-  Плавное применение без разрыва continuous state — это A2-10 (ещё не готово);
-  UI-часть к нему готова (один вызов `fc_set_pid` с полным конфигом).
+### Проверка
+- `.\scripts\build_native.ps1` → exit 0, все ctest зелёные.
+- `.\scripts\build_wasm.ps1` → exit 0; страница 8765 без JS-ошибок; скриншот HUD.
+
+## [PROGRESS] A5-23
+
+- Базовая сборка до правок: 38/38 ctest зелёные.
+- `include/audio/synth.h`: режимы `NONE/SWOOSH/PING` (дефолт PING), лимит
+  очереди `AUDIO_GATE_EVENTS_MAX = 3`, события PASS/WRONG, `audio_render()`
+  для офлайн-тестов.
+- `src/audio/synth.cpp`: очередь событий под `SDL_LockAudioDevice`, один голос
+  в callback: PING (две гармоники, затухание 70 мс), SWOOSH (шумовой свист),
+  BUZZ при WRONG (низкий прямоугольник + шум, AM 27 Гц). WRONG вытесняет
+  ожидающие PASS. 0 аудиофайлов.
+- `src/sim/loop.cpp`: фронт lap-вспышки → `audio_gate_pass/wrong`.
+- `src/ui/ui.cpp`: пункт меню `GATE SOUND: NONE/SWOOSH/PING` (циклический).
+- `tests/test_audio.cpp`: режимы, clamp, NONE-тишина, энергия PING/SWOOSH/BUZZ,
+  приоритет WRONG, лимит очереди. `tests/test_ui.cpp`: индексы фокуса меню
+  сдвинуты на новый пункт.
+- `test_audio` PASS, `test_ui` PASS.
+
+## [PROGRESS] A5-24
+
+- `src/render/hud.cpp`: в шрифт 5×7 добавлены ASCII-стрелки `^ < >`;
+  `gate_arrow()` считает азимут следующего ворот в горизонтальной плоскости
+  корпуса. HUD-блок гонки: время круга + лучший, `GATE n/N STATE ^ 24M`
+  цветом FSM, дельта (`D +0.42 S`, зелёный/красный), сплит сектора цветом к
+  лучшему сплиту, последний круг, мигающий `WRONG WAY` (вспышка WRONG или
+  подлёт не с той стороны), `RES` перенесён на строку 78.
+- Всё рисуется в ту же canvas HUD-текстуру: 0 дополнительных draw call'ов;
+  canvas чистится `memset` каждый кадр; HUD рисуется после post-pass.
+- Полная native-сборка: 38/38 ctest зелёные.
 
 ## [DONE]
 
-- Изменённые файлы: `src/ui/ui.cpp`, `tests/test_ui.cpp`,
-  `agents/verification/A5-12_pid_wasm.jpeg`, `agents/reports/agent5-audio-ui.md`.
-- Экран PID Tuning: сетка 3×4 слайдеров P/I/D/FF × ROL/PIT/YAW в единицах
-  конфигуратора BF (P/I 0..150, D 0..100, FF 0..200), строка LIVE применённых
-  значений, APPLY / RESET / AUTOTUNE, статус и BACK.
-  - APPLY читает живой конфиг `fc_get_config()`, меняет только отличающиеся
-    термы и вызывает `fc_set_pid()`; без изменений — no-op («NO CHANGE»).
-  - RESET грузит дефолты (`fc_config_default()`, P40/I40/D30/FF120) только
-    в слайдеры; в FC пишет APPLY.
-  - AUTOTUNE вызывает тот же `autotune_run()`, что F4 (результат применяется
-    им же, слайдеры перечитываются из FC).
-  - Сессия правки сбрасывается при входе/выходе с экрана.
-- Rates (A5-13) не тронут — заглушка до A5-18.
-- Тесты: `test_ui::test_pid_tuning` — RIGHT/LEFT по фокусу, протяжка мыши
-  70% → 105, clamp за границей → 150, RESET не пишет в FC, APPLY после RESET
-  возвращает дефолты. `build_native.ps1` → exit 0, **27/27 ctest** зелёные
-  (включая `test_bounce`, `test_dynamic`, `test_integration`, `test_rates`).
-- WASM: `build_wasm.ps1` → exit 0; браузер (8765): экран PID открыт
-  клавиатурой (Esc → ↓↓ → Enter), правка P ROL → «EDITED - PRESS APPLY»;
-  консоль без ошибок JS/WebGL (только штатный stderr-лог `[world]`/`[sim]`
-  и предупреждение SDL о deprecated ScriptProcessorNode). Скриншот:
-  `agents/verification/A5-12_pid_wasm.jpeg`. Навигация проверена в WASM
-  канарейкой: PID → BACK (15×↓ + Enter) → Main → QUIT завершает приложение.
-- A2-10: `fc_set_pid()` → `apply_config()` → `PidAxis::init()` → `reset()`,
-  поэтому APPLY обнуляет I-term и фильтры PID — на лету это скачок. UI готов
-  к плавному применению: достаточно, чтобы A2-10 перестал реинициализировать
-  continuous state в `fc_set_pid`. Рекомендация: A5-12 считать принятой
-  вместе с A2-10 (DoD «применяются на лету без скачка»).
-- Коммиты: `A5-12: ui: live PID tuning screen`, `A5-12: ui: verify PID screen in WASM, report`.
-- PR: https://github.com/kotik-1337/fpv_sim/pull/40 (не мержить, решение за оркестратором).
+- **Native:** `.\scripts\build_native.ps1` → exit 0, 100% tests passed (38/38),
+  включая `test_audio`, `test_ui`, регрессии `test_bounce`, `test_dynamic`,
+  `test_integration`.
+- **WASM:** `.\scripts\build_wasm.ps1` → exit 0, `web/ace.wasm` 688.5 KB.
+- **Браузер:** http://127.0.0.1:8765/index.html открывается (60 Гц, vsync),
+  `#status` = "Running (60 Гц, vsync)"; в консоли нет JS-ошибок (только
+  stderr-логи sim: тайминги генерации мира, их Emscripten пишет в console.error).
+  HUD-скриншот с воротами снят: `GATE n/N NEXT ^ 24M` цветом FSM, время круга.
+- **Ограничение проверки:** меню в WASM открывается только клавишами
+  Esc/Tab, а автоматизированный ввод браузера не доходит до SDL keyboard
+  state (Space тоже не меняет ARMED в заголовке), поэтому отдельный скриншот
+  пункта `GATE SOUND` не приложен. Пункт покрыт `test_ui` (фокус-порядок
+  сдвинут на новый пункт) и `test_audio` (цикл режимов NONE→SWOOSH→PING).
+- Ветка `agent/agent5-audio-ui/A5-23-24-gate-feedback`, коммиты `25c1d7c`
+  (A5-23), `dc7e1f1` (A5-24), `dae0b05` (отчёт).
+- **PR:** https://github.com/kotik-1337/fpv_sim/pull/60 (не мержится этим агентом).
+
