@@ -16,6 +16,17 @@ void gfx_draw(u32 vbo, u32 tex, u32 vertex_count, const Mat4& mvp);
 void gfx_clear();
 void gfx_depth_test(bool enabled);
 void gfx_blend(bool enabled);
+void gfx_set_alpha(f32 alpha);
+
+// FBO для feedback motion blur; tex — RGBA текстура нужного размера
+u32 gfx_texture_empty(u32 w, u32 h);
+u32 gfx_fbo_create(u32 tex, u32 w, u32 h, bool with_depth);
+void gfx_bind_fbo(u32 fbo);
+void gfx_bind_screen();
+
+// Feedback motion blur post-pass (один fullscreen quad)
+void gfx_post_draw(u32 vbo, u32 tex_cur, u32 tex_prev, f32 keep,
+                   f32 speed, const Mat4& mvp);
 
 constexpr u32 GFX_STRIDE = 11 * sizeof(f32);
 

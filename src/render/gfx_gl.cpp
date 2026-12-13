@@ -54,6 +54,7 @@ FS_GL_PROC(void, glUseProgram, (GLuint));
 FS_GL_PROC(void, glUniformMatrix4fv, (GLint, GLsizei, GLboolean, const GLfloat*));
 FS_GL_PROC(void, glUniform3f, (GLint, GLfloat, GLfloat, GLfloat));
 FS_GL_PROC(void, glUniform1i, (GLint, GLint));
+FS_GL_PROC(void, glUniform1f, (GLint, GLfloat));
 FS_GL_PROC(void, glGenBuffers, (GLsizei, GLuint*));
 FS_GL_PROC(void, glBindBuffer, (GLenum, GLuint));
 FS_GL_PROC(void, glBufferData, (GLenum, GLsizeiptr, const void*, GLenum));
@@ -69,7 +70,35 @@ FS_GL_PROC(void, glTexImage2D, (GLenum, GLint, GLint, GLsizei, GLsizei, GLint,
 FS_GL_PROC(void, glDeleteTextures, (GLsizei, const GLuint*));
 FS_GL_PROC(void, glTexSubImage2D, (GLenum, GLint, GLint, GLint,
                                    GLsizei, GLsizei, GLenum, GLenum, const void*));
+FS_GL_PROC(GLuint, glGenFramebuffers, (GLsizei, GLuint*));
+FS_GL_PROC(void, glDeleteFramebuffers, (GLsizei, const GLuint*));
+FS_GL_PROC(void, glBindFramebuffer, (GLenum, GLuint));
+FS_GL_PROC(void, glFramebufferTexture2D, (GLenum, GLenum, GLenum, GLuint, GLint));
+FS_GL_PROC(GLenum, glCheckFramebufferStatus, (GLenum));
+FS_GL_PROC(GLuint, glGenRenderbuffers, (GLsizei, GLuint*));
+FS_GL_PROC(void, glBindRenderbuffer, (GLenum, GLuint));
+FS_GL_PROC(void, glRenderbufferStorage, (GLenum, GLenum, GLsizei, GLsizei));
+FS_GL_PROC(void, glFramebufferRenderbuffer, (GLenum, GLenum, GLenum, GLuint));
 #undef FS_GL_PROC
+
+#ifndef GL_FRAMEBUFFER
+#define GL_FRAMEBUFFER 0x8D40
+#endif
+#ifndef GL_COLOR_ATTACHMENT0
+#define GL_COLOR_ATTACHMENT0 0x8CE0
+#endif
+#ifndef GL_RENDERBUFFER
+#define GL_RENDERBUFFER 0x8D41
+#endif
+#ifndef GL_DEPTH_ATTACHMENT
+#define GL_DEPTH_ATTACHMENT 0x8D00
+#endif
+#ifndef GL_DEPTH_COMPONENT16
+#define GL_DEPTH_COMPONENT16 0x81A5
+#endif
+#ifndef GL_FRAMEBUFFER_COMPLETE
+#define GL_FRAMEBUFFER_COMPLETE 0x8CD5
+#endif
 
 #define FS_LOAD(x) do { \
     x = reinterpret_cast<PFN_##x>(SDL_GL_GetProcAddress(#x)); \
@@ -85,20 +114,30 @@ bool load_gl() {
     FS_LOAD(glLinkProgram); FS_LOAD(glGetProgramiv); FS_LOAD(glGetProgramInfoLog);
     FS_LOAD(glDeleteProgram); FS_LOAD(glGetUniformLocation); FS_LOAD(glUseProgram);
     FS_LOAD(glUniformMatrix4fv); FS_LOAD(glUniform3f); FS_LOAD(glUniform1i);
+    FS_LOAD(glUniform1f);
     FS_LOAD(glGenBuffers); FS_LOAD(glBindBuffer); FS_LOAD(glBufferData);
     FS_LOAD(glDeleteBuffers); FS_LOAD(glVertexAttribPointer); FS_LOAD(glEnableVertexAttribArray);
     FS_LOAD(glActiveTexture); FS_LOAD(glGenTextures); FS_LOAD(glBindTexture);
     FS_LOAD(glTexParameteri); FS_LOAD(glTexImage2D); FS_LOAD(glDeleteTextures);
     FS_LOAD(glTexSubImage2D);
+    FS_LOAD(glGenFramebuffers); FS_LOAD(glDeleteFramebuffers);
+    FS_LOAD(glBindFramebuffer); FS_LOAD(glFramebufferTexture2D);
+    FS_LOAD(glCheckFramebufferStatus);
+    FS_LOAD(glGenRenderbuffers); FS_LOAD(glBindRenderbuffer);
+    FS_LOAD(glRenderbufferStorage); FS_LOAD(glFramebufferRenderbuffer);
     done = true;
     return true;
 }
 
-GLuint g_prog = 0, g_tex = 0, g_dyn_tex = 0;
+GLuint g_prog = 0, g_post_prog = 0, g_tex = 0, g_dyn_tex = 0;
 // BUG-04: отслеживаем все созданные VBO/текстуры для корректного shutdown
 GLuint g_buffers[16] = {0};
-u32 g_buffer_count = 0;
-GLint g_u_mvp = -1, g_u_light = -1, g_u_tex = -1;
+GLuint g_fbos[8] = {0}, g_extra_tex[8] = {0};
+u32 g_buffer_count = 0, g_fbo_count = 0, g_extra_tex_count = 0;
+GLint g_u_mvp = -1, g_u_light = -1, g_u_tex = -1, g_u_alpha = -1;
+GLint g_post_u_mvp=-1, g_post_u_cur=-1, g_post_u_prev=-1,
+      g_post_u_keep=-1, g_post_u_speed=-1;
+static f32 g_alpha = 1.0f;
 
 const char* VS =
 "attribute vec3 a_pos;\n"
@@ -116,14 +155,42 @@ const char* VS =
 "  gl_Position = u_mvp * vec4(a_pos, 1.0);\n"
 "}\n";
 
+const char* POST_VS =
+"attribute vec3 a_pos;\n"
+"attribute vec2 a_uv;\n"
+"varying vec2 v_uv;\n"
+"uniform mat4 u_mvp;\n"
+"void main() {\n"
+"  v_uv = a_uv;\n"
+"  gl_Position = u_mvp * vec4(a_pos, 1.0);\n"
+"}\n";
+
+const char* POST_FS =
+"precision mediump float;\n"
+"varying vec2 v_uv;\n"
+"uniform sampler2D u_cur, u_prev;\n"
+"uniform float u_keep, u_speed;\n"
+"void main() {\n"
+"  vec3 cur = texture2D(u_cur, v_uv).rgb;\n"
+"  vec3 prev = texture2D(u_prev, v_uv).rgb;\n"
+"  vec3 c = mix(prev, cur, u_keep);\n"
+"  if (u_speed > 0.2) {\n"
+"    vec2 dir = (v_uv - vec2(0.5)) * u_speed * 0.004;\n"
+"    c += texture2D(u_cur, v_uv - dir).rgb * 0.25;\n"
+"    c += texture2D(u_cur, v_uv - dir*2.0).rgb * 0.15;\n"
+"  }\n"
+"  gl_FragColor = vec4(c * (1.0 - 0.25*dot(v_uv-0.5, v_uv-0.5)), 1.0);\n"
+"}\n";
+
 const char* FS_SRC =
 "precision mediump float;\n"
 "varying vec2 v_uv;\n"
 "varying vec3 v_col;\n"
 "uniform sampler2D u_tex;\n"
+"uniform float u_alpha;\n"
 "void main() {\n"
 "  vec4 t = texture2D(u_tex, v_uv);\n"
-"  gl_FragColor = vec4(v_col * t.rgb, t.a);\n"
+"  gl_FragColor = vec4(v_col * t.rgb, t.a * u_alpha);\n"
 "}\n";
 
 GLuint compile(GLenum type, const char* src) {
@@ -170,11 +237,41 @@ bool gfx_init(u32, u32) {
     g_u_mvp = glGetUniformLocation(g_prog, "u_mvp");
     g_u_light = glGetUniformLocation(g_prog, "u_light");
     g_u_tex = glGetUniformLocation(g_prog, "u_tex");
+    g_u_alpha = glGetUniformLocation(g_prog, "u_alpha");
+    {
+        GLuint pv = compile(GL_VERTEX_SHADER, POST_VS);
+        GLuint pf = compile(GL_FRAGMENT_SHADER, POST_FS);
+        if (pv && pf) {
+            g_post_prog = glCreateProgram();
+            glAttachShader(g_post_prog, pv);
+            glAttachShader(g_post_prog, pf);
+            glBindAttribLocation(g_post_prog, 0, "a_pos");
+            glBindAttribLocation(g_post_prog, 2, "a_uv");
+            glLinkProgram(g_post_prog);
+            GLint ok2 = 0;
+            glGetProgramiv(g_post_prog, GL_LINK_STATUS, &ok2);
+            if (!ok2) g_post_prog = 0;
+            else {
+                g_post_u_mvp = glGetUniformLocation(g_post_prog, "u_mvp");
+                g_post_u_cur = glGetUniformLocation(g_post_prog, "u_cur");
+                g_post_u_prev = glGetUniformLocation(g_post_prog, "u_prev");
+                g_post_u_keep = glGetUniformLocation(g_post_prog, "u_keep");
+                g_post_u_speed = glGetUniformLocation(g_post_prog, "u_speed");
+            }
+            glDeleteShader(pv); glDeleteShader(pf);
+        }
+    }
     glEnable(GL_DEPTH_TEST);
     return true;
 }
 
 void gfx_shutdown() {
+    for (u32 i = 0; i < g_extra_tex_count; ++i)
+        if (g_extra_tex[i]) glDeleteTextures(1, &g_extra_tex[i]);
+    g_extra_tex_count = 0;
+    for (u32 i = 0; i < g_fbo_count; ++i)
+        if (g_fbos[i]) glDeleteFramebuffers(1, &g_fbos[i]);
+    g_fbo_count = 0;
     for (u32 i = 0; i < g_buffer_count; ++i)
         if (g_buffers[i]) glDeleteBuffers(1, &g_buffers[i]);
     g_buffer_count = 0;
@@ -219,6 +316,65 @@ void gfx_texture_update(u32 tex, const u8* rgba, u32 w, u32 h) {
     glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
 }
 
+u32 gfx_texture_empty(u32 w, u32 h) {
+    GLuint id = 0;
+    glGenTextures(1, &id);
+    if (g_extra_tex_count < 8) g_extra_tex[g_extra_tex_count++] = id;
+    glBindTexture(GL_TEXTURE_2D, id);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, w, h, 0,
+                 GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+    return static_cast<u32>(id);
+}
+
+void gfx_set_alpha(f32 alpha) { g_alpha = clampf(alpha, 0.0f, 1.0f); }
+
+void gfx_post_draw(u32 vbo, u32 cur, u32 prev, f32 keep, f32 speed,
+                   const Mat4& mvp) {
+    if (!g_post_prog || !vbo) return;
+    glUseProgram(g_post_prog);
+    glUniformMatrix4fv(g_post_u_mvp, 1, GL_FALSE, mvp.m);
+    glUniform1f(g_post_u_keep, clampf(keep, 0.05f, 1.0f));
+    glUniform1f(g_post_u_speed, clampf(speed, 0.0f, 30.0f));
+    glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D, cur);
+    glActiveTexture(GL_TEXTURE1); glBindTexture(GL_TEXTURE_2D, prev);
+    glUniform1i(g_post_u_cur, 0);
+    glUniform1i(g_post_u_prev, 1);
+    glBindBuffer(GL_ARRAY_BUFFER, vbo);
+    glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, GFX_STRIDE, reinterpret_cast<void*>(0));
+    glVertexAttribPointer(2, 2, GL_FLOAT, GL_FALSE, GFX_STRIDE, reinterpret_cast<void*>(24));
+    glEnableVertexAttribArray(0);
+    glEnableVertexAttribArray(2);
+    glDrawArrays(GL_TRIANGLES, 0, 6);
+}
+
+void gfx_bind_screen() { glBindFramebuffer(GL_FRAMEBUFFER, 0); }
+
+u32 gfx_fbo_create(u32 tex, u32 w, u32 h, bool with_depth) {
+    GLuint fbo = 0;
+    glGenFramebuffers(1, &fbo);
+    if (g_fbo_count < 8) g_fbos[g_fbo_count++] = fbo;
+    glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tex, 0);
+    if (with_depth) {
+        GLuint rbo = 0;
+        glGenRenderbuffers(1, &rbo);
+        glBindRenderbuffer(GL_RENDERBUFFER, rbo);
+        glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT16,
+                              static_cast<GLsizei>(w), static_cast<GLsizei>(h));
+        glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT,
+                                  GL_RENDERBUFFER, rbo);
+    }
+    const GLenum st = glCheckFramebufferStatus(GL_FRAMEBUFFER);
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    return (st == GL_FRAMEBUFFER_COMPLETE) ? static_cast<u32>(fbo) : 0;
+}
+
+void gfx_bind_fbo(u32 fbo) { glBindFramebuffer(GL_FRAMEBUFFER, fbo); }
+
 void gfx_depth_test(bool enabled) {
     if (enabled) glEnable(GL_DEPTH_TEST);
     else glDisable(GL_DEPTH_TEST);
@@ -244,6 +400,8 @@ void gfx_draw(u32 vbo, u32 tex, u32 count, const Mat4& mvp) {
     glUniformMatrix4fv(g_u_mvp, 1, GL_FALSE, mvp.m);
     glUniform3f(g_u_light, 0.45f, 0.35f, 0.82f);
     glUniform1i(g_u_tex, 0);
+    glUniform1f(g_u_alpha, g_alpha);
+    g_alpha = 1.0f;
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, tex);
     glBindBuffer(GL_ARRAY_BUFFER, vbo);

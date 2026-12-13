@@ -16,6 +16,7 @@ struct Vertex {
 Vertex g_verts[MAX_VERTS];
 u32 g_count = 0;
 u32 g_static_vbo = 0, g_drone_vbo = 0, g_tex = 0;
+u32 g_shadow_vbo = 0, g_shadow_tex = 0;
 u32 g_static_count = 0, g_drone_count = 0;
 Mat4 g_static_model = mat4_identity();
 
@@ -102,6 +103,28 @@ bool render_init(const Track& track) {
     g_tex = gfx_texture_rgba(texture_ground(), TEX_SIZE, TEX_SIZE);
     g_static_model = mat4_identity();
 
+    // TASK-12: blob shadow — radial alpha texture + quad в плоскости XZ
+    {
+        static u8 shadow[64*64*4];
+        for (u32 y = 0; y < 64; ++y)
+            for (u32 x = 0; x < 64; ++x) {
+                const f32 dx = (static_cast<f32>(x) - 31.5f) / 32.0f;
+                const f32 dy = (static_cast<f32>(y) - 31.5f) / 32.0f;
+                const f32 r = std::sqrt(dx*dx + dy*dy);
+                const u32 i = (y*64 + x)*4;
+                shadow[i] = 10; shadow[i+1] = 12; shadow[i+2] = 15;
+                shadow[i+3] = static_cast<u8>(clampf(1.0f - r, 0.0f, 1.0f)*255.0f);
+            }
+        g_shadow_tex = gfx_texture_rgba(shadow, 64, 64);
+        struct V { f32 p[3], n[3], uv[2], c[3]; };
+        const V quad[6] = {
+            {{-0.5f,0,-0.5f},{0,0,1},{0,0},{1,1,1}}, {{ 0.5f,0,-0.5f},{0,0,1},{1,0},{1,1,1}},
+            {{ 0.5f,0, 0.5f},{0,0,1},{1,1},{1,1,1}}, {{-0.5f,0,-0.5f},{0,0,1},{0,0},{1,1,1}},
+            {{ 0.5f,0, 0.5f},{0,0,1},{1,1},{1,1,1}}, {{-0.5f,0, 0.5f},{0,0,1},{0,1},{1,1,1}}
+        };
+        g_shadow_vbo = gfx_vbo(quad, sizeof(quad));
+    }
+
     // Дрон (в body frame): корпус + лучи + винты
     g_count = 0;
     push_box(Vec3{0,0,0}, Quat{1,0,0,0}, Vec3{0.055f,0.045f,0.018f}, {0.9f,0.9f,0.95f});
@@ -130,6 +153,18 @@ void render_draw(const BodyState& s) {
     const Mat4 vp = mat4_mul(proj, view);
 
     gfx_draw(g_static_vbo, g_tex, g_static_count, mat4_mul(vp, g_static_model));
+
+    // Blob shadow под дроном
+    if (g_shadow_vbo) {
+        Mat4 sm = mat4_identity();
+        const f32 size = 0.8f + s.p.z * 0.18f;
+        sm.m[0] = size; sm.m[5] = size; sm.m[10] = 1.0f;
+        sm.m[12] = s.p.x; sm.m[13] = s.p.y; sm.m[14] = 0.02f;
+        gfx_blend(true);
+        gfx_set_alpha(clampf(1.0f - s.p.z / 4.0f, 0.15f, 0.7f));
+        gfx_draw(g_shadow_vbo, g_shadow_tex, 6, mat4_mul(vp, sm));
+        gfx_blend(false);
+    }
     const Mat4 model = q_to_mat4(s.q, s.p, 1.0f);
     gfx_draw(g_drone_vbo, g_tex, g_drone_count, mat4_mul(vp, model));
 }

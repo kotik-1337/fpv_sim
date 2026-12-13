@@ -36,6 +36,8 @@ bool g_prev_space = false;
 bool g_prev_f4 = false;
 char g_autotune_status[96] = {0};
 f32 g_prev_speed = 0.0f;
+u32 g_scene_tex[2] = {0,0}, g_scene_fbo[2] = {0,0}, g_post_vbo = 0;
+u32 g_frame_idx = 0;
 u32 g_bench_seconds = 0;
 IHid* g_hid = nullptr;
 StickSample g_sample{};
@@ -127,9 +129,18 @@ static void sim_frame() {
 
     u32 win_w = 1280, win_h = 720;
     platform_window_size(&win_w, &win_h);   // BUG-11
-    glViewport(0, 0, static_cast<int>(win_w), static_cast<int>(win_h));
+    const u32 cur = g_frame_idx & 1u;
+    const u32 prev = cur ^ 1u;
+    gfx_bind_fbo(g_scene_fbo[cur]);
+    glViewport(0, 0, 1280, 720);
     render_draw(phys_state());
+
+    gfx_bind_screen();
+    glViewport(0, 0, static_cast<int>(win_w), static_cast<int>(win_h));
+    gfx_post_draw(g_post_vbo, g_scene_tex[cur], g_scene_tex[prev],
+                  MB_KEEP, g_prev_speed, mat4_identity());
     if (g_hud_visible) hud_draw(phys_state(), g_sample, g_armed);
+    ++g_frame_idx;
     platform_window_swap();
 
     g_stats.render_ms = static_cast<f32>(timer_now_us() - render_start) * 1e-3f;
@@ -185,6 +196,20 @@ void sim_run() {
     track_collision(g_track, g_world);
     phys_init(&g_world);
     render_init(g_track);
+    // TASK-12: fullscreen quad в NDC + два FBO для feedback blur
+    {
+        struct PV { f32 p[3], n[3], uv[2], c[3]; };
+        const PV quad[6] = {
+            {{-1,-1,0},{0,0,1},{0,0},{1,1,1}}, {{1,-1,0},{0,0,1},{1,0},{1,1,1}},
+            {{1, 1,0},{0,0,1},{1,1},{1,1,1}}, {{-1,-1,0},{0,0,1},{0,0},{1,1,1}},
+            {{1, 1,0},{0,0,1},{1,1},{1,1,1}}, {{-1, 1,0},{0,0,1},{0,1},{1,1,1}}
+        };
+        g_post_vbo = gfx_vbo(quad, sizeof(quad));
+        for (u32 i = 0; i < 2; ++i) {
+            g_scene_tex[i] = gfx_texture_empty(1280, 720);
+            g_scene_fbo[i] = gfx_fbo_create(g_scene_tex[i], 1280, 720, true);
+        }
+    }
     hud_init();
     drone_profile_apply(drone_profile_default());   // загрузка профиля 5" + PID
     audio_init();                                   // TASK-13 (может упасть без жеста — не фатально)
