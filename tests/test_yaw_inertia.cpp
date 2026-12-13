@@ -63,7 +63,9 @@ int main() {
         phys_step(out, PHYS_DT);
 
         const BodyState& q = phys_state();
-        if (t >= T_CENTER && t < T_CENTER + 0.5f)
+        // Пик скорости по yaw за время реального отклонения стика (A2-13: после
+        // центра мерится остаток, он мал по определению integrated yaw).
+        if (t >= T_STICK_ON && t < T_CENTER)
             peak_yaw_rate = (std::fabs(q.w.z) > peak_yaw_rate) ? std::fabs(q.w.z) : peak_yaw_rate;
 
         for (u32 i = 0; i < N; ++i) {
@@ -75,7 +77,7 @@ int main() {
         }
     }
 
-    std::printf("peak |w.z| in first 0.5 s after center: %.3f rad/s\n", peak_yaw_rate);
+    std::printf("peak |w.z| during stick input: %.3f rad/s\n", peak_yaw_rate);
     for (u32 i = 0; i < N; ++i) {
         std::printf("  +%.1f s after center: w.z=%+.3f rad/s  att_yaw=%+.1f deg%s\n",
                     OFFS[i], w_sample[i], yaw_sample[i], got[i] ? "" : "  [MISSED]");

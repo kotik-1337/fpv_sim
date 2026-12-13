@@ -1,5 +1,95 @@
 # Agent 2 (Physics/FC) — отчёт
 
+## A2-13: parity рейтов с Betaflight 4.5 (Actual)
+
+Ветка: `agent/agent2-physics-fc/A2-13-rates-parity` (от `origin/main` `a236b4c`).
+
+### [PLAN]
+1. Эталон — реальные исходники BF 4.5.1: `src/main/fc/rc.c` (`applyActualRates`) и
+   `src/main/fc/controlrate_profile.c` (дефолты ACTUAL: rcRates=7, rates=67, expo=0).
+   ```
+   expof = |x| * (x^5 * expo + x * (1 - expo));
+   center = rcRates * 10;                  // 70 °/с
+   movement = max(0, rates * 10 - center); // 600 °/с
+   rate = x * center + movement * expof;   // при expo=0: 70x + 600x|x|
+   ```
+   Примечание: у BF при expo=0 кривая Actual **квадратичная** (`x|x|`), а не линейная.
+2. Тест-first `tests/test_rates.cpp`: golden-таблица 21 точка × 3 оси (хардкод чисел,
+   посчитанных по формуле BF, а не снятых с нашей реализации), допуск 1% (в центре 0.5 °/с),
+   плюс expo-точки. Ожидаю красный на текущей `fc_actual_rate_dps()`.
+3. Если красный — переписать `fc_actual_rate_dps()` строго по BF-формуле, обновить
+   устаревшие ожидания в `tests/test_fc.cpp`, комментарии и строку README (70→670 °/с).
+4. `.\scripts\build_native.ps1` → exit 0, весь ctest зелёный (включая `test_rates`).
+5. HANDOFF/IMPLEMENTATION_LOG не правлю (зона A6) — только предложение в отчёте.
+
+### [PROGRESS]
+- Прочитаны BF 4.5.1 `rc.c`/`controlrate_profile.c` (реальные исходники), `rc_curves.*`,
+  `fc_config.cpp`, `fc_bridge.cpp`, `test_fc.cpp`.
+- Наш код поддерживает только тип Actual (`fc_actual_rate_dps`); `fc_rc_command()` —
+  общая expo-кривая, не один из типов BF (BETAFLIGHT/QUICK в проекте не реализованы),
+  её не меняю.
+- **Тест красный (до фикса):** `tests/test_rates.cpp` → `test_rates: FAILED (58)`,
+  `actual grid 21x3: max|delta|=150.0000 dps, max=415.385%`.
+
+### [DONE]
+
+**Причина расхождения:** наша `fc_actual_rate_dps()` при expo=0 давала линейную кривую
+`max*|x|`, а BF Actual — квадратичную `x*center + (max-center)*x|x|`. Плюс expo применялся
+к `(max-center)` кубической смесью, а в BF expo входит как
+`expof = |x| * (x^5 * expo + x * (1 - expo))` и масштабирует только `(max-center)`.
+
+**Фикс строго по BF 4.5.1 `rc.c applyActualRates()`** (без подгонки под тест):
+```c
+const f32 ax = fabsf(x), e = clampf(expo, 0, 1);
+const f32 center = max(0, center_dps);
+const f32 movement = max(0, max_dps - center);
+const f32 x5 = x*x*x*x*x;                       // power5
+const f32 expof = ax * (x5*e + x*(1 - e));
+return x*center + movement*expof;
+```
+
+**Отклонения от BF (golden по формуле BF, сетка 0.1):**
+
+| x | BF, °/с | до, °/с | до, Δ | до, % | после, Δ |
+|---|---|---|---|---|---|
+| 0.0 | 0 | 0 | 0 | — | 0 |
+| 0.1 | 13 | 67 | 54 | 415.4% | 0 |
+| 0.2 | 38 | 134 | 96 | 252.6% | 0 |
+| 0.3 | 75 | 201 | 126 | 168.0% | 0 |
+| 0.4 | 124 | 268 | 144 | 116.1% | 0 |
+| 0.5 | 185 | 335 | 150 | 81.1% | 0 |
+| 0.6 | 258 | 402 | 144 | 55.8% | 0 |
+| 0.7 | 343 | 469 | 126 | 36.7% | 0 |
+| 0.8 | 440 | 536 | 96 | 21.8% | 0 |
+| 0.9 | 549 | 603 | 54 | 9.8% | 0 |
+| 1.0 | 670 | 670 | 0 | 0% | 0 |
+
+(для −x симметрично; центр и края совпадали всегда, поэтому DoD «в центре < 0.5°/с»
+не ловил разрыв). **Макс. отклонение: 150 °/с (415.4%) до → 0.0000 °/с (0.000%) после.**
+То же для expo=0.5: x=0.5 было 222.5 вместо 114.6875 (Δ=107.8), x=0.25 было 97.19 вместо 36.32.
+
+**Изменённые файлы:**
+- `src/fc/rc_curves.cpp` — `fc_actual_rate_dps()` по формуле BF;
+- `include/fc/rc_curves.h` — комментарий к функции;
+- `tests/test_rates.cpp` (новый) — 21×3 golden BF (хардкод чисел, не снятых с реализации),
+  допуск 1% (центр 0.5 °/с) + expo-точки 0.5/1.0;
+- `tests/test_fc.cpp` — устаревшее ожидание 335 °/с на полустике → 185 °/с (BF);
+- `tests/test_yaw_inertia.cpp` — санити-пик меряется во время отклонения стика
+  (3.238 rad/s), а не как остаток после центра: DoD-порог 0.1 rad/s не менялся,
+  после фикса рейтов остаток после центра стал меньше по определению.
+
+**Сборка/тесты:** `.\scripts\build_native.ps1` → exit 0, **ctest 27/27 passed**
+(включая новый `test_rates`, регрессии `test_bounce`, `test_dynamic`, `test_integration`,
+`test_yaw_inertia`, `test_rp_inertia`). WASM не трогал (задача не касается web/wasm).
+
+**README/HANDOFF:** строка README «70°/с в центре → 670°/с на полном стике» остаётся верной
+(края не изменились) — не правил. A6: в `HANDOFF.md` §1 можно добавить уточнение, что при
+expo=0 кривая Actual квадратичная (BF), а не линейная; `IMPLEMENTATION_LOG.md` предложение:
+`| A2-13 (rates parity BF 4.5.1 Actual) | b3fa9d3 | 27/27 | не трогался | #32 |`.
+
+**PR:** [#32](https://github.com/kotik-1337/fpv_sim/pull/32) — `A2-13: fc: verify rates against Betaflight`.
+Ветка: `agent/agent2-physics-fc/A2-13-rates-parity`. Мерж в `main` — решение оркестратора.
+
 ## A2-09: инерция roll/pitch после возврата стика в центр (A9-01 / P0)
 
 Ветка: `agent/agent2-physics-fc/A2-09-rp-inertia` (от `origin/main` `17ddd42`).
