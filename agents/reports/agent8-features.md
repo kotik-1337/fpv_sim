@@ -107,4 +107,4 @@ PR: [#14](https://github.com/kotik-1337/fpv_sim/pull/14) (OPEN, не мержи�
 - Добавленные ID: A2-13 (A2, P1) · A2-14 (A2, P2) · A5-18 (A5, P2) · A5-19 (A5, P2) · A6-17 (A6, P2); A5-13 расширен, новых дублей нет.
 - Изменённые файлы: `FEATURE_BACKLOG.md`, `docs/features/pid-rates-tuning.md`, `agents/reports/agent8-features.md`.
 - Ветка: `agent/agent8-features/A8-14-rates-ui-backlog`; PR: см. ниже.
-- PR: будет указан после `gh pr create` (ветка пуш-нута).
+- PR: [#28](https://github.com/kotik-1337/fpv_sim/pull/28) (OPEN, не мержится мной).
