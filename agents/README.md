@@ -8,6 +8,7 @@
 
 | Agent | Файл | Зона |
 |---|---|---|
+| 0 | `agent0_orchestrator.md` | оркестратор: декомпозиция, распределение, ревью PR, merge, синхронизация, приёмка |
 | 1 | `agent1_core.md` | `include/core`, `src/core`, `sim/stepper`, `CMakeLists.txt` |
 | 2 | `agent2_physics_fc.md` | `include/physics`, `src/physics`, `include/fc`, `src/fc`, `include/config`, `src/config` |
 | 3 | `agent3_render_world.md` | `include/render`, `src/render`, `include/world`, `src/world`, `window_sdl.cpp` |
