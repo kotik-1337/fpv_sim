@@ -2,6 +2,7 @@
 #include "ui/text.h"
 #include "ui/theme.h"
 #include "ui/radio.h"
+#include "audio/synth.h"
 #include "core/constants.h"
 #include "core/math.h"
 #include "fc/fc_config.h"
@@ -505,10 +506,14 @@ namespace {
 
 void screen_main() {
     const PanelBox b = screen_panel(220.0f, 160.0f, "ACE FPV");
-    static const char* const items[] = {"CONTINUE", "RADIO", "PID TUNING", "RATES", "QUIT"};
-    for (i32 i = 0; i < 5; ++i) {
+    // A5-23: звук ворот переключается по кругу NONE -> SWOOSH -> PING.
+    const char* sfx = fmt_text("GATE SOUND: %s", audio_gate_sfx_name(audio_gate_sfx()));
+    const char* items[] = {"CONTINUE", "RADIO", "PID TUNING", "RATES", sfx, "QUIT"};
+    for (i32 i = 0; i < 6; ++i) {
         bool pressed = false;
-        ui_button(ui_id(items[i]), items[i], b.x + 10.0f,
+        // У строки звука стабильный id: подпись меняется, фокус - нет.
+        const u32 id = (i == 4) ? ui_id("GATE SOUND") : ui_id(items[i]);
+        ui_button(id, items[i], b.x + 10.0f,
                   b.row + static_cast<f32>(i) * (ROW_H + ROW_GAP),
                   b.w - 20.0f, ROW_H, &pressed);
         if (!pressed) continue;
@@ -517,6 +522,7 @@ void screen_main() {
         case 1: ui_push_screen(UI_SCREEN_RADIO); break;
         case 2: ui_push_screen(UI_SCREEN_PID); break;
         case 3: ui_push_screen(UI_SCREEN_RATES); break;
+        case 4: audio_set_gate_sfx((audio_gate_sfx() + 1u) % GATE_SFX_COUNT); break;
         default: g_ui.quit = true; break;
         }
     }
