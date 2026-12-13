@@ -1,4 +1,5 @@
 #include "core/platform.h"
+#include "platform/mouse.h"
 #include <SDL.h>
 
 namespace fs {
@@ -44,6 +45,23 @@ bool platform_window_poll_quit() {
     while (SDL_PollEvent(&e)) {
         if (e.type == SDL_QUIT) return true;
         if (e.type == SDL_KEYDOWN && e.key.keysym.sym == SDLK_ESCAPE) return true;
+        // A4-08: mouse plumbing для UI (координаты — экранные px окна).
+        switch (e.type) {
+        case SDL_MOUSEMOTION:
+            platform_mouse_motion(static_cast<float>(e.motion.x),
+                                  static_cast<float>(e.motion.y));
+            break;
+        case SDL_MOUSEBUTTONDOWN:
+        case SDL_MOUSEBUTTONUP:
+            if (e.button.button == SDL_BUTTON_LEFT)
+                platform_mouse_button(e.type == SDL_MOUSEBUTTONDOWN);
+            break;
+        case SDL_MOUSEWHEEL:
+            platform_mouse_wheel(static_cast<float>(e.wheel.y));
+            break;
+        default:
+            break;
+        }
     }
     return false;
 }
