@@ -84,5 +84,6 @@
 
 ### Merge
 
-- НЕ мержить: PR создаётся из ветки `agent/agent9-verifier/V9-01-controls-check`.
+- НЕ мержить: PR #22 — https://github.com/kotik-1337/fpv_sim/pull/22
+  (ветка `agent/agent9-verifier/V9-01-controls-check`).
   Владельцу зоны исправлять нечего: блокирующих finding нет.
