@@ -28,7 +28,21 @@
   `ReadFile`, QPC timestamp), `src/platform/hid_crsf.cpp` (разбор отчёта, экспорт для тестов),
   `src/platform/hid_fallback.cpp` (SDL Gamepad). `CMakeLists.txt`: `hid setupapi` для native-таргета
   и тестов (единственная правка чужой зоны — без неё Win32 HID API не слинкуется; CMakeLists у Agent 1).
+- **A4-10**: `include/platform/input_queue.h` — `InputQueue<N>` поверх `Spsc` из `core/ringbuf.h`
+  (без изменения ringbuf): `popNearest` держит один отложенный образец (stash), поэтому peek не нужен;
+  при переполнении `Spsc::push` дропает новый образец.
+- `tests/test_hid.cpp`: 7 сценариев (CRSF-парсинг и клампы, FIFO-порядок/потеря в `Spsc`,
+  ближайший образец, tie → новый, устаревшие, монотонность выдачи без дублей, переполнение `InputQueue`).
 
 ## [DONE]
 
-(заполняется по завершении)
+- **Сборка:** `.\scripts\build_native.ps1` → exit 0; `ctest` **18/18 passed** (добавлен `test_hid`),
+  существующие тесты не менялись. `.\scripts\build_wasm.ps1` → exit 0, `web/index.html`, ace.wasm 490.3 KB.
+- **Файлы:** `include/platform/mouse.h` (новый), `include/platform/input_queue.h` (новый),
+  `include/platform/hid.h` (+`hid_parse_crsf_report`), `src/platform/mouse_sdl.cpp` (новый),
+  `src/platform/hid_crsf.cpp` (новый), `src/platform/hid_win.cpp` (новый),
+  `src/platform/hid_fallback.cpp` (новый), `src/platform/window_sdl.cpp` (только mouse plumbing),
+  `tests/test_hid.cpp` (новый), `CMakeLists.txt` (+hid/setupapi на WIN32).
+- **Не сделано (следующая волна):** интеграция `InputQueue`/`hid_create_native` в `sim/loop.cpp`
+  (чтобы не конфликтовать с Agent 3/5), `platform_mouse_poll()` в UI (Agent 5), Linux hidraw (A4-02), WebHID (A4-03).
+- **Ветка:** `agent/agent4-platform-input/A4-08-A4-10-hid-mouse`.
