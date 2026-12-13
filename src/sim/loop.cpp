@@ -460,7 +460,8 @@ static void sim_frame() {
         fc_get_config(&cfg);
         UiContext uctx{};
         uctx.fc = &cfg;
-        uctx.ch = g_sample.ch;
+        uctx.stick = &g_sample;
+        uctx.radio_name = g_hid ? g_hid->name() : nullptr;
         uctx.radio_connected = g_radio_connected;
         uctx.armed = g_armed;
         uctx.vbat = phys_state().vbat;
