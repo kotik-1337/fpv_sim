@@ -1,8 +1,32 @@
 #include "sim/loop.h"
+#include "sim/loc_cli.h"
+#include "world/loc_dsl.h"
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 
 int main(int argc, char** argv) {
+    // A4-13: опции локаций разбирает чистая функция (тестируется без SDL).
+    fs::LocCliOptions loc{};
+    char loc_err[256] = {0};
+    if (!fs::loc_cli_parse(argc, argv, loc, loc_err, sizeof loc_err)) {
+        std::fprintf(stderr, "ace: %s\n", loc_err);
+        std::fprintf(stderr,
+            "usage: ace [--loc=<file> [--loc-watch]] [--loc-check=<dir|file>]\n"
+            "           [--loc-export=<file> --loc-export-out=<txt>]\n");
+        return 1;
+    }
+    // Headless-режимы (--loc-check, --loc-export, --loc без --loc-watch)
+    // не открывают окно. --loc-watch сначала печатает сводку и валидирует
+    // файл, и только затем запускает приложение.
+    if (loc.check_path || loc.export_file) return fs::loc_cli_run(loc);
+    if (loc.loc_file) {
+        static fs::LocationDesc desc;
+        if (!fs::loc_cli_summary_file(loc.loc_file, desc)) return 1;
+        if (!loc.watch) return 0;
+        fs::sim_set_location(loc.loc_file, true);
+    }
+
     for (int i = 1; i < argc; ++i) {
         if (std::strcmp(argv[i], "--no-vsync") == 0) {
             fs::sim_set_vsync(false);

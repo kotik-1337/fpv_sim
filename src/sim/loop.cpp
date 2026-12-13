@@ -13,6 +13,7 @@
 #include "physics/collision.h"
 #include "world/track.h"
 #include "world/world_gen.h"
+#include "world/loc_dsl.h"
 #include "world/world_bake.h"
 #include "world/terrain.h"
 #include "render/scene.h"
@@ -27,6 +28,7 @@
 #include <SDL_opengl.h>
 #include <cstdio>
 #include <cstring>
+#include <sys/stat.h>
 #ifdef __EMSCRIPTEN__
 #include <emscripten/emscripten.h>
 #endif
@@ -81,6 +83,16 @@ bool g_world_active = false;   // true = мир A9-07, false = старый fall
 bool g_radio_connected = false;   // A4-04: источник ввода — не клавиатурный эмулятор
 Vec3 g_spawn = {0.0f, 0.0f, 1.0f};
 Quat g_spawn_q = {1.0f, 0.0f, 0.0f, 0.0f};
+
+// A4-13/A4-14: локация из `.loc`-файла и hot reload по mtime+size.
+const char* g_loc_path = nullptr;
+bool g_loc_watch = false;
+LocationDesc g_location;
+i64 g_loc_mtime = 0;
+u32 g_loc_size = 0;
+u64 g_loc_poll_us = 0;
+char g_loc_status[64] = {0};
+u64 g_loc_status_until = 0;
 
 u64 g_last = 0, g_hud_start = 0, g_bench_start = 0;
 u32 g_frames = 0, g_ticks = 0;
@@ -165,6 +177,110 @@ IHid* create_input(bool& radio) {
     }
     return h;
 }
+
+// A4-14: подпись файла локации для hot reload. Берём mtime+size: секундной
+// точности mtime достаточно для ручных правок, размер ловит быстрые сохранения.
+bool loc_file_sig(const char* path, i64& mtime, u32& size) {
+    if (!path) return false;
+    struct stat st;
+    if (stat(path, &st) != 0) return false;
+    mtime = static_cast<i64>(st.st_mtime);
+    size = static_cast<u32>(st.st_size);
+    return true;
+}
+
+void set_loc_status(const char* text) {
+    std::snprintf(g_loc_status, sizeof(g_loc_status), "%s", text);
+    g_loc_status_until = timer_now_us() + 3000000ull;
+}
+
+// GL-ресурсы, которыми владеет главный цикл: FBO сцены и квад пост-прохода.
+// Вынесено отдельно: hot reload пересоздаёт их после gfx_shutdown/gfx_init.
+void create_frame_gl() {
+    struct PV { f32 p[3], n[3], uv[2], c[3]; };
+    const PV quad[6] = {
+        {{-1,-1,0},{0,0,1},{0,0},{1,1,1}}, {{1,-1,0},{0,0,1},{1,0},{1,1,1}},
+        {{1, 1,0},{0,0,1},{1,1},{1,1,1}}, {{-1,-1,0},{0,0,1},{0,0},{1,1,1}},
+        {{1, 1,0},{0,0,1},{1,1},{1,1,1}}, {{-1, 1,0},{0,0,1},{0,1},{1,1,1}}
+    };
+    g_post_vbo = gfx_vbo(quad, sizeof(quad));
+    for (u32 i = 0; i < 2; ++i) {
+        g_scene_tex[i] = gfx_texture_empty(1280, 720);
+        g_scene_fbo[i] = gfx_fbo_create(g_scene_tex[i], 1280, 720, true);
+    }
+}
+
+// A4-14: полная пересборка мира и GL-ресурсов после правки `.loc`.
+// Используется существующий путь shutdown/init: gfx_shutdown освобождает
+// VBO/текстуры/FBO/шейдеры, gfx_init создаёт программу заново, render_init
+// перезаливает статику и атлас, create_frame_gl/hud_init восстанавливают
+// ресурсы цикла. Ошибка на любом шаге останавливает приложение (мир уже
+// невозможно отрисовать старыми ID).
+bool reload_world() {
+    const u64 t0 = timer_now_us();
+    render_shutdown();
+    if (!gfx_init(1280, 720)) {
+        std::fprintf(stderr, "[loc] gfx re-init failed\n");
+        g_quit = true;
+        return false;
+    }
+    world_builder_init(g_world_builder, g_world_verts, MAX_VERTS);
+    g_world_active = world_generate(g_location, g_track, g_world_builder);
+    if (!g_world_active) {
+        std::fprintf(stderr, "[loc] world_generate failed\n");
+        g_quit = true;
+        return false;
+    }
+    phys_init(&world_bake_collision());
+    g_spawn = g_track.spawn;
+    g_spawn_q = g_track.spawn_q;
+    const f32 ground = world_height_at(g_spawn.x, g_spawn.y);
+    g_spawn.z = clampf(g_spawn.z, ground + 0.5f, ground + 2.0f);
+    if (!render_init(g_track)) {
+        std::fprintf(stderr, "[loc] render_init failed\n");
+        g_quit = true;
+        return false;
+    }
+    create_frame_gl();
+    hud_init();
+    phys_reset(g_spawn, g_spawn_q);
+    fc_reset();
+    const u64 ms = (timer_now_us() - t0) / 1000ull;
+    char status[64];
+    std::snprintf(status, sizeof(status), "loc reloaded %llu ms",
+                  static_cast<unsigned long long>(ms));
+    set_loc_status(status);
+    std::fprintf(stderr, "[loc] reloaded \"%s\" hash=0x%016llX in %llu ms\n",
+                 g_location.name,
+                 static_cast<unsigned long long>(loc_hash(g_location)),
+                 static_cast<unsigned long long>(ms));
+    return true;
+}
+
+// A4-14: раз в 250 мс проверяем mtime+size; ошибка разбора оставляет
+// старый мир и печатает файл:строку.
+void maybe_reload_location(u64 now) {
+    if (!g_loc_watch || !g_loc_path) return;
+    if (now - g_loc_poll_us < 250000ull) return;
+    g_loc_poll_us = now;
+    i64 mtime = 0;
+    u32 size = 0;
+    if (!loc_file_sig(g_loc_path, mtime, size)) return;  // файл пересоздаётся редактором
+    if (mtime == g_loc_mtime && size == g_loc_size) return;
+    g_loc_mtime = mtime;
+    g_loc_size = size;
+    LocationDesc next;
+    LocError e;
+    if (!loc_parse_file(g_loc_path, next, e)) {
+        char text[LOC_PATH_MAX + LOC_MSG_MAX];
+        std::fprintf(stderr, "[loc] reload failed, старый мир сохранён: %s\n",
+                     loc_error_string(e, text, sizeof text));
+        set_loc_status("loc reload FAILED");
+        return;
+    }
+    g_location = next;
+    reload_world();
+}
 }
 
 void sim_set_vsync(bool enabled) { g_vsync = enabled; }
@@ -174,11 +290,18 @@ void sim_set_replay(const char* path, bool record) {
     g_replay_path = path;
     g_replay_record_requested = record;
 }
+void sim_set_location(const char* path, bool watch) {
+    g_loc_path = path;
+    g_loc_watch = watch;
+}
 
 static void sim_frame() {
     const u64 now = timer_now_us();
     const f64 delta = static_cast<f64>(now - g_last) * 1e-6;
     g_last = now;
+
+    // A4-14: hot reload `.loc` в dev-режиме (--loc-watch).
+    if (g_loc_watch) maybe_reload_location(now);
 
     const u64 render_start = now;
     u32 win_w = 1280, win_h = 720;
@@ -383,6 +506,10 @@ static void sim_frame() {
             const size_t n = std::strlen(title);
             std::snprintf(title + n, sizeof(title) - n, " | %s", g_autotune_status);
         }
+        if (g_loc_status[0] && now < g_loc_status_until) {
+            const size_t n = std::strlen(title);
+            std::snprintf(title + n, sizeof(title) - n, " | %s", g_loc_status);
+        }
         platform_window_set_title(title);
         g_hud_start = now;
         g_frames = 0;
@@ -390,6 +517,23 @@ static void sim_frame() {
 }
 
 void sim_run() {
+    // A4-13: файл локации разбирается до открытия окна: ошибка = выход без окна.
+    bool have_loc = false;
+    if (g_loc_path) {
+        LocError e;
+        if (!loc_parse_file(g_loc_path, g_location, e)) {
+            char text[LOC_PATH_MAX + LOC_MSG_MAX];
+            std::fprintf(stderr, "[loc] %s\n", loc_error_string(e, text, sizeof text));
+            return;
+        }
+        have_loc = true;
+        i64 mtime = 0;
+        u32 size = 0;
+        if (loc_file_sig(g_loc_path, mtime, size)) {
+            g_loc_mtime = mtime;
+            g_loc_size = size;
+        }
+    }
     WindowDesc desc = {1280, 720, "ACE FPV Sim — fixed 1 kHz", g_vsync};
     if (!platform_window_init(desc)) {
         std::fprintf(stderr, "window init failed: %s\n", SDL_GetError());
@@ -418,7 +562,10 @@ void sim_run() {
     // A3-20: мир [1]..[6] из одного seed. При контрактной ошибке остаёмся на
     // старой «плоской» генерации: приложение не должно терять работоспособность.
     world_builder_init(g_world_builder, g_world_verts, MAX_VERTS);
-    g_world_active = world_generate(world_seed, g_track, g_world_builder);
+    if (have_loc)
+        g_world_active = world_generate(g_location, g_track, g_world_builder);
+    else
+        g_world_active = world_generate(world_seed, g_track, g_world_builder);
     if (g_world_active) {
         // [6] уже запечён внутри world_generate: террейн + препятствия + стойки.
         phys_init(&world_bake_collision());
@@ -445,19 +592,7 @@ void sim_run() {
                  g_world_active ? "world" : "legacy");
     render_init(g_track);
     // TASK-12: fullscreen quad в NDC + два FBO для feedback blur
-    {
-        struct PV { f32 p[3], n[3], uv[2], c[3]; };
-        const PV quad[6] = {
-            {{-1,-1,0},{0,0,1},{0,0},{1,1,1}}, {{1,-1,0},{0,0,1},{1,0},{1,1,1}},
-            {{1, 1,0},{0,0,1},{1,1},{1,1,1}}, {{-1,-1,0},{0,0,1},{0,0},{1,1,1}},
-            {{1, 1,0},{0,0,1},{1,1},{1,1,1}}, {{-1, 1,0},{0,0,1},{0,1},{1,1,1}}
-        };
-        g_post_vbo = gfx_vbo(quad, sizeof(quad));
-        for (u32 i = 0; i < 2; ++i) {
-            g_scene_tex[i] = gfx_texture_empty(1280, 720);
-            g_scene_fbo[i] = gfx_fbo_create(g_scene_tex[i], 1280, 720, true);
-        }
-    }
+    create_frame_gl();
     hud_init();
     drone_profile_apply(drone_profile_default());   // загрузка профиля 5" + PID
     audio_init();                                   // TASK-13 (может упасть без жеста — не фатально)
@@ -469,6 +604,7 @@ void sim_run() {
     g_last = timer_now_us();
     g_hud_start = g_last;
     g_bench_start = g_last;
+    g_loc_poll_us = g_last;
     g_frames = 0; g_ticks = 0;
     g_bench_frames = 0; g_bench_ticks = 0;
     g_quit = false;

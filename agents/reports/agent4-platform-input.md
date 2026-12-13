@@ -148,3 +148,96 @@
 - **Итоговая проверка:** `.\scripts\build_native.ps1` → exit 0, ctest **27/27 passed**;
   `.\scripts\build_wasm.ps1` → exit 0; браузер на `127.0.0.1:8765` — сцена ~22 FPS, JS-ошибок нет,
   мост WebHID проверен синтетическим отчётом.
+
+## A4-13 (P1) / A4-14 (P3) — CLI превью локаций и hot reload
+
+Ветка: `agent/agent4-platform-input/A4-13-loc-preview` (worktree `agent3d`, от origin/main `6cfadd3`,
+DSL уже слит). Задача: CLI `.loc` без окна, hot reload в запущенном приложении, чистый разбор аргументов.
+
+### [PLAN]
+
+- **Новые файлы:** `include/sim/loc_cli.h` + `src/sim/loc_cli.cpp` — чистый разбор argv (`loc_cli_parse`),
+  headless-исполнение (`loc_cli_run`: сводка/таблица/экспорт), печать сводки и нормализованный экспорт.
+  `main.cpp` остаётся тонким: loc-опции → `loc_cli_*`, остальные (`--bench/--hud/--record/--replay/--no-vsync`)
+  обрабатываются как раньше.
+- **CLI:** `--loc=<file>` (разбор + сводка + валидация; exit 1 и `файл:строка: причина` при ошибке),
+  `--loc-check=<dir|file>` (таблица по всем `.loc`, exit 1 при любой ошибке),
+  `--loc-export=<file> --loc-export-out=<txt>` (нормализованный дамп), `--loc-watch` (A4-14).
+- **Hot reload (A4-14):** `--loc-watch` вместе с `--loc` запускает приложение; mtime+size файла
+  проверяются раз в 250 мс; при изменении — повторный разбор, при ошибке старый мир сохраняется,
+  при успехе мир перегенерируется и GL-ресурсы пересоздаются через существующий путь
+  `render_shutdown()` (`gfx_shutdown`) → `gfx_init()` → `render_init()` + пересоздание FBO/поста/HUD.
+- **Тест:** `tests/test_loc_cli.cpp` — флаги, дефолты, ошибки, конфликты, сосуществование с общими
+  опциями, exit code'ы headless-режимов на временных файлах.
+
+### [PROGRESS]
+
+- **CLI (A4-13).** `include/sim/loc_cli.h` + `src/sim/loc_cli.cpp`:
+  `loc_cli_parse` разбирает только `--loc*`-опции (общие флаги не трогает), `loc_cli_run` выполняет
+  headless-режимы, `loc_cli_summary_file`/`loc_cli_print_summary` печатают сводку, `loc_cli_export_txt`
+  пишет нормализованный дамп. `src/sim/main.cpp` вызывает их до `sim_run()`; при `--loc-watch`
+  файл сначала валидируется, потом приложение запускается с этим миром.
+- **Семантика:** `--loc=<file>` без `--loc-watch` — headless (сводка, exit 0/1, окно не открывается);
+  `--loc=<file> --loc-watch` — запуск приложения + hot reload; `--loc-check` и `--loc-export` — headless.
+- **Hot reload (A4-14).** `sim/loop.cpp`: `sim_set_location(path, watch)`; mtime+size проверяются раз в
+  250 мс; при изменении файл перечитывается. Ошибка печатает `файл:строка` и сохраняет старый мир;
+  успех — `world_generate(loc, …)` + пересоздание GL через существующий путь
+  `render_shutdown()` (`gfx_shutdown`) → `gfx_init` → `render_init` → `create_frame_gl`/`hud_init`,
+  затем `phys_init`/`phys_reset`/`fc_reset`. Статус «loc reloaded N ms» виден в заголовке окна.
+- **Тест.** `tests/test_loc_cli.cpp`: дефолты, каждый флаг, 9 ошибочных комбинаций, сосуществование
+  с `--bench/--hud/--record/--replay`, exit code'ы (`--loc-check` файла/каталога, `--loc`, экспорт)
+  на временных файлах.
+
+Примеры вывода:
+
+```
+ace --loc=locations/open_dune.loc
+location "Dune Basin"
+  file:       locations/open_dune.loc
+  schema:     1
+  seed:       0x00C0FFEE (12648430)
+  archetype:  open
+  hash:       0xFDC527C62CE8CB4A
+  terrain:    heightfield (cell 2, height_max 25)
+  lighting:   outdoor_day
+  kit:        open_rocks_v1
+  counts:     zones 2  rules 3  anchors 1  sectors 4  gates 4  pins 0
+  route:      start (0, 0, 0.5) heading 0
+```
+
+```
+ace --loc-check=locations
+OK    locations/minimal.loc            hash 0x9547600EC3961792  Minimal          open/heightfield
+OK    locations/open_dune.loc          hash 0xFDC527C62CE8CB4A  Dune Basin       open/heightfield
+OK    locations/parking.loc            hash 0xB2FCB6147EAF3BD3  Sublevel B       garage/levels
+OK    locations/stadium.loc            hash 0xFE2B122DDFAC9580  Night Bowl       stadium/bowl
+
+4 файлов, 0 ошибок
+```
+
+```
+ace --loc=<bad>.loc   →  <bad>.loc:3: неизвестное объявление 'bogus' (…); exit 1
+```
+
+Hot reload, проверенный прогоном `--loc=watch.loc --loc-watch --bench=60 --no-vsync`
+(файл touch → битый schema → исправление):
+
+```
+[world] location=Dune Basin seed=0x00C0FFEE schema=1 hash=0xFDC527C62CE8CB4A
+[loc] reloaded "Dune Basin" hash=0xFDC527C62CE8CB4A in 200 ms
+[loc] reload failed, старый мир сохранён: watch.loc:4: неподдерживаемая версия схемы 2 (поддерживается 1)
+[loc] reloaded "Dune Basin" hash=0xFDC527C62CE8CB4A in 144 ms
+```
+
+### [DONE]
+
+- **Сборка:** `.\scripts\build_native.ps1` → exit 0; ctest **33/33 passed** (добавлен `test_loc_cli`).
+  `.\scripts\build_wasm.ps1` → exit 0 (ace.wasm 642.3 KB).
+- **Файлы:** `include/sim/loc_cli.h` (новый), `src/sim/loc_cli.cpp` (новый),
+  `tests/test_loc_cli.cpp` (новый), `src/sim/main.cpp`, `src/sim/loop.cpp`, `include/sim/loop.h`,
+  этот отчёт.
+- **Ручная проверка:** `--loc`, `--loc-check` (каталог и файл, exit 0/1), `--loc-export`,
+  обычный запуск без опций, hot reload (лог выше). Визуальную приёмку сцены после reload
+  (GL-ресурсы) должен подтвердить Agent 9 — я проверял работоспособность по логу и отсутствию падения.
+- **Ветка:** `agent/agent4-platform-input/A4-13-loc-preview`.
+- **PR:** см. ниже (не мержить: решение оркестратора).
