@@ -67,6 +67,7 @@ CollisionWorld g_world;
 WorldVertex g_world_verts[MAX_VERTS];
 WorldBuilder g_world_builder;
 bool g_world_active = false;   // true = мир A9-07, false = старый fallback
+bool g_radio_connected = false;   // A4-04: источник ввода — не клавиатурный эмулятор
 Vec3 g_spawn = {0.0f, 0.0f, 1.0f};
 Quat g_spawn_q = {1.0f, 0.0f, 0.0f, 0.0f};
 
@@ -89,6 +90,37 @@ FCInput make_fc_input(const BodyState& s, u32 tick) {
     in.armed = g_armed ? 1u : 0u;
     in.tick = tick;
     return in;
+}
+
+// A4-04: источник стиков по приоритету: реальный пульт (raw HID) → SDL
+// Gamepad → клавиатурный эмулятор. FCInput не меняется: каждый источник
+// отдаёт StickSample в порядке CRSF Mode 2. radio=true только для не-эмулятора.
+IHid* create_input(bool& radio) {
+    radio = false;
+    IHid* h = nullptr;
+#ifdef __EMSCRIPTEN__
+    // A4-03: WebHID-мост встанет сюда; пока WASM идёт через Gamepad/клавиатуру.
+#else
+    h = hid_create_native();
+#endif
+    if (h && !h->open()) {
+        delete h;
+        h = nullptr;
+    }
+    if (!h) {
+        h = hid_create_fallback();
+        if (h && !h->open()) {
+            delete h;
+            h = nullptr;
+        }
+    }
+    if (h) {
+        radio = true;
+    } else {
+        h = hid_create_emulator();
+        if (h) h->open();
+    }
+    return h;
 }
 }
 
@@ -192,7 +224,7 @@ static void sim_frame() {
         UiContext uctx{};
         uctx.fc = &cfg;
         uctx.ch = g_sample.ch;
-        uctx.radio_connected = (g_hid != nullptr);
+        uctx.radio_connected = g_radio_connected;
         uctx.armed = g_armed;
         uctx.vbat = phys_state().vbat;
         ui_draw_screens(uctx);
@@ -347,8 +379,8 @@ void sim_run() {
     drone_profile_apply(drone_profile_default());   // загрузка профиля 5" + PID
     audio_init();                                   // TASK-13 (может упасть без жеста — не фатально)
     phys_reset(g_spawn, g_spawn_q);
-    g_hid = hid_create_emulator();
-    g_hid->open();
+    g_hid = create_input(g_radio_connected);
+    if (g_hid) std::fprintf(stderr, "[sim] input: %s\n", g_hid->name());
 
     g_last = timer_now_us();
     g_hud_start = g_last;

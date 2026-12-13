@@ -112,3 +112,8 @@
   через тот же конвейер, `make_fc_input`/`FCInput` не тронуты. `tests/test_hid.cpp` +3 сценария на
   фейковом `IHid` через реальные `pump/pop`: порядок без дублей, переполнение (4 из 6), ближайший образец.
   `.\scripts\build_native.ps1` → exit 0, ctest **27/27 passed**.
+- **A4-04 (коммит `A4-04: platform: ...`)**: `sim/loop.cpp` — `create_input()`: приоритет
+  `hid_create_native()` → `hid_create_fallback()` → `hid_create_emulator()`; если пульт не найден,
+  клавиатура работает как раньше. `make_fc_input`/`FCInput`/`IHid`/`StickSample` не менялись.
+  `radio_connected` для UI теперь true только для не-эмулятора. `.\scripts\build_native.ps1` → exit 0,
+  ctest **27/27 passed** (`test_input`, `test_loop`, `test_hid` в том числе).
