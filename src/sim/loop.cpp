@@ -10,6 +10,7 @@
 #include "physics/collision.h"
 #include "world/track.h"
 #include "render/scene.h"
+#include "render/camera.h"
 #include "render/gfx.h"
 #include "render/hud.h"
 #include "sim/autotune.h"
@@ -34,6 +35,7 @@ bool g_armed = false;
 bool g_prev_f1 = false;
 bool g_prev_space = false;
 bool g_prev_f4 = false;
+bool g_prev_left = false, g_prev_right = false, g_prev_up = false, g_prev_down = false;
 char g_autotune_status[96] = {0};
 f32 g_prev_speed = 0.0f;
 u32 g_scene_tex[2] = {0,0}, g_scene_fbo[2] = {0,0}, g_post_vbo = 0;
@@ -98,6 +100,23 @@ static void sim_frame() {
         if (keys && keys[SDL_SCANCODE_F1] && !g_prev_f1)
             g_hud_visible = !g_hud_visible;
         g_prev_f1 = keys ? (keys[SDL_SCANCODE_F1] != 0) : false;
+
+        // A3-14: стрелки ←/→ меняют FOV, ↑/↓ — tilt (шаг 1°, clamp в camera_set).
+        const bool left  = keys && keys[SDL_SCANCODE_LEFT];
+        const bool right = keys && keys[SDL_SCANCODE_RIGHT];
+        const bool up    = keys && keys[SDL_SCANCODE_UP];
+        const bool down  = keys && keys[SDL_SCANCODE_DOWN];
+        if ((left && !g_prev_left) || (right && !g_prev_right) ||
+            (up && !g_prev_up) || (down && !g_prev_down)) {
+            CameraSettings c = camera_settings();
+            if (left && !g_prev_left)   c.fov_deg -= 1.0f;
+            if (right && !g_prev_right) c.fov_deg += 1.0f;
+            if (up && !g_prev_up)       c.tilt_deg += 1.0f;
+            if (down && !g_prev_down)   c.tilt_deg -= 1.0f;
+            camera_set(c);
+        }
+        g_prev_left = left; g_prev_right = right;
+        g_prev_up = up;     g_prev_down = down;
     }
 
     const u32 steps = g_stepper.advance(delta);
@@ -129,6 +148,7 @@ static void sim_frame() {
 
     u32 win_w = 1280, win_h = 720;
     platform_window_size(&win_w, &win_h);   // BUG-11
+    camera_set_aspect(static_cast<f32>(win_w) / static_cast<f32>(win_h > 0 ? win_h : 1));
     const u32 cur = g_frame_idx & 1u;
     const u32 prev = cur ^ 1u;
     gfx_bind_fbo(g_scene_fbo[cur]);
@@ -164,12 +184,13 @@ static void sim_frame() {
         const BodyState& st = phys_state();
         const f64 fps = static_cast<f64>(g_frames) * 1000000.0 /
                         static_cast<f64>(now - g_hud_start);
-        char title[200];
+        char title[256];
+        const CameraSettings cam = camera_settings();
         std::snprintf(title, sizeof(title),
-            "ACE FPV | %s | FPS %.0f | V %.1f | ATT %+.0f/%+.0f/%+.0f | RPM %4.0f %4.0f",
+            "ACE FPV | %s | FPS %.0f | V %.1f | ATT %+.0f/%+.0f/%+.0f | RPM %4.0f %4.0f | FOV %.0f TILT %.0f",
             g_armed ? "ARMED" : "DISARMED", fps, st.vbat,
             q_to_euler_deg(st.q).x, q_to_euler_deg(st.q).y, q_to_euler_deg(st.q).z,
-            st.motor[0].rpm(), st.motor[1].rpm());
+            st.motor[0].rpm(), st.motor[1].rpm(), cam.fov_deg, cam.tilt_deg);
         if (g_autotune_status[0]) {
             const size_t n = std::strlen(title);
             std::snprintf(title + n, sizeof(title) - n, " | %s", g_autotune_status);

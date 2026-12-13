@@ -1,5 +1,6 @@
 #include "render/scene.h"
 #include "render/gfx.h"
+#include "render/camera.h"
 #include "world/texture_gen.h"
 #include "core/constants.h"
 #include "core/math.h"
@@ -74,6 +75,16 @@ const Vec3 palette[4] = {
     {0.85f,0.55f,0.20f}, {0.20f,0.70f,0.85f},
     {0.85f,0.25f,0.30f}, {0.55f,0.85f,0.35f}
 };
+
+// A3-14: текущее состояние камеры. Дефолты продублированы в camera_defaults().
+CameraSettings g_camera = {95.0f, 0.0f, 0.07f, 0.0f, 0.015f};
+f32 g_aspect = 1280.0f / 720.0f;
+
+// clamp с явной обработкой NaN: NaN не проходит сравнения и без этого остался бы в настройках.
+f32 clamp_or(f32 v, f32 lo, f32 hi, f32 def) {
+    if (v != v) return def;
+    return clampf(v, lo, hi);
+}
 
 } // namespace
 
@@ -153,14 +164,60 @@ bool render_init(const Track& track) {
     return g_static_vbo && g_drone_vbo && g_tex;
 }
 
+// A3-14: дефолты камеры (FOV 95°, без наклона, смещение как было в render_draw).
+CameraSettings camera_defaults() {
+    CameraSettings s;
+    s.fov_deg = 95.0f;
+    s.tilt_deg = 0.0f;
+    s.offset_x = 0.07f;
+    s.offset_y = 0.0f;
+    s.offset_z = 0.015f;
+    return s;
+}
+
+CameraSettings camera_clamp(CameraSettings s) {
+    const CameraSettings d = camera_defaults();
+    s.fov_deg  = clamp_or(s.fov_deg,  CAM_FOV_MIN,  CAM_FOV_MAX,  d.fov_deg);
+    s.tilt_deg = clamp_or(s.tilt_deg, CAM_TILT_MIN, CAM_TILT_MAX, d.tilt_deg);
+    s.offset_x = clamp_or(s.offset_x, -CAM_OFFSET_LIMIT, CAM_OFFSET_LIMIT, d.offset_x);
+    s.offset_y = clamp_or(s.offset_y, -CAM_OFFSET_LIMIT, CAM_OFFSET_LIMIT, d.offset_y);
+    s.offset_z = clamp_or(s.offset_z, -CAM_OFFSET_LIMIT, CAM_OFFSET_LIMIT, d.offset_z);
+    return s;
+}
+
+CameraSettings camera_settings() { return g_camera; }
+void camera_set(const CameraSettings& s) { g_camera = camera_clamp(s); }
+
+void camera_set_aspect(f32 aspect) {
+    g_aspect = (aspect > 0.0f) ? aspect : (1280.0f / 720.0f);   // NaN/0 → 16:9
+}
+f32 camera_aspect() { return g_aspect; }
+
+Mat4 camera_projection(const CameraSettings& s, f32 aspect) {
+    const f32 a = (aspect > 0.0f) ? clampf(aspect, 0.25f, 4.0f) : (1280.0f / 720.0f);
+    return mat4_perspective(s.fov_deg * DEG2RAD, a, CAM_NEAR, CAM_FAR);
+}
+
+Mat4 camera_view(Vec3 body_p, Quat body_q, const CameraSettings& s) {
+    // Tilt положительный = камера смотрит вверх: поворот вокруг правой оси (+Y)
+    // на отрицательный угол (right-hand rule для +Y уводит нос вниз).
+    const Quat tilt = q_axis_angle(Vec3{0.0f, -1.0f, 0.0f}, s.tilt_deg * DEG2RAD);
+    const Quat cam_q = q_mul(body_q, tilt);
+    const Vec3 eye = v3_add(body_p, q_rotate(body_q, Vec3{s.offset_x, s.offset_y, s.offset_z}));
+    const Vec3 fwd = q_rotate(cam_q, Vec3{1.0f, 0.0f, 0.0f});
+    const Vec3 up = q_rotate(cam_q, Vec3{0.0f, 0.0f, 1.0f});
+    return mat4_look_at(eye, v3_add(eye, fwd), up);
+}
+
 void render_draw(const BodyState& s) {
     gfx_clear();
-    const Vec3 eye = v3_add(s.p, q_rotate(s.q, Vec3{0.07f,0.0f,0.015f}));
-    const Vec3 fwd = q_rotate(s.q, Vec3{1.0f,0.0f,0.0f});
-    const Vec3 up = q_rotate(s.q, Vec3{0.0f,0.0f,1.0f});
-    const Mat4 view = mat4_look_at(eye, v3_add(eye, fwd), up);
-    const Mat4 proj = mat4_perspective(95.0f * DEG2RAD, 1280.0f/720.0f, 0.04f, 400.0f);
+    const CameraSettings cam = camera_settings();
+    const Vec3 eye = v3_add(s.p, q_rotate(s.q, Vec3{cam.offset_x, cam.offset_y, cam.offset_z}));
+    const Mat4 view = camera_view(s.p, s.q, cam);
+    const Mat4 proj = camera_projection(cam, g_aspect);   // BUG-11: aspect = окно
     const Mat4 vp = mat4_mul(proj, view);
+    // Направление взгляда камеры (с учётом tilt) — из третьей строки view-матрицы.
+    const Vec3 fwd = {-view.m[2], -view.m[6], -view.m[10]};
 
     // A3-13: экранное смещение камеры за кадр для motion blur: проекция одной
     // точки мира на средней дистанции текущей и прошлой VP-матрицей. Учитывает
