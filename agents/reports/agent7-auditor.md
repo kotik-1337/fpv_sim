@@ -27,4 +27,4 @@
 - Ключевые P1: HANDOFF «15/15 тестов» (факт 21/21), «8 агентов» (факт 9), IMPLEMENTATION_LOG не обновлялся после TASK-11a, бэклог держит `test_yaw_inertia` красным (факт зелёный), A2-01 ground effect в NEXT (факт DONE), `docs/features/*` статусы расходятся с git.
 - Изменённые файлы: `audit/2026-12-13_13-41-21/report.md`, `agents/reports/agent7-auditor.md`.
 - Коммит: `A7-09: audit: deep documentation audit`.
-- PR: создать через `gh` (`C:\Program Files\GitHub CLI\gh.exe`); не мержить.
+- PR: [#13](https://github.com/kotik-1337/fpv_sim/pull/13); не мержить.
