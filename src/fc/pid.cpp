@@ -9,7 +9,15 @@
 namespace fs {
 
 namespace {
-// BF use_integrated_yaw: утечка yaw-интегратора (integrated_yaw_relax, 0..255).
+// BF use_integrated_yaw (pid.c) для yaw:
+//   Sum += pidSum * dT * 100;
+//   Sum -= Sum * integrated_yaw_relax / 100000 * dT / 0.000125;
+// 100      — перевод pidSum в моторные единицы за секунду;
+// 100000   — нормировка параметра integrated_yaw_relax (0..255);
+// 0.000125 — опорный период BF (8 кГц), к которому нормирована утечка.
+constexpr f32 IY_SUM_SCALE = 100.0f;
+constexpr f32 IY_RELAX_SCALE = 100000.0f;
+constexpr f32 IY_REF_DT = 0.000125f;
 // Yaw этого симулятора инерционен и почти без аэродинамического демпфирования,
 // поэтому быстрая утечка (255) лучше гасит момент после остановки.
 constexpr f32 IY_RELAX = 255.0f;
@@ -69,8 +77,8 @@ f32 PidAxis::update(f32 target_dps, f32 gyro_dps, f32 dt, f32 iterm_windup) {
     if (is_yaw_) {
         // BF use_integrated_yaw: выход yaw = leaky-интеграл pidSum. На инерционной
         // оси это убирает «доедание»/отскок (P ведёт себя как D, I как P).
-        yaw_sum_ += sum * dt * 100.0f;
-        yaw_sum_ -= yaw_sum_ * (IY_RELAX / 100000.0f) * dt / 0.000125f;
+        yaw_sum_ += sum * dt * IY_SUM_SCALE;
+        yaw_sum_ -= yaw_sum_ * (IY_RELAX / IY_RELAX_SCALE) * dt / IY_REF_DT;
         sum = yaw_sum_;
     }
     return clampf(sum, -BF_PIDSUM_LIMIT, BF_PIDSUM_LIMIT);

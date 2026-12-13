@@ -22,7 +22,7 @@ BiquadLPF g_rc_lpf[3];   // RC smoothing (BF: setpoint cutoff ~30 Гц)
 RpmNotchBank g_notch;
 f32 g_idle_i = 0.0f;
 f32 g_prev_motor[4] = {0,0,0,0};
-f32 g_mix_range = 1.0f;   // BF motorMixRange с прошлого шага (для dynCi)
+f32 g_mix_range = 0.0f;   // BF motorMixRange с прошлого шага (для dynCi); 0 = нет данных
 bool g_was_armed = false;
 
 void apply_config() {
@@ -47,7 +47,7 @@ void clear_state() {
     }
     g_notch.reset();
     g_idle_i = 0.0f;
-    g_mix_range = 1.0f;
+    g_mix_range = 0.0f;
     for (u32 i = 0; i < 4; ++i) g_prev_motor[i] = 0.0f;
 }
 }

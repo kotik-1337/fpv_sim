@@ -66,5 +66,23 @@ WASM не трогал (задача не касается web/wasm).
 который после возврата стика сначала «доедает» вращение, а затем отскакивает в
 обратную сторону. Интегратор BF `use_integrated_yaw` + dynCi убирают и то, и другое.
 
-**PR:** не создан — `gh` не авторизован. Ветка запушена: `agent/agent2-physics-fc/A2-08-yaw-inertia`.
-Мерж в `main` и создание PR — решение оркестратора.
+**PR:** [#2](https://github.com/kotik-1337/fpv_sim/pull/2) — `A2-08: yaw integrated-yaw + BF dynCi/relax defaults`.
+Ветка: `agent/agent2-physics-fc/A2-08-yaw-inertia`. Мерж в `main` — решение оркестратора.
+
+## Доработка по ревью PR #2
+
+Ветка: `agent/agent2-physics-fc/A2-08-yaw-inertia` (та же, без нового PR).
+
+1. **`src/fc/pid.cpp`** — `100.0f`, `100000.0f`, `0.000125f` вынесены в `IY_SUM_SCALE`,
+   `IY_RELAX_SCALE`, `IY_REF_DT` с комментарием BF-формулы; утечка считается как
+   `(IY_RELAX / IY_RELAX_SCALE) * dt / IY_REF_DT` (порядок операций сохранён → поведение
+   бит-в-бит прежнее).
+2. **`src/fc/fc_bridge.cpp`** — `g_mix_range` инициализируется `0.0f` (и в `clear_state`):
+   как `motorMixRange` в BF, на первом шаге данных нет → `dynCi = 1` (без подавления).
+   Раньше первый шаг давал `dynCi = 0`, что замораживало I без причины.
+3. **`README.md`** — строка про тюн обновлена: roll/pitch `P40/I40/D30`, yaw
+   `P30/I0/D25 F60` + `use_integrated_yaw`.
+4. Отчёт обновлён (этот раздел).
+
+**Проверка:** `.\scripts\build_native.ps1` → exit 0, **ctest 17/17 passed**;
+`test_yaw_inertia` — числа без изменений (+0.3 с: +0.021; +0.5 с: -0.024).
