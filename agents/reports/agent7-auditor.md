@@ -28,3 +28,27 @@
 - Изменённые файлы: `audit/2026-12-13_13-41-21/report.md`, `agents/reports/agent7-auditor.md`.
 - Коммит: `A7-09: audit: deep documentation audit`.
 - PR: [#13](https://github.com/kotik-1337/fpv_sim/pull/13); не мержить.
+
+## A7-11 (research): дизайн локаций и трасс
+
+Ветка: `agent/agent7-auditor/A7-11-track-design-research` (worktree `fa97b6/docs-ui`, от `origin/main` = `6f8351d`).
+Отчёт: `audit/2026-12-13_19-16-46/track-design-research.md` (+ краткий `report.md`).
+
+### [PLAN]
+- Изучить, как строят трассы FPV-симуляторы (VelociDrone, Liftoff, DRL, Tryp, Uncrashed, DCL, Rotor Rush, Freerider, FPV Air) и нормы MultiGP/DRL.
+- Собрать принципы дизайна окружений: композиция, лендмарки, негативное пространство, цветовой сценарий, свет, модульные киты, правила размещения.
+- Разобрать процедурную генерацию связных миров (.kkrieger, shape grammar/CGA, WFC, SDF, terrain-aware placement, rejection, палитры) и применимость в C++14 без внешних ассетов.
+- Спроектировать 3 архетипа локаций (open space, parking, stadium), таксономию ворот, hit-детекцию/индикацию и DSL для разработчиков и ИИ-агентов.
+- Выход: отчёт + черновое разбиение задач для Agent 8. Продуктовый код не писать.
+
+### [PROGRESS]
+- Прочитаны внутренние документы и код: `HANDOFF.md`, `agents/agent7_auditor.md`, ТЗ §6.7, `docs/features/world-generation.md`, `FEATURE_BACKLOG.md`, `include/world/*.h`, `src/world/track_layout.cpp`, `structures.cpp`, `terrain_gen.cpp`, `texture_gen.*`, `world_bake.cpp`, `core/constants.h`.
+- Зафиксированы факты кода: 4 архетипа ворот (`GateSpec` square 2.6×2.2 полупроём), 100 ворот, 400 препятствий, 4 сектора, 16 материалов атласа, террейн 128×128 клеток по 2 м, бюджет мира 500 мс.
+- Веб-ресерч: нормы MultiGP (5×5, 7×6, whoop 19″, micro, mega; поле 200×100 ft; 20–30 препятствий), редакторы и карты симуляторов, принципы level design, WFC/CGA/SDF/kkrieger, plane-crossing detection для чекпоинтов.
+
+### [DONE]
+- Отчёт: `audit/2026-12-13_19-16-46/track-design-research.md` (934 строки, 82 КБ, 11 разделов + 3 приложения).
+- Краткое резюме: `audit/2026-12-13_19-16-46/report.md`.
+- Итоги: 3 архетипа локаций с обязательными элементами/правилами/запретами; 13 типов ворот; алгоритм hit-детекции с таблицей краевых случаев; машина состояний индикации; DSL `.loc` с EBNF, валидацией, детерминизмом, hot reload и 3 примерами; 16 рекомендаций `A7-11-R01..R16`; эпик `A9-08` с 13 подзадачами и DoD.
+- Новых дефектных ID не заводилось; наблюдения G1–G8 привязаны к существующему бэклогу.
+- Коммит: `A7-11: research: track and location design`.
