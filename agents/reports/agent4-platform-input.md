@@ -367,7 +367,7 @@ Hot reload, проверенный прогоном `--loc=watch.loc --loc-watch
   пользователь может сохранить калибровку с эмулятора, думая, что это пульт. Вариант решения:
   отменять/приостанавливать мастер по `HID_EVT_DISCONNECTED`.
 - **Сборка:** `.\scripts\build_native.ps1` → exit 0, ctest **36/36 passed** (`test_radio_qa`, `test_hid`
-  зелёные). `.\scripts\build_wasm.ps1` → exit 0 (ace.wasm 684.4 KB).
+  зелёные). `.\scripts\build_wasm.ps1` → exit 0 (ace.wasm 681.8 KB).
 - **Файлы:** `include/platform/hid_hotplug.h`, `src/platform/hid_hotplug.cpp`,
   `tests/test_radio_qa.cpp`, этот отчёт.
 - **Ветка:** `agent/agent4-platform-input/A4-17-hotplug-fixes`; коммит
