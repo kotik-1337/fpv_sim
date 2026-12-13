@@ -177,6 +177,8 @@ void build_noise_fields(Rng32& rng) {
 // (world_sector_palette / world_sector_tint), атлас общий для всех секторов.
 const Vec3 C_GRASS     = {0.25f, 0.42f, 0.19f};
 const Vec3 C_GRASS_DRY = {0.42f, 0.45f, 0.24f};
+const Vec3 C_SAND      = {0.60f, 0.51f, 0.33f};   // A3-43: песчаные наносы
+const Vec3 C_SANDSTONE = {0.56f, 0.42f, 0.27f};   // A3-43: пласты песчаника
 const Vec3 C_DIRT      = {0.42f, 0.33f, 0.22f};
 const Vec3 C_ROCK      = {0.47f, 0.45f, 0.41f};
 const Vec3 C_ROCK_WARM = {0.52f, 0.44f, 0.33f};
@@ -224,6 +226,8 @@ Vec3 mat_ground(u32 x, u32 y, const TileNoise& t) {
     Vec3 c = v3_scale(C_GRASS, 0.70f + 0.45f * a + 0.20f * b);
     // сухие проплешины
     c = mix3(c, C_GRASS_DRY, clampf((w2 - 0.55f) * 1.6f, 0.0f, 0.45f));
+    // A3-43: песчаные наносы Open Space (полупустыня): тёплые пятна поверх
+    c = mix3(c, C_SAND, clampf((a - 0.55f) * 1.2f, 0.0f, 0.35f));
     // тёмные впадины
     if (w < 0.09f) c = v3_scale(c, 0.65f + 2.0f * w);
     // мелкие травинки
@@ -243,6 +247,8 @@ Vec3 mat_ground_rock(u32 x, u32 y, const TileNoise& t) {
     c = v3_scale(c, 0.92f + 0.16f * wave(static_cast<f32>(y) * (4.0f / 248.0f) + a * 2.0f));
     // трещины
     if (w < 0.08f) c = v3_scale(c, 0.55f);
+    // A3-43: галечник/осыпь — светлые камешки в низинах Worley
+    if (w2 < 0.16f) c = mix3(c, C_SANDSTONE, 0.60f - 3.0f * w2);
     // наносная земля
     c = mix3(c, C_DIRT, clampf(0.35f - w2, 0.0f, 0.25f));
     return c;
@@ -386,14 +392,19 @@ Vec3 mat_rock(u32 x, u32 y, const TileNoise& t) {
     const f32 a = field_at(t.n1, x, y);
     const f32 b = field_at2(t.n1, x, y);
     const f32 w = field_at(t.w1, x, y);
+    const f32 w2 = field_at2(t.w1, x, y);
     Vec3 c = v3_scale(C_ROCK, 0.60f + 0.45f * a);
     c = mix3(c, C_ROCK_WARM, 0.30f * b);
-    // слои
-    c = v3_scale(c, 0.90f + 0.18f * wave(static_cast<f32>(y * 8u) * (1.0f / 248.0f) + a * 2.0f));
+    // A3-43: слоистые напластования песчаника (меза/обрыв): чередование
+    // светлых и тёмных пластов + тонкие слойки внутри.
+    const f32 strata = wave(static_cast<f32>(y * 8u) * (1.0f / 248.0f) + a * 2.0f);
+    c = mix3(c, C_SANDSTONE, 0.30f * strata);
+    c = v3_scale(c, 0.88f + 0.20f * strata);
     // трещины
     if (w < 0.07f) c = v3_scale(c, 0.45f);
-    // мох
-    c = mix3(c, C_LEAF_DARK, clampf((b - 0.72f) * 1.2f, 0.0f, 0.30f));
+    if (w2 < 0.10f) c = v3_scale(c, 0.72f);
+    // сухой лишайник (в Open Space меньше мха, чем в лесу)
+    c = mix3(c, C_LEAF_DARK, clampf((b - 0.78f) * 1.6f, 0.0f, 0.18f));
     return c;
 }
 
@@ -422,6 +433,8 @@ Vec3 mat_foliage(u32 x, u32 y, const TileNoise& t) {
     const f32 w = field_at(t.w1, x, y);
     const f32 w2 = field_at2(t.w1, x, y);
     Vec3 c = mix3(C_LEAF_DARK, C_LEAF, clampf(a * 1.4f, 0.0f, 1.0f));
+    // A3-43: сухие ветки кустарника Open Space
+    c = mix3(c, C_WOOD, clampf((b - 0.62f) * 1.4f, 0.0f, 0.35f));
     // листья-пятна
     const f32 leaf = clampf((0.55f - w2) * 3.0f, 0.0f, 1.0f);
     c = mix3(c, C_LEAF, 0.50f * leaf);
@@ -617,25 +630,40 @@ void copy_ground_tile() {
         std::memcpy(g_ground_tile + y * TILE * 4, g_atlas + y * ATLAS * 4, TILE * 4);
 }
 
-// ── Палитры секторов (A3-18b) ────────────────────────────────────────
+// ── Палитры секторов (A3-18b · A3-43) ────────────────────────────────
+// Open Space: 4 темы-сектора трассы. Порядок = SECTOR_COUNT (3a):
+// старт/бассейн → разгон → техничный каньон → финиш на высоте.
+// Значения подобраны по value-лестнице (world_luminance):
+//   wood/cliff < mesa/foliage < rock < ground < track < sky < accent < glow.
 const SectorPalette SECTOR_PALETTES[SECTOR_THEME_COUNT] = {
-    // 0 · старт: бетон, асфальт, жёлтая разметка
-    { {0.50f, 0.49f, 0.46f}, {0.44f, 0.43f, 0.40f}, {0.40f, 0.39f, 0.37f},
-      {0.95f, 0.75f, 0.15f}, {0.30f, 0.42f, 0.22f}, {0.45f, 0.35f, 0.25f},
-      {1.00f, 1.00f, 1.00f}, 1.00f },
-    // 1 · лес: трава, листва, дерево
-    { {0.24f, 0.38f, 0.18f}, {0.38f, 0.36f, 0.32f}, {0.36f, 0.30f, 0.20f},
-      {0.85f, 0.35f, 0.20f}, {0.18f, 0.42f, 0.16f}, {0.38f, 0.26f, 0.16f},
-      {0.96f, 1.00f, 0.94f}, 0.95f },
-    // 2 · скалы: охра, камень, сухая трава
-    { {0.55f, 0.45f, 0.30f}, {0.52f, 0.44f, 0.34f}, {0.48f, 0.38f, 0.26f},
-      {0.90f, 0.45f, 0.20f}, {0.34f, 0.36f, 0.18f}, {0.42f, 0.30f, 0.18f},
-      {1.05f, 1.00f, 0.92f}, 1.05f },
-    // 3 · индустрия: металл, ржавчина, неон
-    { {0.35f, 0.36f, 0.38f}, {0.40f, 0.40f, 0.42f}, {0.30f, 0.30f, 0.32f},
-      {0.20f, 0.85f, 0.90f}, {0.28f, 0.36f, 0.28f}, {0.36f, 0.28f, 0.22f},
-      {0.90f, 0.94f, 1.00f}, 0.90f },
+    // 0 · sandstone_day: тёплый песчаник, день
+    { {0.66f, 0.56f, 0.35f}, {0.66f, 0.49f, 0.34f}, {0.77f, 0.64f, 0.42f},
+      {0.95f, 0.71f, 0.25f}, {0.44f, 0.48f, 0.24f}, {0.42f, 0.29f, 0.18f},
+      {1.00f, 0.98f, 0.94f}, 1.00f,
+      {0.62f, 0.76f, 0.85f}, {0.85f, 0.80f, 0.69f}, {1.00f, 0.91f, 0.66f},
+      {0.58f, 0.41f, 0.25f}, {0.43f, 0.33f, 0.25f} },
+    // 1 · golden_ridge: золотой хребет, высокое солнце
+    { {0.72f, 0.59f, 0.36f}, {0.69f, 0.51f, 0.31f}, {0.82f, 0.68f, 0.45f},
+      {1.00f, 0.82f, 0.29f}, {0.49f, 0.51f, 0.25f}, {0.37f, 0.25f, 0.15f},
+      {1.02f, 1.00f, 0.95f}, 1.04f,
+      {0.66f, 0.78f, 0.86f}, {0.89f, 0.81f, 0.65f}, {1.00f, 0.94f, 0.75f},
+      {0.63f, 0.44f, 0.24f}, {0.47f, 0.32f, 0.18f} },
+    // 2 · shadow_canyon: холодный каньон в тени
+    { {0.43f, 0.48f, 0.42f}, {0.40f, 0.44f, 0.48f}, {0.54f, 0.54f, 0.50f},
+      {0.35f, 0.78f, 0.85f}, {0.24f, 0.35f, 0.26f}, {0.29f, 0.24f, 0.19f},
+      {0.94f, 0.98f, 1.04f}, 0.90f,
+      {0.42f, 0.53f, 0.63f}, {0.54f, 0.60f, 0.66f}, {0.66f, 0.91f, 0.94f},
+      {0.35f, 0.39f, 0.44f}, {0.24f, 0.28f, 0.31f} },
+    // 3 · sunset_finish: закат, старт/финиш
+    { {0.48f, 0.35f, 0.28f}, {0.51f, 0.38f, 0.29f}, {0.63f, 0.48f, 0.34f},
+      {1.00f, 0.69f, 0.23f}, {0.33f, 0.28f, 0.18f}, {0.24f, 0.17f, 0.13f},
+      {1.04f, 0.96f, 0.92f}, 0.98f,
+      {0.79f, 0.48f, 0.38f}, {0.79f, 0.56f, 0.45f}, {1.00f, 0.85f, 0.54f},
+      {0.43f, 0.30f, 0.23f}, {0.29f, 0.20f, 0.17f} },
 };
+
+const char* const SECTOR_PALETTE_NAMES[SECTOR_THEME_COUNT] = {
+    "sandstone_day", "golden_ridge", "shadow_canyon", "sunset_finish"};
 
 // Плотность текстуры: метров мира на один период тайла.
 const f32 MATERIAL_METERS[WORLD_MAT_TILE_COUNT] = {
@@ -654,10 +682,24 @@ const Vec3 GATE_STATE_COLORS[GATE_STATE_COUNT] = {
     {0.90f, 0.70f, 0.12f},   // FINISH: золотой
 };
 
+// A3-43: огни стартовой арки (светофор старта). Порядок = StartLight.
+const Vec3 START_LIGHT_COLORS[START_LIGHT_COUNT] = {
+    {0.85f, 0.08f, 0.05f},   // RED: старт закрыт
+    {0.90f, 0.55f, 0.08f},   // AMBER: готовность
+    {0.10f, 0.75f, 0.18f},   // GREEN: старт открыт
+    {0.92f, 0.90f, 0.82f},   // WHITE: подсветка арки
+};
+
 // Невалидный индекс состояния трактуется как LOCKED (безопасный дефолт).
 inline u32 gate_state_index(GateState s) {
     const u32 i = static_cast<u32>(s);
     return i < GATE_STATE_COUNT ? i : 0u;
+}
+
+// Невалидный индекс огня трактуется как RED (безопасный дефолт).
+inline u32 start_light_index(StartLight s) {
+    const u32 i = static_cast<u32>(s);
+    return i < START_LIGHT_COUNT ? i : 0u;
 }
 
 } // namespace
@@ -672,21 +714,77 @@ Vec3 world_sector_tint(u32 sector) {
     return {p.tint.x * p.brightness, p.tint.y * p.brightness, p.tint.z * p.brightness};
 }
 
+// ── A3-43: Open Space палитра, небо и grayscale-читаемость ────────────
+const char* world_sector_palette_name(u32 sector) {
+    return SECTOR_PALETTE_NAMES[sector % SECTOR_THEME_COUNT];
+}
+
+f32 world_luminance(Vec3 c) {
+    // Rec.709: зелёный весит больше всего, синий почти не влияет.
+    return 0.2126f * c.x + 0.7152f * c.y + 0.0722f * c.z;
+}
+
+Vec3 world_sector_sky(u32 sector, f32 up) {
+    const SectorPalette& p = world_sector_palette(sector);
+    // Зенит: темнее горизонта и сдвинут к синему (атмосферная перспектива
+    // читается и в тёплых закатных палитрах).
+    const Vec3 dark = v3_scale(p.sky, 0.55f);
+    const Vec3 zenith = mix3(dark, Vec3{0.18f, 0.26f, 0.42f}, 0.35f);
+    const f32 t = clampf(up, 0.0f, 1.0f);
+    return {lerp(p.sky.x, zenith.x, t), lerp(p.sky.y, zenith.y, t),
+            lerp(p.sky.z, zenith.z, t)};
+}
+
+bool world_sector_palette_contrast_ok(u32 sector) {
+    const SectorPalette& p = world_sector_palette(sector);
+    const f32 l_ground  = world_luminance(p.ground);
+    const f32 l_rock    = world_luminance(p.rock);
+    const f32 l_track   = world_luminance(p.track);
+    const f32 l_accent  = world_luminance(p.accent);
+    const f32 l_foliage = world_luminance(p.foliage);
+    const f32 l_wood    = world_luminance(p.wood);
+    const f32 l_mesa    = world_luminance(p.mesa);
+    const f32 l_cliff   = world_luminance(p.cliff);
+    const f32 l_glow    = world_luminance(p.glow);
+    // Акцент читается на грунте.
+    if (!(l_accent > l_ground * 1.15f)) return false;
+    // Эмиссия не тусклее акцента.
+    if (!(l_glow >= l_accent)) return false;
+    // Глубина: обрыв темнее мезы, меза темнее скалы.
+    if (!(l_cliff < l_mesa && l_mesa < l_rock)) return false;
+    // Трасса отличима от грунта по value.
+    if (!(std::fabs(l_track - l_ground) >= 0.04f)) return false;
+    // Акцент — самый яркий из обычных поверхностей.
+    const f32 surfaces[7] = {l_ground, l_rock, l_track, l_accent,
+                             l_foliage, l_wood, l_mesa};
+    for (u32 i = 0; i < 7; ++i)
+        if (l_accent + 1e-6f < surfaces[i]) return false;
+    return true;
+}
+
 // ── A3-34: LED ворот и цвета состояний ───────────────────────────────
 Vec3 gate_state_color(GateState s) {
     return GATE_STATE_COLORS[gate_state_index(s)];
 }
 
-Vec3 gate_state_vertex_color(GateState s) {
+Vec3 emissive_vertex_color(Vec3 nominal) {
     // Деление на ambient-пол: даже при d = 0 шейдер вернёт номинал.
-    return v3_scale(gate_state_color(s), 1.0f / GATE_EMISSIVE_LIGHT_FLOOR);
+    return v3_scale(nominal, 1.0f / GATE_EMISSIVE_LIGHT_FLOOR);
 }
 
-Vec3 gate_emissive_shade(GateState s, f32 light_dot) {
+Vec3 emissive_shade(Vec3 nominal, f32 light_dot) {
     const f32 d = clampf(light_dot, 0.0f, 1.0f);
     const f32 k = GATE_EMISSIVE_LIGHT_FLOOR +
                   (1.0f - GATE_EMISSIVE_LIGHT_FLOOR) * d;
-    return v3_scale(gate_state_vertex_color(s), k);
+    return v3_scale(emissive_vertex_color(nominal), k);
+}
+
+Vec3 gate_state_vertex_color(GateState s) {
+    return emissive_vertex_color(gate_state_color(s));
+}
+
+Vec3 gate_emissive_shade(GateState s, f32 light_dot) {
+    return emissive_shade(gate_state_color(s), light_dot);
 }
 
 MaterialId gate_state_material(GateState s) {
@@ -699,6 +797,26 @@ MaterialId gate_state_material(GateState s) {
 
 bool material_is_emissive(MaterialId id) {
     return id == WORLD_MAT_MARKER;
+}
+
+// ── A3-43: огни стартовой арки ───────────────────────────────────────
+Vec3 start_light_color(StartLight s) {
+    return START_LIGHT_COLORS[start_light_index(s)];
+}
+
+Vec3 start_light_vertex_color(StartLight s) {
+    return emissive_vertex_color(start_light_color(s));
+}
+
+Vec3 start_light_shade(StartLight s, f32 light_dot) {
+    return emissive_shade(start_light_color(s), light_dot);
+}
+
+MaterialId start_light_material(StartLight s) {
+    // Как и LED ворот: ABI 16 тайлов, эмиссивный тайл один, цвет вершины
+    // различает фазу. Функция остаётся точкой отображения для [3]/HUD.
+    (void)s;
+    return WORLD_MAT_MARKER;
 }
 
 // ── Слой [5] ─────────────────────────────────────────────────────────
@@ -781,6 +899,34 @@ MaterialId world_decor_material(u32 archetype) {
         case 1:  return WORLD_MAT_WOOD;
         case 2:  return WORLD_MAT_MARKER;
         default: return WORLD_MAT_GROUND;
+    }
+}
+
+// ── A3-43: Open Space кит → материалы атласа ─────────────────────────
+MaterialId world_open_prop_material(u32 kind) {
+    switch (kind) {
+        case OPEN_PROP_GROUND:      return WORLD_MAT_GROUND;
+        case OPEN_PROP_GROUND_ROCK: return WORLD_MAT_GROUND_ROCK;
+        case OPEN_PROP_ROCK:        return WORLD_MAT_ROCK;
+        case OPEN_PROP_MESA:        return WORLD_MAT_GROUND_ROCK;  // слоистый камень
+        case OPEN_PROP_CLIFF:       return WORLD_MAT_ROCK;
+        case OPEN_PROP_BOULDER:     return WORLD_MAT_ROCK;
+        case OPEN_PROP_SHRUB:       return WORLD_MAT_FOLIAGE;
+        case OPEN_PROP_TREE:        return WORLD_MAT_WOOD;         // ствол
+        case OPEN_PROP_MARKER:      return WORLD_MAT_MARKER;       // эмиссивный LED
+        case OPEN_PROP_START_ARCH:  return WORLD_MAT_METAL;        // рама арки
+        case OPEN_PROP_FLAG:        return WORLD_MAT_GATE_FLAG;
+        default:                    return WORLD_MAT_GROUND;
+    }
+}
+
+MaterialId world_open_prop_secondary(u32 kind) {
+    switch (kind) {
+        case OPEN_PROP_TREE:       return WORLD_MAT_FOLIAGE;   // крона
+        case OPEN_PROP_MARKER:     return WORLD_MAT_WOOD;      // столбик под LED
+        case OPEN_PROP_START_ARCH: return WORLD_MAT_GATE_FLAG; // баннеры арки
+        case OPEN_PROP_FLAG:       return WORLD_MAT_WOOD;      // древко
+        default:                   return WORLD_MAT_NONE;
     }
 }
 
