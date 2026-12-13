@@ -72,3 +72,111 @@
 
 - Контракт builder'а и оркестратор слоёв готовы к параллельному запуску 3a/3b/3d/3e/3f.
 - Блокеров нет. `world_gen_bake`/атлас/террейн пока заглушки — до PR владельцев.
+
+---
+
+# Agent 3c — A3-30 + A3-31: DSL локаций `.loc`
+
+Ветка: `agent/agent3c-world-bake/A3-30-loc-dsl` · База: `origin/main` (ef0bafb)
+
+## [PLAN]
+
+1. `include/world/loc_dsl.h` + `src/world/loc_dsl.cpp`: POD `LocationDesc`
+   (мета, terrain, palette, lighting, kit, zone/rule/anchor, route, props/pins,
+   constraints), рукописный лексер+парсер без heap, валидатор с `файл:строка`,
+   FNV-1a64 хэш, lint.
+2. Аддитивная перегрузка `world_generate(const LocationDesc&, Track&, WorldBuilder&)`;
+   seed-форма = дефолтная open-локация из seed (поведение не меняется).
+3. 4 примера в `locations/` (open, parking, stadium, minimal) с комментариями.
+4. `tests/test_loc_dsl.cpp`: валидные/ошибочные тексты, стабильность хэша,
+   file IO, примеры, интеграция с `world_generate`.
+5. `.\scripts\build_native.ps1` → exit 0, все ctest зелёные; отчёт, коммиты, PR.
+
+## [PROGRESS]
+
+### Грамматика (v1, по EBNF ресерча §8.3)
+
+```
+document    = "location", name, "{", stmt*, "}" ;
+name        = string | ident ;
+stmt        = "schema" int | "seed" (hex|int) | "archetype" ident
+            | "terrain" "{" kv* "}" | "palette" "{" kv* "}"
+            | "lighting" "{" kv* "}" | "kit" (string|ident)
+            | "zone" ident "{" kv* "}" | "rule" ident "{" kv* "}"
+            | "anchor" ident "{" kv* "}" | "route" "{" route_item* "}"
+            | "constraints" "{" kv* "}" | "pin" ident "(" num "," num "," num ")" ;
+route_item  = "start" "(" num "," num "," num ")" "heading" num
+            | "sector" name "{" ("from" num | "to" num | "style" name | "palette" int)* "}"
+            | "gate" ident "{" ("at" num | "height" num | "size" num num
+                                | "angle" num | "anchor" ident)* "}" ;
+```
+
+Значения: числа (в т.ч. экспонента), hex `0x…`, цвет `#RRGGBB`, строки `"…"`,
+идентификаторы, векторы из 2–4 чисел подряд. `#` — комментарий до конца
+строки, кроме `#RRGGBB` (ровно 6 hex-цифр + разделитель). Запятые в `(…)`
+необязательны. Списки `[…]` лексятся, но в схеме v1 нет ключей-списков.
+
+### Поля `LocationDesc`
+
+| Секция | Поля |
+|---|---|
+| meta | `name`, `schema`, `seed`, `archetype` (open/garage/stadium) |
+| terrain | `mode` (flat/heightfield/bowl/levels), `cell`, `height_max`, `base`, `corridor_flat_in/out`, `floor_z`, `ceiling_z` |
+| palette | `ground rock track accent glow sky foliage metal` (#RRGGBB), `fog` 0..1 |
+| lighting | `mode` (outdoor_day/outdoor_dusk/interior/night_stadium), `key_dir` xyz, `key`, `ambient`, `fog_density` |
+| kit | имя модульного кита |
+| zone | форма `rect x0 y0 x1 y1` / `circle x y r` / `ring r0 r1`; `floor ceiling theme tag overlap` |
+| rule | `kit count place zone grid dx dy jitter scale_min scale_max material cluster clearance` |
+| anchor | `pos xyz normal xyz up 0/1` |
+| route | `start (x,y,z) heading deg`; секторы `from to style palette`; ворота `type at height size w h angle anchor` |
+| constraints | `corridor_clear gate_clear max_verts max_gates min_gate_spacing max_turn_deg climb_max_deg` |
+| pin | именованная точка `(x,y,z)` |
+
+### Коды ошибок (`LocErrorCode`, `loc_error_code_name`)
+
+| Код | Когда |
+|---|---|
+| `IO` | файл не открылся |
+| `SYNTAX` | недопустимый символ, некорректное число, незакрытая строка |
+| `UNEXPECTED` | неожиданный токен: «ожидалось …» |
+| `UNKNOWN_KEY` | неизвестный ключ/блок/элемент route/объявление |
+| `DUPLICATE` | дубль ключа в блоке, секции, имени зоны/правила/якоря/pin/сектора |
+| `RANGE` | значение вне диапазона, слишком длинная строка, count > бюджета |
+| `ENUM` | недопустимый enum (mode/place/archetype/тип ворот) |
+| `REQUIRED` | нет `schema`, формы зоны, `pos` якоря, `kit` правила |
+| `SCHEMA` | версия схемы не поддерживается |
+| `TRUNCATED` | неожиданный конец ввода (обрезка/пустой файл) |
+| `CAPACITY` | превышен статический лимит (зон/правил/ворот/…), файл > 64 КБ |
+| `SEMANTIC` | from ≥ to, разрыв секторов, немонотонные ворота, неизвестная зона/якорь, ворота без start, ceiling ≤ floor и т.п. |
+
+Формат: `loc_error_string(err, buf, cap)` → `файл:строка: причина`;
+для текста без файла — `<loc>:строка: причина`.
+
+### Хэш и интеграция
+
+- `loc_hash` = FNV-1a64 по доменному тегу `LOC1`, `schema`, `seed`, имени,
+  архетипу, всем полям секций (float — по битам, строки — длина+байты,
+  без padding и без номеров строк). Комментарии/пробелы/порядок объявления
+  секций не влияют; любое семантическое поле влияет.
+- `world_generate(const LocationDesc&, Track&, WorldBuilder&)` валидирует
+  описание, использует `loc.seed` как единый seed пайплайна [1]..[6]
+  (substream на слой), пишет `location=… seed=… schema=… hash=…` в stderr;
+  `WorldGenStats` дополнен `location_hash`/`location_archetype`.
+- `world_generate(u32 seed, …)` = `loc_defaults(open) + seed`: бит-в-бит
+  прежнее поведение (test_world/test_track зелёные).
+
+### Примеры и тест
+
+- `locations/open_dune.loc` (Open Space), `locations/parking.loc` (Garage),
+  `locations/stadium.loc` (Stadium), `locations/minimal.loc` (минимум).
+- `tests/test_loc_dsl.cpp`: минимальный/полный файл, дефолты архетипов,
+  стабильность и чувствительность хэша, 10+ ошибочных текстов (код+строка),
+  мусор/обрезки без падений, переполнение лимита, file IO + формат
+  `файл:строка`, разбор всех `locations/*.loc`, lint, интеграция
+  с `world_generate` (хэш локации в статистике, seed в Track).
+
+## [DONE]
+
+- `.\scripts\build_native.ps1` → exit 0; **ctest 32/32 passed** (включая
+  новый `test_loc_dsl`, `test_world`, `test_track`).
+- Контракт `world_gen.h` расширен аддитивно; старые вызовы не сломаны.
