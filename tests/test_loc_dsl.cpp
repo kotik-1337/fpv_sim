@@ -59,7 +59,7 @@ location "Dune Basin" {
   kit "open_rocks_v1"
 
   zone basin { circle 0 0 70 floor 0 ceiling 30 theme desert }
-  zone start { circle 0 0 10 floor 0 ceiling 30 tag spawn }
+  zone start { circle 0 0 10 floor 0 ceiling 30 tag spawn overlap 1 }
 
   rule rocks   { kit rock_cluster count 40 place ridge zone basin clearance 4.0 }
   rule shrubs  { kit desert_shrub count 30 place floor zone basin cluster 6.0 }
@@ -79,7 +79,7 @@ location "Dune Basin" {
     gate dive   { at 140 height 5.0 size 2.4 2.2 angle 30 anchor mesa_a }
   }
 
-  constraints { corridor_clear 2.0 gate_clear 4.0 max_verts 180000 max_gates 36 }
+  constraints { corridor_clear 2.0 gate_clear 4.0 max_verts 180000 max_gates 36 track_length 420 }
 }
 )loc";
 
@@ -123,6 +123,7 @@ int main() {
     CHECK(full.route_has_start == 1);
     CHECK(full.max_gates == 36);
     CHECK(full.max_verts == 180000);
+    CHECK(full.track_length == 420.0f);
     CHECK(std::fabs(full.pal_fog - 0.25f) < 1e-6f);
     CHECK(std::strcmp(full.zones[0].name, "basin") == 0);
     CHECK(full.zones[0].shape == LOC_ZONE_CIRCLE);
@@ -313,6 +314,168 @@ int main() {
         CHECK(world_generate(DEFAULT_SEED, t2));
         CHECK(world_gen_last_stats().location_hash == loc_hash(def));
         CHECK(t2.seed == DEFAULT_SEED);
+    }
+
+    // ── 11. A3-31b: hardening по итогам гайда A8-16 ─────────────────
+    {
+        static LocationDesc d;
+        static LocationDesc h1, h2;
+
+        // (1) дубль имени сектора.
+        CHECK(parse_fails(
+            "location \"H\" {\n"
+            "  schema 1\n"
+            "  route {\n"
+            "    sector \"a\" { from 0 to 0.5 style square }\n"
+            "    sector \"a\" { from 0.5 to 1 style square }\n"
+            "  }\n"
+            "}\n", LOC_ERR_DUPLICATE, 5));
+
+        // (2) heading, gate.at vs track_length, gate.height vs потолок.
+        CHECK(parse_fails(
+            "location \"H\" {\n  schema 1\n  route { start (0,0,0) heading 1000 }\n}\n",
+            LOC_ERR_RANGE, 3));
+        CHECK(parse_fails(
+            "location \"H\" {\n"
+            "  schema 1\n"
+            "  constraints { track_length 100 }\n"
+            "  route {\n"
+            "    start (0,0,0) heading 0\n"
+            "    gate square { at 150 }\n"
+            "  }\n"
+            "}\n", LOC_ERR_RANGE, 6));
+        CHECK(parse_fails(
+            "location \"H\" {\n"
+            "  schema 1\n"
+            "  archetype garage\n"
+            "  route {\n"
+            "    start (0,0,0) heading 0\n"
+            "    gate square { at 10 height 3.0 size 2 2 }\n"
+            "  }\n"
+            "}\n", LOC_ERR_SEMANTIC, 6));
+
+        // (3) пересечения зон и выход за ceiling_z; overlap 1 разрешает.
+        CHECK(parse_fails(
+            "location \"H\" {\n"
+            "  schema 1\n"
+            "  zone a { circle 0 0 10 floor 0 ceiling 5 }\n"
+            "  zone b { circle 5 0 10 floor 0 ceiling 5 }\n"
+            "}\n", LOC_ERR_SEMANTIC, 4));
+        CHECK(parse_ok(
+            "location \"H\" {\n"
+            "  schema 1\n"
+            "  zone a { circle 0 0 10 floor 0 ceiling 5 }\n"
+            "  zone b { circle 5 0 10 floor 0 ceiling 5 overlap 1 }\n"
+            "}\n", d));
+        CHECK(parse_fails(
+            "location \"H\" {\n"
+            "  schema 1\n"
+            "  zone a { circle 0 0 10 floor 0 ceiling 40 }\n"
+            "}\n", LOC_ERR_SEMANTIC, 3));
+
+        // (4) ссылки зон/якорей разрешаются на валидации (независимо от порядка).
+        CHECK(parse_ok(
+            "location \"H\" {\n"
+            "  schema 1\n"
+            "  rule r { kit k zone z }\n"
+            "  zone z { circle 0 0 5 }\n"
+            "  route {\n"
+            "    start (0,0,0) heading 0\n"
+            "    gate square { at 5 anchor a }\n"
+            "  }\n"
+            "  anchor a { pos 0 0 1 }\n"
+            "}\n", d));
+
+        // (5) реестры: kit/style/material проверяются, kit правила и theme/tag — свободны.
+        CHECK(parse_fails(
+            "location \"H\" {\n  schema 1\n  kit \"unknown_kit\"\n}\n",
+            LOC_ERR_ENUM, 3));
+        CHECK(parse_fails(
+            "location \"H\" {\n  schema 1\n"
+            "  route { sector \"s\" { from 0 to 1 style nope } }\n}\n",
+            LOC_ERR_ENUM, 3));
+        CHECK(parse_fails(
+            "location \"H\" {\n  schema 1\n  rule r { kit k material nope }\n}\n",
+            LOC_ERR_ENUM, 3));
+        CHECK(parse_ok(
+            "location \"H\" {\n"
+            "  schema 1\n"
+            "  rule r { kit any_custom_kit material hazard }\n"
+            "  zone z { circle 0 0 5 theme my_theme tag my_tag }\n"
+            "}\n", d));
+
+        // (6) хэш: zone/anchor/pin каноничны по имени, rule/gate/sector — по порядку.
+        CHECK(parse_ok(
+            "location \"H\" {\n  schema 1\n"
+            "  zone a { circle 0 0 5 }\n  zone b { circle 20 0 5 }\n}\n", h1));
+        CHECK(parse_ok(
+            "location \"H\" {\n  schema 1\n"
+            "  zone b { circle 20 0 5 }\n  zone a { circle 0 0 5 }\n}\n", h2));
+        CHECK(loc_hash(h1) == loc_hash(h2));
+        CHECK(parse_ok(
+            "location \"H\" {\n  schema 1\n  rule a { kit k }\n  rule b { kit k }\n}\n", h1));
+        CHECK(parse_ok(
+            "location \"H\" {\n  schema 1\n  rule b { kit k }\n  rule a { kit k }\n}\n", h2));
+        CHECK(loc_hash(h1) != loc_hash(h2));   // порядок применения правил значим
+
+        // (7) точность и диапазон чисел: без молчаливой потери.
+        CHECK(parse_ok("location \"H\" { schema 1 seed 16777217 }", d));
+        CHECK(d.seed == 16777217u);   // 2^24+1 — f32 бы округлил
+        CHECK(parse_ok("location \"H\" { schema 1 seed 4294967295 }", d));
+        CHECK(d.seed == 4294967295u);
+        CHECK(parse_fails("location \"H\" { schema 1 seed 4294967296 }",
+                          LOC_ERR_RANGE, 1));
+        CHECK(parse_fails("location \"H\" { schema 1 seed 0x1FFFFFFFF }",
+                          LOC_ERR_RANGE, 1));
+
+        // (8) palette -1 («наследовать») можно написать явно.
+        CHECK(parse_ok(
+            "location \"H\" {\n  schema 1\n"
+            "  route { sector \"a\" { from 0 to 1 palette -1 } }\n}\n", d));
+        CHECK(d.sectors[0].palette == -1);
+        CHECK(parse_fails(
+            "location \"H\" {\n  schema 1\n"
+            "  route { sector \"a\" { from 0 to 1 palette 4 } }\n}\n",
+            LOC_ERR_RANGE, 3));
+
+        // (9) лимит ворот парсера = 100 (как Track).
+        {
+            static char text[16384];
+            int n = std::snprintf(
+                text, sizeof text,
+                "location \"G\" {\n  schema 1\n  constraints { max_gates 100 }\n"
+                "  route {\n    start (0,0,0) heading 0\n");
+            for (int i = 0; i < 100; ++i)
+                n += std::snprintf(text + n, sizeof text - static_cast<u32>(n),
+                                   "    gate square { at %d }\n", i * 10);
+            std::snprintf(text + n, sizeof text - static_cast<u32>(n), "  }\n}\n");
+            CHECK(parse_ok(text, d));
+            CHECK(d.gate_count == 100);
+
+            n = std::snprintf(
+                text, sizeof text,
+                "location \"G\" {\n  schema 1\n  constraints { max_gates 100 }\n"
+                "  route {\n    start (0,0,0) heading 0\n");
+            for (int i = 0; i < 101; ++i)
+                n += std::snprintf(text + n, sizeof text - static_cast<u32>(n),
+                                   "    gate square { at %d }\n", i * 10);
+            std::snprintf(text + n, sizeof text - static_cast<u32>(n), "  }\n}\n");
+            CHECK(parse_fails(text, LOC_ERR_CAPACITY, 0));
+        }
+
+        // (10) angle привязан к dive; pin зарезервирован, но входит в хэш.
+        CHECK(parse_fails(
+            "location \"H\" {\n  schema 1\n  route {\n    start (0,0,0) heading 0\n"
+            "    gate dive { at 10 angle 10 }\n  }\n}\n", LOC_ERR_SEMANTIC, 5));
+        CHECK(parse_fails(
+            "location \"H\" {\n  schema 1\n  route {\n    start (0,0,0) heading 0\n"
+            "    gate square { at 10 angle 30 }\n  }\n}\n", LOC_ERR_SEMANTIC, 5));
+        CHECK(parse_ok(
+            "location \"H\" {\n  schema 1\n  route {\n    start (0,0,0) heading 0\n"
+            "    gate dive { at 10 angle 30 }\n  }\n}\n", d));
+        CHECK(parse_ok("location \"H\" { schema 1 pin a (1, 2, 3) }", h1));
+        CHECK(parse_ok("location \"H\" { schema 1 pin a (1, 2, 4) }", h2));
+        CHECK(loc_hash(h1) != loc_hash(h2));
     }
 
     if (failures) {
