@@ -176,6 +176,8 @@ S ↔ 1.4·S (измерено 1/0.715 = 1.398, см. POSTDBG и статист�
 hudMean 73.16…73.27. До/после: `A3-11_before_stats.csv` / `A3-11_after_stats.csv`,
 `A3-11_before_dark.png`, `A3-11_before_bright.png`, `A3-11_after_dark.png`,
 `A3-11_after_bright.png` (после — практически идентичны).
+Финальная сборка (после мержа A2-11/PR #9): sceneMean 51.08, hudMean 73.3 без изменений
+во всех 30 кадрах.
 
 **Отдельное наблюдение (не A3-11).** В одном прогоне (~8 с) приложение упало: диалог
 «ACE FPV Simulator перестал работать» (APPCRASH), сохранён `A3-11_crash_dialog_zoom.png`.
