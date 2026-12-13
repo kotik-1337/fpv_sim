@@ -14,6 +14,7 @@
 // Один seed → бит-в-бит одинаковые Track.obs и вершины (structures_hash_*).
 #include "world/structures.h"
 
+#include "world/gate_pass.h"   // A3-56: GATE_PASS_DRONE_MARGIN для раскладки ladder
 #include "world/texture_gen.h"
 #include "world/track.h"
 #include "world/terrain.h"
@@ -527,17 +528,23 @@ void emit_gate_flags(WorldBuilder& b, const Gate& g, const GateClassSpec& s,
 }
 
 // Ladder/tower/double: три проёма square в одной раме (маска multi-rect).
+// A3-56: раскладка симметрична Gate.p (центры проёмов 0, ±pitch) и совпадает
+// с хит-зоной MULTI_RECT: шаг и толщина перекладины берутся из общих формул
+// structures.h, перекладина занимает ровно промежуток между хит-зонами
+// соседних проёмов. Раньше проёмы стояли со сдвигом 0.125 м и были выше
+// хит-зоны - реальный проём отвергался детекцией (A6-19-5).
 void emit_gate_ladder(WorldBuilder& b, const Gate& g, const GateClassSpec& s,
                       MaterialId mat, const Palette& pal, u32 variant) {
     const GateFrame f = gate_frame(g);
-    const f32 step = 2.0f * s.half_h + 0.25f;
-    const f32 top = g.p.z + 2.0f * step - s.half_h;   // верх последней перекладины
+    const f32 step = ladder_pitch(s.half_h);
+    const f32 cross = ladder_crossbar_half(s.half_h, GATE_PASS_DRONE_MARGIN);
+    const f32 top = g.p.z + 1.5f * step + cross;   // верх последней перекладины
     emit_gate_posts(b, g, f, s.half_w, top, s.thickness, mat, pal, false);
     for (u32 k = 0; k < 4; ++k) {
-        const f32 z = g.p.z - step - s.half_h + static_cast<f32>(k) * step;
+        const f32 z = g.p.z + (static_cast<f32>(k) - 1.5f) * step;
         b.set_color((k & 1u) ? pal.accent : pal.tint);
         emit_box(b, gate_pt(f, 0.0f, 0.0f, z), g.q,
-                 Vec3{s.half_w, s.thickness, s.thickness}, mat);
+                 Vec3{s.half_w, s.thickness, cross}, mat);
     }
     b.set_color(col_mul(pal.tint, 0.85f));
     emit_beam(b, gate_pt(f, -s.half_w, 0.0f, g.p.z - step),
