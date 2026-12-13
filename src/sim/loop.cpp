@@ -1,5 +1,6 @@
 #include "sim/loop.h"
 #include "sim/stepper.h"
+#include "sim/replay.h"
 #include "core/platform.h"
 #include "core/timer.h"
 #include "core/constants.h"
@@ -55,6 +56,16 @@ StickSample g_sample{};
 Track g_track;
 CollisionWorld g_world;
 
+// TASK-15r: replay/record входа. Буфер фиксированного размера (BSS, без heap).
+u8 g_replay_buf[REPLAY_BYTES_MAX];
+ReplayRecorder g_replay_rec;
+ReplayPlayer g_replay_pl;
+const char* g_replay_path = nullptr;
+bool g_replay_record_requested = false;
+bool g_replay_recording = false;
+bool g_replay_playing = false;
+bool g_replay_reset_pending = false;
+
 // A3-20: мир A9-07 генерируется один раз на старте из одного потока.
 // Буфер builder'а статический (BSS, без heap), как требует контракт [1]..[6].
 WorldVertex g_world_verts[MAX_VERTS];
@@ -83,11 +94,39 @@ FCInput make_fc_input(const BodyState& s, u32 tick) {
     in.tick = tick;
     return in;
 }
+
+// TASK-15r: финализация и сохранение записи (native- и WASM-ветки выхода).
+void replay_finish() {
+    if (!g_replay_recording) return;
+    g_replay_recording = false;
+    if (!replay_record_end(g_replay_rec)) {
+        std::fprintf(stderr, "[replay] запись отброшена: переполнение буфера\n");
+        return;
+    }
+    const u32 bytes = replay_record_bytes(g_replay_rec);
+    const bool ok = replay_save_file(g_replay_path, g_replay_buf, bytes);
+    std::fprintf(stderr, "[replay] %s %s: %u frames, %u bytes, hash %016llx\n",
+                 ok ? "saved" : "save FAILED", g_replay_path,
+                 replay_record_frames(g_replay_rec), bytes,
+                 static_cast<unsigned long long>(replay_record_hash(g_replay_rec)));
+}
+
+// TASK-15r: хэш конечного состояния для сверки записи и воспроизведения.
+void replay_report_hash() {
+    if (!g_replay_playing && !g_replay_recording) return;
+    std::fprintf(stderr, "[replay] final state hash %016llx tick %llu\n",
+                 static_cast<unsigned long long>(replay_state_hash()),
+                 static_cast<unsigned long long>(phys_state().tick));
+}
 }
 
 void sim_set_vsync(bool enabled) { g_vsync = enabled; }
 void sim_set_bench_seconds(u32 seconds) { g_bench_seconds = seconds; }
 void sim_set_hud(bool enabled) { g_hud_visible = enabled; }
+void sim_set_replay(const char* path, bool record) {
+    g_replay_path = path;
+    g_replay_record_requested = record;
+}
 
 static void sim_frame() {
     const u64 now = timer_now_us();
@@ -104,15 +143,16 @@ static void sim_frame() {
         // BUG-05: HID опрашивается в physics-шаге ниже; здесь только клавиши-переключатели
         const u8* keys = SDL_GetKeyboardState(nullptr);
         const bool ui_open = ui_has_screen();
-        if (keys && keys[SDL_SCANCODE_R]) {
+        if (keys && keys[SDL_SCANCODE_R] && !g_replay_playing) {
             phys_reset(g_spawn, g_spawn_q);
             fc_reset();
+            g_replay_reset_pending = true;   // TASK-15r: сброс попадёт в запись
         }
-        if (keys && keys[SDL_SCANCODE_SPACE] && !g_prev_space) {
+        if (keys && keys[SDL_SCANCODE_SPACE] && !g_prev_space && !g_replay_playing) {
             g_armed = !g_armed;
         }
         g_prev_space = keys ? (keys[SDL_SCANCODE_SPACE] != 0) : false;
-        if (keys && keys[SDL_SCANCODE_F4] && !g_prev_f4) {
+        if (keys && keys[SDL_SCANCODE_F4] && !g_prev_f4 && !g_replay_playing) {
             const AutoTuneResult r = autotune_run();
             std::snprintf(g_autotune_status, sizeof(g_autotune_status),
                           "AUTOTUNE %s P %.0f/%.0f/%.0f D %.0f/%.0f/%.0f",
@@ -195,12 +235,33 @@ static void sim_frame() {
 
     const u32 steps = g_stepper.advance(delta);
     for (u32 s = 0; s < steps; ++s) {
-        if (g_hid) g_hid->poll(g_sample);   // BUG-05: выборка ввода на каждом шаге
-        const FCInput in = make_fc_input(phys_state(), g_ticks + s);
+        const u32 tick = g_ticks + s;
+        bool replay_reset = false;
+        if (g_replay_playing) {
+            // TASK-15r: вход берётся из таймлайна, HID не опрашивается.
+            replay_play_tick(g_replay_pl, tick, g_sample, g_armed, replay_reset);
+        } else if (g_hid) {
+            g_hid->poll(g_sample);   // BUG-05: выборка ввода на каждом шаге
+        }
+        if (replay_reset) {
+            phys_reset(g_spawn, g_spawn_q);
+            fc_reset();
+        }
+        if (g_replay_recording) {
+            replay_record_sample(g_replay_rec, tick, g_sample, g_armed,
+                                 g_replay_reset_pending);
+            g_replay_reset_pending = false;
+        }
+        const FCInput in = make_fc_input(phys_state(), tick);
         FCOutput out{};
         for (u32 k = 0; k < FC_RATIO; ++k) fc_step(&in, &out);
         if (!g_armed) for (u32 k = 0; k < 4; ++k) out.motor[k] = 0.0f;
         phys_step(out, PHYS_DT);
+        if (g_replay_playing && replay_play_done(g_replay_pl)) {
+            // TASK-15r: таймлайн исчерпан — выходим ровно после последнего тика.
+            g_quit = true;
+            break;
+        }
     }
     g_ticks += steps;
     g_stats.steps = steps;
@@ -285,10 +346,24 @@ void sim_run() {
         platform_window_shutdown();
         return;
     }
+    // TASK-15r: replay грузится до генерации мира — seed записи задаёт мир.
+    u32 world_seed = DEFAULT_SEED;
+    if (g_replay_path && !g_replay_record_requested) {
+        u32 replay_size = 0;
+        if (replay_load_file(g_replay_path, g_replay_buf, sizeof(g_replay_buf), replay_size) &&
+            replay_play_begin(g_replay_pl, g_replay_buf, replay_size)) {
+            g_replay_playing = true;
+            world_seed = replay_play_seed(g_replay_pl);
+            std::fprintf(stderr, "[replay] play %s: seed %08x, %u frames\n",
+                         g_replay_path, world_seed, replay_play_frames(g_replay_pl));
+        } else {
+            std::fprintf(stderr, "[replay] failed to load %s\n", g_replay_path);
+        }
+    }
     // A3-20: мир [1]..[6] из одного seed. При контрактной ошибке остаёмся на
     // старой «плоской» генерации: приложение не должно терять работоспособность.
     world_builder_init(g_world_builder, g_world_verts, MAX_VERTS);
-    g_world_active = world_generate(DEFAULT_SEED, g_track, g_world_builder);
+    g_world_active = world_generate(world_seed, g_track, g_world_builder);
     if (g_world_active) {
         // [6] уже запечён внутри world_generate: террейн + препятствия + стойки.
         phys_init(&world_bake_collision());
@@ -303,7 +378,7 @@ void sim_run() {
     } else {
         std::fprintf(stderr, "[sim] world_generate failed, fallback to legacy track\n");
         g_track = Track{};   // старый track_generate не очищает аддитивные поля
-        track_generate(DEFAULT_SEED, g_track);
+        track_generate(world_seed, g_track);
         track_collision(g_track, g_world);
         phys_init(&g_world);
         g_spawn = Vec3{0.0f, 0.0f, 1.0f};
@@ -342,10 +417,22 @@ void sim_run() {
     g_bench_frames = 0; g_bench_ticks = 0;
     g_quit = false;
 
+    if (g_replay_path && g_replay_record_requested) {
+        if (replay_record_begin(g_replay_rec, g_replay_buf, sizeof(g_replay_buf),
+                                world_seed, 0)) {
+            g_replay_recording = true;
+            std::fprintf(stderr, "[replay] record %s\n", g_replay_path);
+        } else {
+            std::fprintf(stderr, "[replay] record unavailable\n");
+        }
+    }
+
 #ifdef __EMSCRIPTEN__
     emscripten_set_main_loop([]() {
         if (g_quit || platform_window_poll_quit()) {
             emscripten_cancel_main_loop();
+            replay_report_hash();
+            replay_finish();
             platform_window_shutdown();
             return;
         }
@@ -353,6 +440,8 @@ void sim_run() {
     }, 0, 1);
 #else
     while (!g_quit && !platform_window_poll_quit()) sim_frame();
+    replay_report_hash();
+    replay_finish();
     platform_window_shutdown();
 #endif
     render_shutdown();
