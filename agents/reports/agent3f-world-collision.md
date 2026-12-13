@@ -333,4 +333,4 @@ atlas 39.7 · bake 21.9 мс. WASM: 1.5 · 24.1 · 13.7 · 0.2 · 44.0 · 37.4 �
   в коллизии пока не учитывается (у check-ворот нет меша, у flags только
   мачты). Если их пропускать, изменятся `gates_skipped` и golden
   `collision_tris` — это отдельное решение с A6/3b.
-- PR: (заполняется после `gh pr create`).
+- PR: https://github.com/kotik-1337/fpv_sim/pull/51 (`gh.exe`, не мержить).
