@@ -103,10 +103,10 @@
 | A8-09 | A9-01 | DOC | P9-postMVP | DONE | P0 | A8 | строка A9-01 с DoD и владельцем | PR #1 | — |
 | A8-11 | A9-05 | DOC | P9-postMVP | DONE | P1 | A8 | эпик A9-05 в бэклоге с DoD и владельцами | PR #7, `d4111c8` | — |
 | A8-12 | A9-06 | DOC | P9-postMVP | DONE | P2 | A8 | `docs/features/camera-fov.md` + подзадачи A9-06 | PR #8, `682607a` | — |
-| A7-10 | A7 | DOC | P9-postMVP | DONE | P2 | A7 | документационный аудит опубликован (40 находок A7-100+) | `audit/2026-12-13_13-41-21/report.md`, ветка `agent/agent7-auditor/A7-docs-deep-audit`; в main не влит | — |
+| A7-10 | A7 | DOC | P9-postMVP | DONE | P2 | A7 | документационный аудит опубликован (40 находок A7-100+) | `audit/2026-12-13_13-41-21/report.md`, PR #13 (`2e1fa19`); в истории PR подписан A7-09 | — |
 | A8-13 | A8 | DOC | P9-postMVP | DONE | P1 | A8 | Docs-overhaul по A7-10: 37 находок закрыто полностью, 3 частично (A7-122 → A1-08, A7-129, A7-133); бэклог реструктурирован; A9-07 вписан в ТЗ §6.7 | PR #14, `4b1db70` | — |
 
-> **A7-10 — alias-строка (A7-124):** документационный аудит ранее упоминался под ID `A7-09`, который занят yaw-аудитом. `A7-09` остаётся за yaw-аудитом (см. §2.4), docs-аудит ведётся как `A7-10`.
+> **A7-10 — alias-строка (A7-124):** документационный аудит был влит в main как PR #13 с заголовком «A7-09». ID `A7-09` остаётся за yaw-аудитом (см. §2.4), а документационные аудиты впредь ведутся как `A7-10`; старый ID не переиспользуется.
 
 ### 2.2. PARTIAL
 
@@ -191,10 +191,10 @@ WIP-лимит: ≤ 4 строк одновременно.
 | ID | Parent | Type | Phase | Status | Prio | Owner | DoD | Evidence | Blocked by |
 |---|---|---|---|---|---|---|---|---|---|
 | A9-07 | A9 | EPIC | P9-postMVP | NEXT | P2 | A3 | мир целиком из кода+seed; пайплайн §6.7; бюджеты и приёмка A9-07a | `docs/features/world-generation.md` | A8-13 (спека) |
-| A3-16 | A9-07 | FEAT | P9-postMVP | NEXT | P2 | A3 | [1]+[2]: макро-грамматика трассы (сплайн, 4 сектора) и heightfield (fbm + domain warp + сглаживание); `world_height_at`; детерминизм по seed | `test_track` (хэш двух вызовов), лог времени | A9-07 |
-| A3-17 | A9-07 | FEAT | P9-postMVP | NEXT | P2 | A3 | [3]+[4]: архетипы ворот (4) и препятствий (8) по правилам, Poisson 2.5 м, посадка на террейн, декорации по палитре сектора | `test_track` (gate_count/obs_count), скриншоты | A3-16 |
-| A3-18 | A9-07 | FEAT | P9-postMVP | NEXT | P2 | A3 | [5]: atlas 1024², 16 тайлов-материалов, палитра секторов, мипмапы, < 100 мс, без bleeding | лог времени, визуальная приёмка | A3-16 |
-| A3-19 | A9-07 | FEAT | P9-postMVP | NEXT | P2 | A3/A1 | [6]: merged static VBO ≤ 40 draw calls; collision bake террейна и структур; профилирование | `test_track` (коллизии), профайлер | A3-16, A3-17 |
+| A3-16 | A9-07 | FEAT | P9-postMVP | NEXT | P2 | A3a | [1]+[2]: макро-грамматика трассы (сплайн, 4 сектора) и heightfield (fbm + domain warp + сглаживание); `world_height_at`; детерминизм по seed | `test_track` (хэш двух вызовов), лог времени | A9-07 |
+| A3-17 | A9-07 | FEAT | P9-postMVP | NEXT | P2 | A3b | [3]+[4]: архетипы ворот (4) и препятствий (8) по правилам, Poisson 2.5 м, посадка на террейн, декорации по палитре сектора | `test_track` (gate_count/obs_count), скриншоты | A3-16 |
+| A3-18 | A9-07 | FEAT | P9-postMVP | NEXT | P2 | A3b | [5]: atlas 1024², 16 тайлов-материалов, палитра секторов, мипмапы, < 100 мс, без bleeding | лог времени, визуальная приёмка | A3-16 |
+| A3-19 | A9-07 | FEAT | P9-postMVP | NEXT | P2 | A3c/A1 | [6]: merged static VBO ≤ 40 draw calls; collision bake террейна и структур; профилирование | `test_track` (коллизии), профайлер | A3-16, A3-17 |
 | A6-15 | A9-07 | TEST | P9-postMVP | NEXT | P2 | A6 | обновить `test_track`: детерминизм, число ворот, коллизии, нет NaN/Inf; тест `world_height_at` | зелёные ctest | A3-16…A3-19 |
 | A9-07a | A9-07 | TEST | P9-postMVP | NEXT | P2 | A9 | приёмка: скриншоты native+WASM, FPS ≥ 60 (scale 0.75), отчёт в IMPLEMENTATION_LOG | приложено к PR | A3-16…A3-19, A6-15 |
 
