@@ -180,3 +180,4 @@ route_item  = "start" "(" num "," num "," num ")" "heading" num
 - `.\scripts\build_native.ps1` → exit 0; **ctest 32/32 passed** (включая
   новый `test_loc_dsl`, `test_world`, `test_track`).
 - Контракт `world_gen.h` расширен аддитивно; старые вызовы не сломаны.
+- PR: https://github.com/kotik-1337/fpv_sim/pull/43
