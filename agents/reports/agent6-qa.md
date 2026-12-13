@@ -85,7 +85,8 @@ textures 38 мс, bake 18 мс; draw calls 12 ≤ 40, вершины 180336 ≤ 
   (`test_world` 0.45 с). Регрессии `test_bounce`, `test_dynamic`, `test_integration`,
   `test_physics`, `test_track` зелёные.
 - Ветка: `agent/agent6-qa/A6-15-world-tests`; коммит `A6-15: qa: world generation tests`.
-- PR: `A6-15: qa: world generation acceptance tests` (создан через
+- PR: [#25](https://github.com/kotik-1337/fpv_sim/pull/25)
+  `A6-15: qa: world generation acceptance tests` (создан через
   `C:\Program Files\GitHub CLI\gh.exe`; не смержен).
 
 ## A6-09: регрессия инерции yaw после возврата стика в центр (A9-01)
