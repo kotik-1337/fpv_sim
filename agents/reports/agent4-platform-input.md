@@ -74,6 +74,6 @@
 - **Файлы:** `src/platform/input_emulator.cpp`, `tests/test_input.cpp`, `README.md`,
   `agents/reports/agent4-platform-input.md`.
 - **Ветка:** `agent/agent4-platform-input/A4-12-key-remap`.
-- **PR:** создаётся после пуша (см. комментарий ниже).
+- **PR:** #18 — https://github.com/kotik-1337/fpv_sim/pull/18 (не мержить: решение оркестратора).
 - **Вне моей зоны:** `HANDOFF.md` (Agent 6) и `FPV_SIM_TECH_SPEC.md` §6.1 всё ещё описывают старую
   раскладку (W/S pitch, A/D roll, Q/E yaw, ↑/↓ газ) — нужна правка владельцами.
