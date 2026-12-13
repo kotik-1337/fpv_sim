@@ -1,6 +1,7 @@
 #include "ui/ui.h"
 #include "ui/text.h"
 #include "ui/theme.h"
+#include "ui/radio.h"
 #include "core/constants.h"
 #include "core/math.h"
 #include "fc/fc_config.h"
@@ -495,21 +496,12 @@ void ui_scale_input(UiInput& in, i32 win_w, i32 win_h, i32 ui_w, i32 ui_h) {
 }
 
 // --- Экраны-каркасы (A5-14) ---------------------------------------------------
+
 // Раскладка ведётся в координатах UI-пространства (HUD-canvas 512x256).
 // Шрифт HUD поддерживает только заглавные латинские буквы, цифры и -.:%+/,
 // поэтому подписи пишутся без строчных и без символов вне этого набора.
 
 namespace {
-
-void bar_row(f32 x, f32 y, f32 w, const char* name, i32 raw, Col fill) {
-    const f32 t = clampf((static_cast<f32>(raw) - 1000.0f) / 1000.0f, 0.0f, 1.0f);
-    push_text(x, y, name, COL_TEXT_DIM);
-    const f32 bx = x + 30.0f, bw = w - 60.0f;
-    push_rect(bx, y, bw, 7.0f, COL_TRACK);
-    push_rect(bx, y, bw * t, 7.0f, fill);
-    rect_outline(bx, y, bw, 7.0f, COL_TRACK_EDGE);
-    push_text(x + w - 26.0f, y, fmt_text("%4d", static_cast<int>(raw)), COL_TEXT);
-}
 
 void screen_main() {
     const PanelBox b = screen_panel(220.0f, 160.0f, "ACE FPV");
@@ -530,29 +522,187 @@ void screen_main() {
     }
 }
 
-void screen_radio(const UiContext& ctx) {
-    const PanelBox b = screen_panel(300.0f, 180.0f, "RADIO");
-    push_text(b.x + 10.0f, b.row, ctx.radio_connected ? "STATUS CONNECTED" : "STATUS NO RADIO",
-              ctx.radio_connected ? COL_ON : COL_TEXT_OFF);
-    push_text(b.x + 10.0f, b.row + 9.0f,
-              fmt_text("VBAT %.1fV %s", static_cast<double>(ctx.vbat),
-                       ctx.armed ? "ARMED" : "DISARMED"),
-              COL_TEXT_DIM);
+// --- A5-25: экран Radio и мастер калибровки пульта -------------------------
 
-    // Mode 2: THR=CH3, ROL=CH1, PIT=CH2, YAW=CH4 (порядок в StickSample).
-    static const i32 map[4] = {2, 0, 1, 3};
-    static const char* const names[4] = {"THR", "ROL", "PIT", "YAW"};
-    for (i32 i = 0; i < 4; ++i) {
-        const i32 raw = ctx.ch ? static_cast<i32>(ctx.ch[map[i]]) : 1500;
-        bar_row(b.x + 10.0f, b.row + 22.0f + static_cast<f32>(i) * 11.0f,
-                b.w - 20.0f, names[i], raw, i == 0 ? COL_KNOB : COL_FILL);
+// HUD-шрифт знает только заглавные: имя HID приводим к верхнему регистру.
+void radio_upper(char* dst, i32 cap, const char* src) {
+    if (!dst || cap <= 0) return;
+    i32 n = 0;
+    if (src) {
+        for (; src[n] && n < cap - 1; ++n) {
+            char c = src[n];
+            if (c >= 'a' && c <= 'z') c = static_cast<char>(c - 'a' + 'A');
+            dst[n] = c;
+        }
+    }
+    dst[n] = '\0';
+}
+
+void radio_progress(f32 x, f32 y, f32 w, f32 t, Col fill) {
+    if (t < 0.0f) t = 0.0f;
+    if (t > 1.0f) t = 1.0f;
+    push_rect(x, y, w, 8.0f, COL_TRACK);
+    push_rect(x, y, w * t, 8.0f, fill);
+    rect_outline(x, y, w, 8.0f, COL_TRACK_EDGE);
+}
+
+const char* axis_name(u32 a) {
+    static const char* const n[CAL_AXES] = {"ROL", "PIT", "THR", "YAW"};
+    return a < CAL_AXES ? n[a] : "?";
+}
+
+// Строка канала: имя, трек 1000..2000, raw и (для первых 4) нормализованное.
+void radio_channel_row(f32 x, f32 y, f32 w, const char* name, i32 raw,
+                       bool has_norm, bool norm_valid, f32 norm, Col fill) {
+    const f32 t = clampf((static_cast<f32>(raw) - 1000.0f) / 1000.0f, 0.0f, 1.0f);
+    push_text(x, y, name, COL_TEXT_DIM);
+    const f32 bx = x + 24.0f;
+    const f32 bw = w - 24.0f - 70.0f;
+    push_rect(bx, y, bw, 7.0f, COL_TRACK);
+    push_rect(bx, y, bw * t, 7.0f, fill);
+    rect_outline(bx, y, bw, 7.0f, COL_TRACK_EDGE);
+    push_text(x + w - 64.0f, y, fmt_text("%4d", static_cast<int>(raw)), COL_TEXT);
+    if (!has_norm) return;
+    if (norm_valid)
+        push_text(x + w - 34.0f, y, fmt_text("%+.2f", static_cast<double>(norm)), COL_TEXT_DIM);
+    else
+        push_text(x + w - 34.0f, y, "--.--", COL_TEXT_OFF);
+}
+
+void screen_radio_wizard(const UiContext& ctx) {
+    const RadioCalStep step = radio_cal_step();
+    const char* title = step == RADIO_CAL_CENTER ? "CALIBRATE 1/3"
+                      : step == RADIO_CAL_RANGE  ? "CALIBRATE 2/3"
+                                                : "CALIBRATE 3/3";
+    const PanelBox b = screen_panel(480.0f, 216.0f, title);
+    const f32 x = b.x + 10.0f, w = b.w - 20.0f;
+    const f32 btn_y = b.y + b.h - ROW_H - 8.0f;
+
+    bool save = false, reset_btn = false, cancel = false;
+
+    if (step == RADIO_CAL_CENTER) {
+        push_text(x, b.row, radio_cal_status(), COL_TEXT);
+        radio_progress(x, b.row + 14.0f, w, radio_cal_progress(), COL_FILL);
+        push_text(x, b.row + 26.0f,
+                  fmt_text("CAPTURE %3.0f%%", static_cast<double>(radio_cal_progress() * 100.0f)),
+                  COL_TEXT_DIM);
+        // Живые raw-значения осей: видно, что стики действительно в центре.
+        for (u32 a = 0; a < CAL_AXES; ++a) {
+            const i32 raw = ctx.stick ? static_cast<i32>(ctx.stick->ch[a]) : 1500;
+            push_text(x + static_cast<f32>(a % 2) * (w * 0.5f),
+                      b.row + 42.0f + static_cast<f32>(a / 2) * 10.0f,
+                      fmt_text("%s %4d", axis_name(a), raw), COL_TEXT_DIM);
+        }
+        ui_button(ui_id("CAL CANCEL"), "CANCEL", x, btn_y, w, ROW_H, &cancel);
+        if (cancel) radio_cal_cancel();
+        return;
     }
 
-    bool pressed = false;
-    ui_button_ex(ui_id("CONNECT"), "CONNECT", b.x + 10.0f, b.y + b.h - 48.0f,
-                 b.w - 20.0f, ROW_H, !ctx.radio_connected, &pressed);
-    // CONNECT пока заглушка: реальный HID и калибровка в A9-03/A5-15.
-    screen_back_button(b, ui_id("RADIO BACK"));
+    if (step == RADIO_CAL_RANGE) {
+        push_text(x, b.row, radio_cal_status(), COL_TEXT);
+        for (u32 a = 0; a < CAL_AXES; ++a) {
+            const f32 y = b.row + 14.0f + static_cast<f32>(a) * 16.0f;
+            push_text(x, y + 1.0f, axis_name(a), COL_TEXT_DIM);
+            radio_progress(x + 26.0f, y, w - 26.0f - 34.0f, radio_cal_axis_progress(a),
+                           radio_cal_axis_moved(a) ? COL_ON : COL_FILL);
+            push_text(x + w - 30.0f, y + 1.0f,
+                      fmt_text("%3.0f%%", static_cast<double>(radio_cal_axis_progress(a) * 100.0f)),
+                      COL_TEXT_DIM);
+        }
+        push_text(x, b.row + 14.0f + 4.0f * 16.0f + 4.0f, "SPAN 700 US PER CH",
+                  COL_TEXT_OFF);
+        ui_button(ui_id("CAL CANCEL"), "CANCEL", x, btn_y, w, ROW_H, &cancel);
+        if (cancel) radio_cal_cancel();
+        return;
+    }
+
+    // REVIEW: таблица осей, инверсия по осям, общий deadband.
+    const StickCalibration& d = radio_cal_draft();
+    static const char* const inv_ids[CAL_AXES] = {"INV ROL", "INV PIT", "INV THR", "INV YAW"};
+    for (u32 a = 0; a < CAL_AXES; ++a) {
+        const f32 y = b.row + 12.0f + static_cast<f32>(a) * 16.0f;
+        push_text(x, y + 4.0f,
+                  fmt_text("%s MIN%4d C%4d MAX%4d", axis_name(a),
+                           static_cast<int>(d.min[a]), static_cast<int>(d.center[a]),
+                           static_cast<int>(d.max[a])),
+                  COL_TEXT);
+        bool inv = radio_cal_inverted(a);
+        if (ui_toggle(ui_id(inv_ids[a]), nullptr, x + w - TOGGLE_BOX, y, &inv))
+            radio_cal_set_invert(a, inv);
+    }
+
+    f32 db = radio_cal_deadband();
+    if (ui_slider(ui_id("RADIO DEADBAND"), "DEADBAND US", x, b.row + 82.0f, w, &db,
+                  0.0f, 200.0f, 5.0f))
+        radio_cal_set_deadband(db);
+
+    push_text(x, b.row + 112.0f, radio_cal_status(), COL_TEXT_DIM);
+
+    const f32 bw = (w - 2.0f * 5.0f) / 3.0f;
+    ui_button_ex(ui_id("CAL SAVE"), "SAVE", x, btn_y, bw, ROW_H, true, &save);
+    ui_button_ex(ui_id("CAL RESET"), "RESET", x + bw + 5.0f, btn_y, bw, ROW_H, true, &reset_btn);
+    ui_button_ex(ui_id("CAL CANCEL"), "CANCEL", x + 2.0f * (bw + 5.0f), btn_y, bw, ROW_H,
+                 true, &cancel);
+    if (save) radio_cal_draft_commit();
+    if (reset_btn) radio_cal_draft_reset();
+    if (cancel) radio_cal_cancel();
+}
+
+void screen_radio(const UiContext& ctx) {
+    // Мастер захватывает живой семпл раз в кадр (окна CENTER/RANGE).
+    if (ctx.stick) radio_cal_feed(*ctx.stick);
+    if (radio_cal_step() != RADIO_CAL_IDLE) {
+        screen_radio_wizard(ctx);
+        return;
+    }
+
+    const PanelBox b = screen_panel(480.0f, 216.0f, "RADIO");
+    const f32 x = b.x + 10.0f, w = b.w - 20.0f;
+    const bool connected = ctx.radio_connected;
+    const bool ok = radio_cal_is_calibrated();
+
+    char dev[40];
+    radio_upper(dev, sizeof(dev), ctx.radio_name ? ctx.radio_name : "NO RADIO");
+    push_text(x, b.row, dev, connected ? COL_TEXT : COL_TEXT_OFF);
+    const char* link = connected ? "CONNECTED" : "OFFLINE";
+    push_text(x + w - static_cast<f32>(text_w(link)), b.row, link,
+              connected ? COL_ON : COL_OFF);
+
+    push_text(x, b.row + 9.0f, ok ? "CAL: OK" : "CAL: NOT CALIBRATED",
+              ok ? COL_ON : COL_KNOB);
+    const char* in_state = !connected ? "INPUT: N/A"
+                          : ok        ? "INPUT: LIVE"
+                                      : "INPUT: BLOCKED";
+    push_text(x + w - static_cast<f32>(text_w(in_state)), b.row + 9.0f, in_state,
+              connected && ok ? COL_ON : COL_TEXT_OFF);
+
+    static const char* const names[8] = {"ROL", "PIT", "THR", "YAW",
+                                        "CH5", "CH6", "CH7", "CH8"};
+    f32 norm[CAL_AXES] = {0.0f, 0.0f, 0.0f, 0.0f};
+    if (ok && ctx.stick) cal_apply(radio_cal_current(), *ctx.stick, norm);
+
+    for (u32 i = 0; i < 8; ++i) {
+        const i32 raw = ctx.stick ? static_cast<i32>(ctx.stick->ch[i]) : 1500;
+        const bool has_norm = i < CAL_AXES;
+        radio_channel_row(x, b.row + 22.0f + static_cast<f32>(i) * 10.0f, w, names[i], raw,
+                          has_norm, ok, has_norm ? norm[i] : 0.0f,
+                          i == CAL_THROTTLE ? COL_KNOB : COL_FILL);
+    }
+
+    const f32 bw = (w - 2.0f * 5.0f) / 3.0f;
+    const f32 row_y = b.y + b.h - ROW_H - 8.0f - ROW_H - 4.0f;
+    bool cal_btn = false, save = false, reset_btn = false, back = false;
+    ui_button_ex(ui_id("RADIO CALIBRATE"), "CALIBRATE", x, row_y, bw, ROW_H,
+                 connected, &cal_btn);
+    ui_button_ex(ui_id("RADIO SAVE"), "SAVE", x + bw + 5.0f, row_y, bw, ROW_H, true, &save);
+    ui_button_ex(ui_id("RADIO RESET"), "RESET", x + 2.0f * (bw + 5.0f), row_y, bw, ROW_H,
+                 true, &reset_btn);
+    ui_button(ui_id("RADIO BACK"), "BACK", x, b.y + b.h - ROW_H - 8.0f, w, ROW_H, &back);
+
+    if (cal_btn) radio_cal_start();
+    if (save) radio_cal_commit(radio_cal_current());
+    if (reset_btn) radio_cal_clear();
+    if (back) ui_pop_screen();
 }
 
 void screen_pid(const UiContext& ctx) {
