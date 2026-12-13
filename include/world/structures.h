@@ -240,6 +240,26 @@ f32 structures_density_at(f32 dist_to_track, u32 sector_density);
 // (A3-41: кусты 3–5 вариантов).
 constexpr u32 PROP_MAX_VARIANTS = 5;
 
+// ── A3-41: модульный кит Open Space `open_rocks_v1` ───────────────────
+// Каталог модулей кита (docs/features/world-locations.md §2.1): лендмарки
+// «скала-палец, меса, каменная арка, дерево-гигант», растительность и
+// стартовая инфраструктура. Модуль всегда появляется из правила с якорем и
+// маской; силуэт параметрический, материал — из палитры сектора.
+enum OpenKitModule : u16 {
+    KIT_ROCK_FINGER = 0,   // скала-палец (колонна, ярусная)
+    KIT_ROCK_MESA,        // меса: плато на ярусах обрыва
+    KIT_ROCK_ARCH,        // каменная арка
+    KIT_TREE_GIANT,       // одинокое дерево-гигант
+    KIT_ROCK_CLUSTER,     // гряда камней у хребта
+    KIT_BUSH,             // куст (3–5 вариантов)
+    KIT_FLAG,             // флагшток
+    KIT_WINDSOCK,         // ветроуказатель
+    KIT_START_ARCH,       // стартовая арка
+    KIT_DIVE_PLATFORM,    // площадка для dive с обрыва
+    KIT_MODULE_COUNT
+};
+const char* open_kit_module_name(u16 module);
+
 // Диагностика последнего размещения: сколько объектов дал каждый якорь/
 // уровень и сколько кандидатов отсеяно какой маской.
 struct PlacementStats {
@@ -263,8 +283,11 @@ struct PlacementStats {
     // A3-39/A3-41: покрытие и негативное пространство.
     u32 structure_verts;     // вершин эмитировано слоем [3]
     u32 decor_verts;         // вершин эмитировано слоем [4]
+    // A3-41: покрытие кита open_rocks_v1 и декораций.
+    u32 kit_modules[KIT_MODULE_COUNT];
     u32 decor_items;         // декораций размещено
     u32 decor_sector[SECTOR_COUNT];
+    u32 decor_rule[16];      // по DecorRule слоя [4] (см. structures.cpp)
     f32 negative_space;      // доля площади арены без объектов (0..1)
     f32 quiet_near_track;    // доля 20-м полосы вдоль трассы без объектов
     u32 hash;                // FNV-1a по (rule, anchor, tier, type)
