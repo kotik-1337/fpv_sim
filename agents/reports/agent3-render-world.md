@@ -395,4 +395,4 @@ major change); большие грани с UV в метрах могут дав
   `agents/verification/A3-20_wasm_first_frame.jpg`.
 - Native: сборка exit 0, ctest 22/22; WASM: сборка exit 0, браузер без ошибок.
 - Ветка: `agent/agent3-render-world/A3-20-world-integration`.
-- PR: создан через `gh.exe` (не мержить).
+- PR: https://github.com/kotik-1337/fpv_sim/pull/26 (`gh.exe`, не мержить).
