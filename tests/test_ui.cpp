@@ -1,5 +1,7 @@
 // A5-08: тест логики immediate-mode UI без рендера (hit-test, клик, слайдер, toggle).
 #include "ui/ui.h"
+#include "core/constants.h"
+#include "fc/fc_config.h"
 #include <cstdio>
 #include <cmath>
 #include <cstring>
@@ -288,6 +290,90 @@ static void test_disabled() {
     CHECK(v == 0.5f);
 }
 
+// A5-12: кадр экрана PID с тем же снимком FC, что видит цикл (fc_get_config).
+static void pid_frame(u8 key, f32 mx = 0.0f, f32 my = 0.0f,
+                      bool down = false, bool clicked = false) {
+    FCConfig cfg;
+    fc_get_config(&cfg);
+    UiContext c = screen_ctx();
+    c.fc = &cfg;
+    UiInput in{};
+    in.mx = mx; in.my = my; in.down = down; in.clicked = clicked; in.key = key;
+    ui_begin(in, 512, 256);
+    ui_draw_screens(c);
+    ui_end();
+}
+
+// A5-12: довести фокус до виджета target стрелками DOWN (с защитой от цикла).
+static void pid_focus_down(i32 target) {
+    for (i32 guard = 0; guard < 32 && ui_focus() != target; ++guard) pid_frame(UI_KEY_DOWN);
+}
+
+// A5-12: PID Tuning - правка слайдера, clamp, Reset и Apply в FC.
+static void test_pid_tuning() {
+    FCConfig def = fc_config_default();
+    fc_init(&def);
+    ui_clear_screens();
+    ui_push_screen(UI_SCREEN_PID);
+    pid_frame(UI_KEY_NONE);                 // раскладка: фокус на первом слайдере
+
+    f32 x = 0, y = 0, w = 0, h = 0;
+    CHECK(ui_focus_rect(&x, &y, &w, &h));
+    const f32 ty = y + 16.0f;               // середина трека слайдера
+
+    // Клавиатура: RIGHT/LEFT меняют значение в фокусе на шаг 1 (P ROL 40 -> 41).
+    pid_frame(UI_KEY_RIGHT);
+    bool shown_41 = false;
+    for (i32 i = 0; i < ui_draw_count(); ++i) {
+        const UiDrawItem& it = ui_draw_list()[i];
+        if (it.kind == UI_ITEM_TEXT && it.text && std::strcmp(it.text, "41") == 0)
+            shown_41 = true;
+    }
+    CHECK(shown_41);
+    pid_frame(UI_KEY_LEFT);
+
+    // Протяжка мышью к 70% трека: 0.7 * 150 = 105.
+    pid_frame(UI_KEY_NONE, x + w * 0.7f, ty, true, true);
+    pid_frame(UI_KEY_NONE, x + w * 0.7f, ty, true, false);
+    pid_frame(UI_KEY_NONE, x + w * 0.7f, ty, false, false);
+
+    // APPLY: 12 слайдеров, затем кнопка APPLY (индекс 12), Enter.
+    pid_focus_down(12);
+    pid_frame(UI_KEY_ENTER);
+
+    FCConfig cfg;
+    fc_get_config(&cfg);
+    CHECK(std::fabs(cfg.p[0] - 105.0f * BF_PTERM_SCALE) < 1e-3f);
+    CHECK(cfg.p[1] == def.p[1]);            // остальные оси не тронуты
+    CHECK(cfg.i[0] == def.i[0]);
+
+    // Clamp: захват на треке, протяжка за правую границу -> максимум 150.
+    pid_frame(UI_KEY_NONE, x + w * 0.5f, ty, true, true);
+    pid_frame(UI_KEY_NONE, x + w + 40.0f, ty, true, false);
+    pid_frame(UI_KEY_NONE, 500.0f, 250.0f, false, false);   // отпускание вне виджетов
+    pid_focus_down(12);
+    pid_frame(UI_KEY_ENTER);
+    fc_get_config(&cfg);
+    CHECK(std::fabs(cfg.p[0] - 150.0f * BF_PTERM_SCALE) < 1e-3f);
+
+    // RESET грузит дефолты только в слайдеры, в FC ничего не пишет.
+    pid_frame(UI_KEY_DOWN);                // APPLY -> RESET
+    pid_frame(UI_KEY_ENTER);
+    fc_get_config(&cfg);
+    CHECK(std::fabs(cfg.p[0] - 150.0f * BF_PTERM_SCALE) < 1e-3f);
+
+    // APPLY после Reset возвращает дефолты P40/I40/D30/FF120.
+    pid_frame(UI_KEY_UP);                  // RESET -> APPLY
+    pid_frame(UI_KEY_ENTER);
+    fc_get_config(&cfg);
+    CHECK(std::fabs(cfg.p[0] - def.p[0]) < 1e-4f);
+    CHECK(std::fabs(cfg.i[0] - def.i[0]) < 1e-4f);
+    CHECK(std::fabs(cfg.d[0] - def.d[0]) < 1e-4f);
+    CHECK(std::fabs(cfg.f[0] - def.f[0]) < 1e-4f);
+
+    ui_clear_screens();
+}
+
 // A5-14: масштабирование координат мыши окно -> UI-пространство.
 static void test_scale_input() {
     UiInput in = input(640, 360, false, false);
@@ -311,6 +397,7 @@ int main() {
     test_quit_item_and_title();
     test_screen_mouse_click();
     test_disabled();
+    test_pid_tuning();
     test_scale_input();
     if (failures) {
         std::printf("test_ui: FAILED (%d)\n", failures);
