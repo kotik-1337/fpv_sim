@@ -72,5 +72,5 @@ Apply / Reset / Autotune.
   к плавному применению: достаточно, чтобы A2-10 перестал реинициализировать
   continuous state в `fc_set_pid`. Рекомендация: A5-12 считать принятой
   вместе с A2-10 (DoD «применяются на лету без скачка»).
-- Коммит: `A5-12: ui: live PID tuning screen`.
-- PR: (см. ниже / создаётся через gh).
+- Коммиты: `A5-12: ui: live PID tuning screen`, `A5-12: ui: verify PID screen in WASM, report`.
+- PR: https://github.com/kotik-1337/fpv_sim/pull/40 (не мержить, решение за оркестратором).
