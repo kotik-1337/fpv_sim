@@ -22,13 +22,17 @@ BiquadLPF g_rc_lpf[3];   // RC smoothing (BF: setpoint cutoff ~30 Гц)
 RpmNotchBank g_notch;
 f32 g_idle_i = 0.0f;
 f32 g_prev_motor[4] = {0,0,0,0};
+f32 g_mix_range = 1.0f;   // BF motorMixRange с прошлого шага (для dynCi)
 bool g_was_armed = false;
 
 void apply_config() {
     const f32 fs = 1.0f / FC_DT;
     for (u32 axis = 0; axis < 3; ++axis) {
         g_pid[axis].init(g_cfg.p[axis], g_cfg.i[axis], g_cfg.d[axis],
-                         g_cfg.f[axis], g_cfg.dterm_lpf_hz, fs);
+                         g_cfg.f[axis], g_cfg.dterm_lpf_hz, fs,
+                         // BF iterm_relax = RP по умолчанию: yaw без relax.
+                         (axis == 2) ? 0.0f : 20.0f,
+                         axis == 2);
         g_gyro_lpf[axis].init(fs, g_cfg.gyro_lpf_hz);
         g_rc_lpf[axis].init(fs, 30.0f);
     }
@@ -43,6 +47,7 @@ void clear_state() {
     }
     g_notch.reset();
     g_idle_i = 0.0f;
+    g_mix_range = 1.0f;
     for (u32 i = 0; i < 4; ++i) g_prev_motor[i] = 0.0f;
 }
 }
@@ -88,23 +93,29 @@ void fc_step(const FCInput* in, FCOutput* out) {
         gyro_dps[axis] = clampf(g_notch.apply(axis, g, in->rpm), -2000.0f, 2000.0f);
     }
 
+    // BF dynCi (itermWindupPointPercent = 85): душим накопление I
+    // пропорционально дифференциалу миксера с прошлого шага.
+    const f32 dyn_ci = clampf((1.0f - g_mix_range) * (100.0f / 85.0f), 0.0f, 1.0f);
+
     for (u32 axis = 0; axis < 3; ++axis) {
         const f32 sign = (axis == 2) ? -1.0f : 1.0f;  // +Z — рыскание влево
         const f32 target = sign * fc_actual_rate_dps(rc[axis],
                                 g_cfg.rc_center[axis], g_cfg.rates[axis],
                                 g_cfg.rc_expo[axis]);
-        const f32 raw = g_pid[axis].update(target, gyro_dps[axis], FC_DT);
+        const f32 raw = g_pid[axis].update(target, gyro_dps[axis], FC_DT, dyn_ci);
         out->pidsum[axis] = raw / BF_MIXER_SCALING;   // ±0.5, как в BF mixer
     }
 
     fc_mix(g_cfg, out->pidsum, throttle, out->motor);
 
-    // BF itermWindupPoint: при насыщении миксера душим I, иначе «раскрутка».
-    bool saturated = false;
-    for (u32 i = 0; i < 4; ++i)
-        if (out->motor[i] < 0.0f || out->motor[i] > 1.0f) saturated = true;
-    if (saturated)
-        for (u32 a = 0; a < 3; ++a) g_pid[a].suppress_windup(0.85f);
+    // motorMixRange для dynCi следующего шага (BF mixer range, моторы 0..1).
+    f32 mix_min = 1.0f, mix_max = 0.0f;
+    for (u32 i = 0; i < 4; ++i) {
+        const f32 m = clampf(out->motor[i], 0.0f, 1.0f);
+        mix_min = std::min(mix_min, m);
+        mix_max = std::max(mix_max, m);
+    }
+    g_mix_range = mix_max - mix_min;
 
     if (!in->armed) {
         for (u32 i = 0; i < 4; ++i) {

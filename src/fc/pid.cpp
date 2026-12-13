@@ -8,13 +8,21 @@
 
 namespace fs {
 
+namespace {
+// BF use_integrated_yaw: утечка yaw-интегратора (integrated_yaw_relax, 0..255).
+// Yaw этого симулятора инерционен и почти без аэродинамического демпфирования,
+// поэтому быстрая утечка (255) лучше гасит момент после остановки.
+constexpr f32 IY_RELAX = 255.0f;
+}
+
 PidAxis::PidAxis()
     : p_(1), i_(0), d_(0), f_(0), iterm_(0), prev_target_(0), prev_gyro_(0),
-      last_p_(0), last_i_(0), last_d_(0), last_f_(0) {}
+      last_p_(0), last_i_(0), last_d_(0), last_f_(0), yaw_sum_(0.0f), is_yaw_(false) {}
 
 void PidAxis::init(f32 p, f32 i, f32 d, f32 f, f32 d_lpf_hz, f32 sample_rate,
-                   f32 iterm_relax_hz) {
+                   f32 iterm_relax_hz, bool is_yaw) {
     p_ = p; i_ = i; d_ = d; f_ = f;
+    is_yaw_ = is_yaw;
     d_lpf_.init(sample_rate, d_lpf_hz);
     sp_lpf_.init(sample_rate, iterm_relax_hz);
     ff_lpf_.init(sample_rate, 15.0f);
@@ -25,9 +33,10 @@ void PidAxis::reset() {
     iterm_ = 0.0f;
     prev_target_ = 0.0f;
     prev_gyro_ = 0.0f;
+    yaw_sum_ = 0.0f;
 }
 
-f32 PidAxis::update(f32 target_dps, f32 gyro_dps, f32 dt) {
+f32 PidAxis::update(f32 target_dps, f32 gyro_dps, f32 dt, f32 iterm_windup) {
     const f32 error = target_dps - gyro_dps;
 
     // BF I-term relax: при быстром движении стика (setpoint high-pass > 40 °/с)
@@ -36,7 +45,7 @@ f32 PidAxis::update(f32 target_dps, f32 gyro_dps, f32 dt) {
     const f32 sp_hpf = std::fabs(target_dps - sp_lpf);
     const f32 relax = clampf(1.0f - sp_hpf / 40.0f, 0.0f, 1.0f);
 
-    iterm_ = clampf(iterm_ + i_ * error * dt * relax, -400.0f, 400.0f);
+    iterm_ = clampf(iterm_ + i_ * error * dt * relax * iterm_windup, -400.0f, 400.0f);
 
     // BF: D работает по ГИРОСКОПУ (не по ошибке!), знак минус.
     const f32 raw_d = (dt > 0.0f) ? -(gyro_dps - prev_gyro_) / dt : 0.0f;
@@ -56,7 +65,14 @@ f32 PidAxis::update(f32 target_dps, f32 gyro_dps, f32 dt) {
     last_i_ = iterm_;
     last_d_ = dterm;
     last_f_ = ff;
-    const f32 sum = last_p_ + last_i_ + last_d_ + last_f_;
+    f32 sum = last_p_ + last_i_ + last_d_ + last_f_;
+    if (is_yaw_) {
+        // BF use_integrated_yaw: выход yaw = leaky-интеграл pidSum. На инерционной
+        // оси это убирает «доедание»/отскок (P ведёт себя как D, I как P).
+        yaw_sum_ += sum * dt * 100.0f;
+        yaw_sum_ -= yaw_sum_ * (IY_RELAX / 100000.0f) * dt / 0.000125f;
+        sum = yaw_sum_;
+    }
     return clampf(sum, -BF_PIDSUM_LIMIT, BF_PIDSUM_LIMIT);
 }
 
@@ -65,6 +81,5 @@ f32 PidAxis::last_p() const { return last_p_; }
 f32 PidAxis::last_i() const { return last_i_; }
 f32 PidAxis::last_d() const { return last_d_; }
 f32 PidAxis::last_f() const { return last_f_; }
-void PidAxis::suppress_windup(f32 factor) { iterm_ *= factor; }
 
 } // namespace fs
