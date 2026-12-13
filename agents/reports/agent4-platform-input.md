@@ -372,3 +372,4 @@ Hot reload, проверенный прогоном `--loc=watch.loc --loc-watch
   `tests/test_radio_qa.cpp`, этот отчёт.
 - **Ветка:** `agent/agent4-platform-input/A4-17-hotplug-fixes`; коммит
   `A4-17: hid: fix stale selection and connected events`.
+- **PR:** #58 — https://github.com/kotik-1337/fpv_sim/pull/58 (не мержить: решение оркестратора).
