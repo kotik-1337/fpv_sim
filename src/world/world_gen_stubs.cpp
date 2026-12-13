@@ -19,10 +19,7 @@ void world_gen_decorations(WorldBuilder& b, Rng32& rng, const Track& track) {
     (void)b; (void)rng; (void)track;
 }
 
-// [5] Texture atlas (3e).
-void world_gen_textures(Rng32& rng) {
-    (void)rng;
-}
+// [5] Texture atlas (3e) реализован в src/world/texture_gen.cpp.
 
 // [6] Запекание VBO и коллизий (3f).
 void world_gen_bake(const WorldBuilder& b, const Track& track) {
