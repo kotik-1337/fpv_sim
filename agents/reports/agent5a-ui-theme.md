@@ -55,3 +55,4 @@ API (`namespace fs`):
 - WASM не проверялся: новые файлы подхватываются общим glob, но UI в этой волне
   не подключён к циклу/рендеру (A5-14/A3-12).
 - Коммит: `A5-20: ui: theme metrics and layout helpers`.
+- PR: https://github.com/kotik-1337/fpv_sim/pull/29 (не мержить без решения оркестратора).
