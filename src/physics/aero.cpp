@@ -7,6 +7,12 @@ namespace fs {
 
 namespace {
 const f32 PANEL_CDA = 0.005f;   // {ADDENDUM} эффективная площадь 6 панелей корпуса
+
+// A2-01: параметры эффекта земли.
+constexpr f32 GE_MAX = 1.6f;         // предел вблизи земли (формула уходит в ∞ при h→0)
+constexpr f32 GE_H_MIN = 0.4f;       // h/R ниже не считаем: всё равно clamp
+constexpr f32 GE_FADE_START = 1.5f;  // сглаженное затухание к 1…
+constexpr f32 GE_FADE_END = 2.0f;    // …ровно на h/R = 2
 }
 
 f32 aero_ct(f32 J) {
@@ -46,6 +52,19 @@ f32 aero_vrs_factor(f32 v_desc, f32 vi) {
     const f32 ratio = v_desc / vi;
     const f32 d = ratio - 1.0f;
     return 1.0f - VRS_K * expf(-d * d);
+}
+
+f32 aero_ground_effect(f32 h_over_r) {
+    // NaN/отрицательная высота → считаем «на земле».
+    const f32 h = (h_over_r > 0.0f) ? h_over_r : 0.0f;
+    const f32 hr = (h > GE_H_MIN) ? h : GE_H_MIN;
+    // Cheeseman–Bennett: T/T∞ = 1/(1 − (R/4h)²) = 1/(1 − 1/(16·(h/R)²)).
+    const f32 raw = clampf(1.0f / (1.0f - 1.0f / (16.0f * hr * hr)), 1.0f, GE_MAX);
+    // Плавное затухание к 1: без разрыва производной на h/R = 2 (нет раскачки).
+    const f32 t = clampf((h - GE_FADE_START) / (GE_FADE_END - GE_FADE_START),
+                         0.0f, 1.0f);
+    const f32 fade = 1.0f - t * t * (3.0f - 2.0f * t);   // smoothstep
+    return 1.0f + (raw - 1.0f) * fade;
 }
 
 Vec3 aero_panel_force(Vec3 p, const Vec3 motor_pos[4], const Vec3 up, const f32 vi[4]) {

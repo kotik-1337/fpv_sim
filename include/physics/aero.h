@@ -19,6 +19,11 @@ f32 aero_wash_at(Vec3 p, const Vec3 motor_pos[4], const Vec3 up, const f32 vi[4]
 // Vortex ring state: множитель тяги 1…(1-VRS_K). Ниже порога — 1.
 f32 aero_vrs_factor(f32 v_desc, f32 vi);
 
+// A2-01: эффект земли. Множитель тяги винта по высоте плоскости винта над
+// поверхностью в долях радиуса h/R: моментная теория T/T∞ = 1/(1 − (R/4h)²),
+// clamp, плавное затухание к 1 на h/R >= 2. При h/R >= 2 ровно 1.
+f32 aero_ground_effect(f32 h_over_r);
+
 // Downwash-нагрузка на панель корпуса (направлена вдоль -up).
 Vec3 aero_panel_force(Vec3 p, const Vec3 motor_pos[4], const Vec3 up, const f32 vi[4]);
 
