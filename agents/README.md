@@ -1,27 +1,29 @@
 # Мультиагентная стратегия разработки
 
 Основана на `audit/2026-12-13_01-18-10/report.md` §8. Цель — параллельная работа без конфликтов слияния.
-**Ближайшие задачи и владельцы:** `agents/ASSIGNMENTS.md` (A9-01 yaw inertia, A9-02 UI+mouse, A9-03 real HID+calibration, A9-04 PID/rates UI).
+**Ближайшие задачи и владельцы:** `agents/ASSIGNMENTS.md` (A2-09 roll/pitch inertia, A9-02 UI+mouse, A9-03 real HID+calibration, A9-05 full UI, A9-06 camera, A9-07 world generation).
+**Источник ролей и зон:** этот файл и `agents/*.md`; `.opencode/agents/*.md` — конфиги запуска с тем же содержимым, при расхождении действует `agents/`.
 
 ## Агенты
 
 | Agent | Файл | Зона |
 |---|---|---|
 | 1 | `agent1_core.md` | `include/core`, `src/core`, `sim/stepper`, `CMakeLists.txt` |
-| 2 | `agent2_physics_fc.md` | `include/physics`, `src/physics`, `include/fc`, `src/fc`, `config/` |
+| 2 | `agent2_physics_fc.md` | `include/physics`, `src/physics`, `include/fc`, `src/fc`, `include/config`, `src/config` |
 | 3 | `agent3_render_world.md` | `include/render`, `src/render`, `include/world`, `src/world`, `window_sdl.cpp` |
 | 4 | `agent4_platform_input.md` | `platform/hid.h`, `input_emulator`, `timers`, `sim/loop.cpp` (ввод), `scripts/`, `web/` |
-| 5 | `agent5_audio_ui.md` | `include/audio`, `src/audio`, `ui/`, HUD-текст (координация с агентом 3) |
+| 5 | `agent5_audio_ui.md` | `include/audio`, `src/audio`, `ui/`, HUD-текст (координация с агентом 3), `README.md` (инструкции пилоту) |
 | 6 | `agent6_qa.md` | `tests/`, `audit/`, `HANDOFF.md`, `IMPLEMENTATION_LOG.md`, `BLOCKED.md` |
 | 7 | `agent7_auditor.md` | READ-ONLY весь репозиторий → отчёты `audit/<timestamp>/` |
-| 8 | `agent8_features.md` | `FEATURE_BACKLOG.md`, `docs/features/*`, роадмап и DoD фич |
-| 9 | `agent9-verifier.md` | сборка + ручное тестирование: native окно и WASM в браузере, скриншоты, блокировка merge при визуальной регрессии |
+| 8 | `agent8_features.md` | `FEATURE_BACKLOG.md`, `docs/features/*`, `FPV_SIM_TECH_SPEC.md` (правки только с апрувом пользователя), роадмап и DoD фич |
+| 9 | `agent9_verifier.md` | сборка + ручное тестирование: native окно и WASM в браузере, скриншоты, блокировка merge при визуальной регрессии |
 
 ## Правила взаимодействия
 
 1. Перед началом — прочитать `HANDOFF.md`, своё задание и `FPV_SIM_TECH_SPEC.md`.
 2. Изменения вне своей зоны — только через PR и согласование с владельцем зоны.
 3. `fc_api.h`, `physics.h`, `gfx.h`, `drone_profile.h` — замороженные интерфейсы; изменение = major change.
+   `sim/loop.cpp`: главный цикл/stepper — A1, ввод — A4, вызов FC — A2; изменения только через PR с ревью этих трёх.
 4. Тест-first: сначала тест (агент 6), затем реализация, затем `build_native.ps1`.
 5. Агент 6 может заблокировать слияние при регрессии `test_bounce`/`test_dynamic`/`test_integration`.
 6. Каждый коммит: `TASK-NN: area: short description`.

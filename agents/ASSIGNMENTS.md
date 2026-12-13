@@ -12,7 +12,7 @@
 
 ### Шаги
 1. **A6-09 (QA, first):** написать `tests/test_yaw_inertia.cpp` — газ 0.5, yaw стик 0→0.5→0 (рамп 2.5/с), замер `w.z` и `att_yaw` через 0.2/0.5/1.0/2.0 с после возврата. DoD: тест **показывает** текущий баг (красный) до исправления.
-2. **A2-08 (Physics/FC):** в `fc_bridge` проверить sign инверсию yaw (target = -rc), FF-импульс при return-to-center, iterm relax и clamp. Для yaw FF должен затухать сильнее, чем для R/P (в BF есть `feedforwardYawHoldLpf`). DoD: `w.z` ≤ 0.1 рад/с через 0.3 с после центра.
+2. **A2-08 (Physics/FC)** — ✅ **DONE** (PR #2): BF `use_integrated_yaw` + dynCi; `w.z` = +0.021 рад/с на +0.3 с (DoD ≤ 0.1).
 3. **A2-09:** повторить тот же тест для roll и pitch; если есть «доедание» — применить то же лечение. DoD: все три оси зелёные.
 4. **A7-09 (Auditor):** независимый прогон + отчёт, что найдено и почему тест `test_dynamic` не ловил (он мерил только motor delta, не yaw rate).
 5. **A8-09 (Features):** занести в `FEATURE_BACKLOG.md` как P0 с DoD и владельцем.
@@ -42,7 +42,7 @@
 1. **A4-09:** `IHid` real implementation (Windows hidapi в потоке + QPC timestamp, Linux hidraw + EVIOCGRAB, WebHID через EM_JS). `1209:4F54`, 64-byte report, Mode 2 CRSF.
 2. **A4-10:** SPSC queue `pushNearest`/timestamp уже в ТЗ §6.1; задержка p99 ≤ 3 мс.
 3. **A5-10:** UI-экран «Radio»: кнопка Connect, список устройств, live stick bars, Endpoints/Trim, калибровка (снять min/max/center), переключатель «реверс оси».
-4. **A5-11:** сохранение калибровки в профиль (`config/drone_profile.h`).
+4. **A5-11:** сохранение калибровки в профиль (`include/config/drone_profile.h`).
 5. **A6-11:** `test_hid_latency` + smoke с реальным пультом (если появится); WebHID fallback Gamepad.
 
 ---
@@ -54,7 +54,7 @@
 ### Шаги
 1. **A5-12:** UI «PID Tuning»: sliders P/I/D/FF для R/P/Y (конфигураторские единицы), кнопки Apply/Reset/Autotune(F4).
 2. **A5-13:** UI «Rates»: type (Actual/Betaflight), center °/с, max °/с, expo, transition.
-3. **A2-10:** в `fc_bridge`安全地 применять конфиг во время полёта без разрыва continuous state (fc_set_pid пока реинициализирует фильтры — добавить плавный переход).
+3. **A2-10:** в `fc_bridge` безопасно применять конфиг во время полёта без разрыва continuous state (fc_set_pid пока реинициализирует фильтры — добавить плавный переход).
 4. **A6-12:** регрессия `test_bounce`, `test_dynamic`, `test_yaw_inertia` после Apply — автоматический прогон в UI-тесте.
 5. **A8-10:** зафиксировать в `FEATURE_BACKLOG.md`	default values и acceptable ranges.
 
@@ -69,4 +69,4 @@
 | A9-03 real HID | | | | ✅ owner | ✅ UI | ✅ latency | | ✅ DoD |
 | A9-04 tuning UI | | ✅ API | | | ✅ owner | ✅ regression | | ✅ accept |
 
-**Правило:** P0 блокирует остальные фичи, пока `test_yaw_inertia` не зелёный.
+**Правило:** P0-гейт по yaw **снят** 2026-12-13 (`test_yaw_inertia` зелёный, A2-08/PR #2). Следующий гейт: `A2-09` (roll/pitch) до объявления MVP-приёмки. Живой реестр статусов: `FEATURE_BACKLOG.md`.

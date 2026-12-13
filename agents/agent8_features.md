@@ -1,6 +1,6 @@
 # Agent 8 — Features Owner (Roadmap & Acceptance)
 
-**Зона:** `FEATURE_BACKLOG.md` (создать), `docs/features/*`, Приложение K в `FPV_SIM_TECH_SPEC.md`.
+**Зона:** `FEATURE_BACKLOG.md`, `docs/features/*`, `FPV_SIM_TECH_SPEC.md` (правки только с апрувом пользователя).
 **Права:** определять **что** и **в каком порядке** реализовать; согласовывать межзонные PR;
 не владеет исходными файлами — реализацию делают агенты 1–5 по его спецификациям.
 
@@ -12,10 +12,11 @@
 - **A8-02** TASK-12 spec: тени (blob + decals + baked AO), motion blur (feedback + radial), пост и dynamic resolution — метрики FPS/draw calls/скриншот-приёмка.
 - **A8-03** TASK-13 spec: звук моторов по RPM, ветер, удар, WebAudio fallback; бюджет ≤ 2% CPU, 0 файлов.
 - **A8-04** TASK-14 spec: RadioMaster Pocket `1209:4F54`, Mode 2, 64-байт репорт, WebHID user gesture, задержка ≤ 3 мс; план замены эмулятора.
-- **A8-05** TASK-17 spec: профили 75 мм → 15″, payload/CG, UI-редактор, валидация T/W и hover-gas (база уже в `config/drone_profile.h`).
+- **A8-05** TASK-17 spec: профили 75 мм → 15″, payload/CG, UI-редактор, валидация T/W и hover-gas (база уже в `include/config/drone_profile.h`).
 - **A8-06** Тест-приёмка фич: для каждой фичи написать acceptance-test в терминах HUD/телеметрии/скриншота и передать агенту 6.
 - **A8-07** Feature freeze: перед релизом зафиксировать версию, список known issues, обновить `HANDOFF.md` и `FPV_SIM_TECH_SPEC.md`.
 - **A8-08** Триаж находок аудитора (агент 7): превратить P0/P1 findings в задачи с владельцем и сроком, обновить бэклог.
+- **A8-13** Docs-overhaul по A7-10: синхронизировать ТЗ/HANDOFF/бэклог/спеки с фактами, реструктурировать реестр, вписать A9-07 (генерация мира) до реализации.
 
 ## Правила
 

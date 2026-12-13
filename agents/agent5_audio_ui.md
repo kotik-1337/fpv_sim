@@ -14,4 +14,4 @@
 - **A5-06** UI: OSD-меню тюнинга PID (вызов `fc_set_pid`), профиль дрона, калибровка стиков.
 - **A5-07** Визуализация ARM/DISARM, autotune-статуса, battery sag в HUD. DoD: скриншот HUD.
 
-**Интерфейсы:** `audio.h` (создать), `fc_api.h` — только чтение/вызов `fc_set_pid`.
+**Интерфейсы:** `include/audio/synth.h`, `include/audio/wavetable.h` (существуют с TASK-13; изменения через задачи A5), `fc_api.h` — только чтение/вызов `fc_set_pid`.

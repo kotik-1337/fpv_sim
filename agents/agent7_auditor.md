@@ -16,6 +16,8 @@
 - **A7-06** LOW-HARDWARE RISK: оценить fill rate/draw calls для 8600 GT, WebGL1-совместимость шейдеров, отсутствие extension-dependent фич.
 - **A7-07** POST-MORTEM: по каждому критическому багу (BUG-01..06, отскок FF) написать «корень / почему тест не поймал / как предотвратить» и добавить чек в `agents/README.md`.
 - **A7-08** PUBLIC REPORT: сформировать новый `audit/<timestamp>/report.md` с приоритетами P0–P3 и передать агенту 6 и владельцу фич.
+- **A7-09** YAW INERTIA VERIFY: независимый прогон `test_yaw_inertia` и разбор, почему `test_dynamic` не ловил (мерил motor delta, не yaw rate). Отчёт в `audit/<ts>/report.md`.
+- **A7-10** DOCS AUDIT: глубокий аудит документации (ТЗ/HANDOFF/бэклог/спеки/пулы агентов) с находками `A7-NN`; ID `A7-09` не переиспользовать.
 
 ## Права
 
