@@ -20,6 +20,16 @@ u32 g_shadow_vbo = 0, g_shadow_tex = 0;
 u32 g_static_count = 0, g_drone_count = 0;
 Mat4 g_static_model = mat4_identity();
 
+// A3-13: проекция точки мира в NDC через VP-матрицу (column-major).
+Vec3 project_ndc(const Mat4& vp, Vec3 p) {
+    const f32* m = vp.m;
+    const f32 x = m[0]*p.x + m[4]*p.y + m[8]*p.z + m[12];
+    const f32 y = m[1]*p.x + m[5]*p.y + m[9]*p.z + m[13];
+    const f32 w = m[3]*p.x + m[7]*p.y + m[11]*p.z + m[15];
+    const f32 iw = (w != 0.0f) ? 1.0f / w : 0.0f;
+    return Vec3{x * iw, y * iw, 0.0f};
+}
+
 void push(Vec3 p, Vec3 n, f32 u, f32 v, Vec3 c) {
     if (g_count >= MAX_VERTS) return;
     Vertex& o = g_verts[g_count++];
@@ -151,6 +161,31 @@ void render_draw(const BodyState& s) {
     const Mat4 view = mat4_look_at(eye, v3_add(eye, fwd), up);
     const Mat4 proj = mat4_perspective(95.0f * DEG2RAD, 1280.0f/720.0f, 0.04f, 400.0f);
     const Mat4 vp = mat4_mul(proj, view);
+
+    // A3-13: экранное смещение камеры за кадр для motion blur: проекция одной
+    // точки мира на средней дистанции текущей и прошлой VP-матрицей. Учитывает
+    // и скорость, и поворот/угловую скорость (в отличие от радиального зума).
+    {
+        static Mat4 prev_vp = mat4_identity();
+        static bool prev_valid = false;
+        const Vec3 p_ref = v3_add(eye, v3_scale(fwd, 8.0f));
+        f32 du = 0.0f, dv = 0.0f;
+        if (prev_valid) {
+            const Vec3 n0 = project_ndc(prev_vp, p_ref);
+            const Vec3 n1 = project_ndc(vp, p_ref);
+            du = (n1.x - n0.x) * 0.5f;   // NDC -> UV
+            dv = (n1.y - n0.y) * 0.5f;
+            const f32 len2 = du*du + dv*dv;
+            const f32 max_len = 0.05f;   // ~64 px при 1280: ограничиваем размытие
+            if (len2 > max_len*max_len) {
+                const f32 k = max_len / std::sqrt(len2);
+                du *= k; dv *= k;
+            }
+        }
+        gfx_set_motion_vector(du, dv);
+        prev_vp = vp;
+        prev_valid = true;
+    }
 
     gfx_draw(g_static_vbo, g_tex, g_static_count, mat4_mul(vp, g_static_model));
 
