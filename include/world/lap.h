@@ -52,6 +52,39 @@ LapInfo lap_info();
 // Индекс сплита для ворот (последние ворота сектора) или LAP_MAX_SPLITS.
 u32 lap_split_for_gate(u32 gate, u32 gate_count);
 
+// ── A3-37: индикация ворот (FSM) ──────────────────────────────────────
+// LOCKED - ещё не пройдены в этом круге; NEXT - ожидаемые; PASSED - пройдены;
+// WRONG - кратковременная вспышка обратного пролёта; FINISH - старт/финиш,
+// когда все остальные ворота круга уже пройдены.
+enum GateState : u8 {
+    GATE_STATE_LOCKED = 0,
+    GATE_STATE_NEXT,
+    GATE_STATE_PASSED,
+    GATE_STATE_WRONG,
+    GATE_STATE_FINISH,
+    GATE_STATE_COUNT
+};
+const char* gate_state_name(u8 state);
+
+// Индикация одних ворот: состояние, сторона подлёта (для NEXT), яркость
+// (пульс/затухание вспышки) и цвет палитры состояний A3-34.
+struct GateIndicator {
+    u8 state;       // GateState
+    bool approach;  // NEXT: дрон с правильной стороны плоскости (da < 0)
+    f32 glow;       // 0..1
+    u8 r, g, b;
+};
+GateIndicator lap_gate_indicator(u32 gate);
+
+// Вспышка PASS/WRONG: ворота, остаток 0..1 и вид события (GatePassKind).
+u32 lap_flash_gate();      // UINT32_MAX, если вспышки нет
+f32 lap_flash();
+u8 lap_flash_kind();
+
+// Геометрия ворот, скопированная в lap_init (для 3D-подсветки хит-зоны).
+u32 lap_gate_count();
+const Gate* lap_gate(u32 index);
+
 // Пересечение плоскости ворот отрезком from→to (в мировых координатах).
 // true = пролёт в направлении полёта внутри проёма. Чистая функция для теста.
 bool lap_gate_cross(const Gate& g, const Vec3& from, const Vec3& to);

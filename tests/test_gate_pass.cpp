@@ -144,19 +144,18 @@ static void test_double_tick() {
     gate_pass_init(t, 1);
     feed(t, gates, Vec3{0, -1, 0}, 0.1f);
     CHECK(feed(t, gates, Vec3{0, 1, 0}, 0.1f) == 1);      // PASS, next снова 0
-    // В течение 250 мс повторные пересечения подавлены (любое направление).
-    CHECK(feed(t, gates, Vec3{0, -1, 0}, 0.05f) == 0);
+    // Backward не блокируется cooldown (это WRONG-событие без прогресса)...
+    GatePassEvent ev;
+    CHECK(feed(t, gates, Vec3{0, -1, 0}, 0.05f, &ev) == 1);
+    CHECK(ev.kind == GATE_PASS_BACKWARD);
+    // ...а повторный forward в течение 250 мс подавлен.
     CHECK(feed(t, gates, Vec3{0, 1, 0}, 0.05f) == 0);
     // Ждём истечения cooldown, не пересекая плоскость.
     for (u32 i = 0; i < 3; ++i)
         CHECK(feed(t, gates, Vec3{0, 1.0f + 0.1f * static_cast<f32>(i + 1), 0}, 0.1f) == 0);
-    // Backward теперь проходит как WRONG-событие.
-    GatePassEvent ev;
+    // Теперь forward снова принят.
     CHECK(feed(t, gates, Vec3{0, -1, 0}, 0.05f, &ev) == 1);
     CHECK(ev.kind == GATE_PASS_BACKWARD);
-    // Снова выжидаем cooldown и пролетаем forward.
-    for (u32 i = 0; i < 3; ++i)
-        CHECK(feed(t, gates, Vec3{0, -1.0f - 0.1f * static_cast<f32>(i + 1), 0}, 0.1f) == 0);
     CHECK(feed(t, gates, Vec3{0, 1, 0}, 0.05f, &ev) == 1);
     CHECK(ev.kind == GATE_PASS_FORWARD);
 }

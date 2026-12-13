@@ -126,14 +126,18 @@ u32 gate_pass_update(GatePassTracker& t, const Gate* gates, const Vec3& pos,
             const u32 i = t.next;
             GatePassEvent ev;
             const u8 kind = gate_pass_segment(gates[i], t.prev, pos, ev);
-            if ((kind == GATE_PASS_FORWARD || kind == GATE_PASS_BACKWARD) &&
-                t.cooldown[i] <= 0.0f) {
+            if (kind == GATE_PASS_FORWARD && t.cooldown[i] <= 0.0f) {
                 ev.gate = i;
                 if (n < max_out && out) out[n++] = ev;
+                // Cooldown - только на проход вперёд (защита от двойного
+                // срабатывания при замыкании next).
                 t.cooldown[i] = GATE_PASS_COOLDOWN_S;
-                // Прогресс только за проход в направлении трассы.
-                if (kind == GATE_PASS_FORWARD)
-                    t.next = (t.next + 1u) % t.gate_count;
+                t.next = (t.next + 1u) % t.gate_count;
+            } else if (kind == GATE_PASS_BACKWARD) {
+                // Обратный пролёт - WRONG-событие без прогресса; его гасит
+                // индикация, а не cooldown (иначе резкую поправку не видно).
+                ev.gate = i;
+                if (n < max_out && out) out[n++] = ev;
             }
         }
     }

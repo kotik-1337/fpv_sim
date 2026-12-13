@@ -37,6 +37,21 @@ bool g_has_delta = false;
 // скачку позиции за кадр (максимум скорости ~40 м/с при dt ≤ 0.1 с даёт ≤ 4 м).
 constexpr f32 LAP_TELEPORT_M = 12.0f;
 constexpr f32 LAP_MAX_DT = 0.25f;
+constexpr f32 FLASH_PASS_S = 0.25f;    // A3-37: белая 100 мс → зелёная 150 мс
+constexpr f32 FLASH_WRONG_S = 0.30f;
+constexpr f32 PI_F = 3.14159265f;
+
+// A3-37: состояние индикации.
+u8 g_gate_passed[GATE_COUNT];   // пройдены в текущем круге
+u32 g_flash_gate = 0;
+f32 g_flash_s = 0.0f;
+u8 g_flash_kind = GATE_PASS_FORWARD;
+f32 g_anim_s = 0.0f;            // время анимации (пульс NEXT 1 Гц)
+Vec3 g_last_pos = {0.0f, 0.0f, 0.0f};
+
+void clear_passed() {
+    for (u32 i = 0; i < GATE_COUNT; ++i) g_gate_passed[i] = 0;
+}
 
 void clear_split_cur() {
     for (u32 i = 0; i < GATE_COUNT; ++i) g_split_cur[i] = 0.0f;
@@ -47,6 +62,8 @@ void reset_progress() {
     g_cur_s = 0.0f;
     g_running = false;
     clear_split_cur();
+    clear_passed();
+    g_flash_s = 0.0f;
     g_delta_s = 0.0f;
     g_has_delta = false;
 }
@@ -69,7 +86,20 @@ void finish_lap(f32 lap_time_s) {
 // Обработка одного события детектора; event_s - интерполированное время
 // события внутри шага (от начала текущего круга).
 void on_event(const GatePassEvent& ev, f32 event_s) {
+    if (ev.kind == GATE_PASS_BACKWARD) {
+        // A3-37: красная вспышка WRONG, прогресс не меняется.
+        g_flash_gate = ev.gate;
+        g_flash_kind = GATE_PASS_BACKWARD;
+        g_flash_s = FLASH_WRONG_S;
+        return;
+    }
     if (ev.kind != GATE_PASS_FORWARD) return;
+
+    // A3-37: вспышка PASS на пройденных воротах.
+    g_flash_gate = ev.gate;
+    g_flash_kind = GATE_PASS_FORWARD;
+    g_flash_s = FLASH_PASS_S;
+
     if (ev.gate == 0) {
         // Старт/финиш: закрываем предыдущий круг (если шёл) и начинаем новый.
         if (g_running) {
@@ -80,8 +110,11 @@ void on_event(const GatePassEvent& ev, f32 event_s) {
         g_cur_s = 0.0f;
         ++g_lap;
         clear_split_cur();
+        clear_passed();
+        g_gate_passed[0] = 1;
         return;
     }
+    g_gate_passed[ev.gate] = 1;
     if (!g_running) return;
     g_split_cur[ev.gate] = event_s;
     const u32 split = lap_split_for_gate(ev.gate, g_gate_count);
@@ -129,6 +162,12 @@ void lap_update(const Vec3& pos, f32 dt_s) {
     if (!(dt_s > 0.0f) || dt_s != dt_s) dt_s = 0.0f;
     if (dt_s > LAP_MAX_DT) dt_s = LAP_MAX_DT;
 
+    // A3-37: анимация пульса NEXT и затухание вспышек идут по тикам.
+    g_anim_s += dt_s;
+    if (g_flash_s > 0.0f)
+        g_flash_s = (g_flash_s > dt_s) ? g_flash_s - dt_s : 0.0f;
+    g_last_pos = pos;
+
     // Телепорт (рестарт R) или смена трассы: начинаем круг заново.
     if (g_pass.prev_valid && v3_len(v3_sub(pos, g_pass.prev)) > LAP_TELEPORT_M) {
         reset_progress();
@@ -174,6 +213,82 @@ LapInfo lap_info() {
         if (out.split_s[k] > 0.0f) ++out.split_count;
     }
     return out;
+}
+
+// ── A3-37: индикация ─────────────────────────────────────────────────
+const char* gate_state_name(u8 state) {
+    switch (state) {
+    case GATE_STATE_NEXT:   return "NEXT";
+    case GATE_STATE_PASSED: return "PASSED";
+    case GATE_STATE_WRONG:  return "WRONG";
+    case GATE_STATE_FINISH: return "FINISH";
+    default:               return "LOCKED";
+    }
+}
+
+GateIndicator lap_gate_indicator(u32 gate) {
+    GateIndicator o;
+    o.state = GATE_STATE_LOCKED;
+    o.approach = true;
+    o.glow = 0.25f;
+    o.r = 70; o.g = 90; o.b = 110;       // LOCKED: тусклый сине-серый
+    if (gate >= g_gate_count) return o;
+
+    if (gate == g_pass.next) {
+        if (g_running && gate == 0) {
+            o.state = GATE_STATE_FINISH;
+            o.r = 255; o.g = 240; o.b = 120;   // FINISH: ярче остальных
+            o.glow = 1.0f;
+        } else {
+            o.state = GATE_STATE_NEXT;
+            const Gate& g = g_gates[gate];
+            const Vec3 n = q_rotate(g.q, Vec3{0.0f, 1.0f, 0.0f});
+            const f32 da = v3_dot(n, v3_sub(g_last_pos, g.p));
+            o.approach = da < 0.0f;            // с правильной стороны
+            if (o.approach) { o.r = 40; o.g = 230; o.b = 90; }
+            else            { o.r = 230; o.g = 50; o.b = 40; }
+            const f32 pulse = 0.7f + 0.3f * std::sin(2.0f * PI_F * g_anim_s);  // 1 Гц
+            const f32 dist = v3_len(v3_sub(g_last_pos, g.p));
+            const f32 near_k = clampf(1.0f - dist / 40.0f, 0.35f, 1.0f);
+            o.glow = pulse * near_k;
+        }
+    } else if (g_gate_passed[gate]) {
+        o.state = GATE_STATE_PASSED;
+        o.r = 80; o.g = 160; o.b = 100;        // PASSED: приглушённый зелёный
+        o.glow = 0.3f;
+    }
+
+    // Вспышка перекрывает базовое состояние своих ворот.
+    if (g_flash_s > 0.0f && g_flash_gate == gate) {
+        if (g_flash_kind == GATE_PASS_BACKWARD) {
+            o.state = GATE_STATE_WRONG;
+            o.r = 255; o.g = 40; o.b = 30;
+            o.glow = g_flash_s / FLASH_WRONG_S;
+        } else {
+            const f32 age = FLASH_PASS_S - g_flash_s;
+            o.glow = g_flash_s / FLASH_PASS_S;
+            if (age < 0.1f) { o.r = 255; o.g = 255; o.b = 255; }   // белая 100 мс
+            else            { o.r = 80;  o.g = 255; o.b = 120; }   // зелёная 150 мс
+        }
+    }
+    return o;
+}
+
+u32 lap_flash_gate() {
+    return (g_flash_s > 0.0f) ? g_flash_gate : 0xFFFFFFFFu;
+}
+
+f32 lap_flash() {
+    const f32 base = (g_flash_kind == GATE_PASS_BACKWARD) ? FLASH_WRONG_S : FLASH_PASS_S;
+    return (g_flash_s > 0.0f) ? clampf(g_flash_s / base, 0.0f, 1.0f) : 0.0f;
+}
+
+u8 lap_flash_kind() { return g_flash_kind; }
+
+u32 lap_gate_count() { return g_gate_count; }
+
+const Gate* lap_gate(u32 index) {
+    return (index < g_gate_count) ? &g_gates[index] : nullptr;
 }
 
 } // namespace fs

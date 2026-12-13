@@ -1,5 +1,6 @@
 // A3-36: последовательность круга, сплиты, лучший круг и дельта.
 #include "world/lap.h"
+#include "world/gate_pass.h"
 #include "core/math.h"
 #include <cstdio>
 #include <cmath>
@@ -153,6 +154,38 @@ int main() {
     lap_restart();
     CHECK(!lap_info().running);
     CHECK(lap_info().best_s == keep_best);
+
+    // ── A3-37: FSM индикации ──────────────────────────────────────
+    lap_init(g_track);
+    start_at(Vec3{0, -1, 2});
+    CHECK(lap_gate_indicator(0).state == GATE_STATE_NEXT);
+    CHECK(lap_gate_indicator(0).approach);          // дрон перед плоскостью
+    CHECK(lap_gate_indicator(1).state == GATE_STATE_LOCKED);
+    cross(0);
+    CHECK(lap_gate_indicator(0).state == GATE_STATE_PASSED);
+    CHECK(lap_gate_indicator(1).state == GATE_STATE_NEXT);
+    for (u32 i = 1; i < N; ++i) cross(i);
+    CHECK(lap_gate_indicator(0).state == GATE_STATE_FINISH);   // все ворота пройдены
+    cross(0);
+    CHECK(lap_gate_indicator(0).state == GATE_STATE_PASSED);   // новый круг
+    CHECK(lap_gate_indicator(1).state == GATE_STATE_NEXT);
+
+    // Обратный пролёт ожидаемых ворот → WRONG-вспышка, затем затухание.
+    {
+        const Vec3 p1 = g_track.gate[1].p;
+        move_to(Vec3{p1.x, p1.y + 1.0f, p1.z});
+        lap_update(Vec3{p1.x, p1.y - 1.0f, p1.z}, DT);
+        g_pos = Vec3{p1.x, p1.y - 1.0f, p1.z};
+        CHECK(lap_gate_indicator(1).state == GATE_STATE_WRONG);
+        CHECK(lap_flash() > 0.0f);
+        CHECK(lap_flash_kind() == GATE_PASS_BACKWARD);
+        // dt клампится LAP_MAX_DT (0.25 с): двух шагов хватает на 0.3 с вспышки.
+        lap_update(g_pos, DT);
+        lap_update(g_pos, DT);
+        CHECK(lap_flash() == 0.0f);
+        CHECK(lap_gate_indicator(1).state == GATE_STATE_NEXT);
+    }
+
     lap_init(g_track);
     CHECK(!lap_info().has_best);
 
