@@ -9,6 +9,9 @@
 #include "physics/physics.h"
 #include "physics/collision.h"
 #include "world/track.h"
+#include "world/world_gen.h"
+#include "world/world_bake.h"
+#include "world/terrain.h"
 #include "render/scene.h"
 #include "render/camera.h"
 #include "render/gfx.h"
@@ -46,6 +49,14 @@ StickSample g_sample{};
 Track g_track;
 CollisionWorld g_world;
 
+// A3-20: мир A9-07 генерируется один раз на старте из одного потока.
+// Буфер builder'а статический (BSS, без heap), как требует контракт [1]..[6].
+WorldVertex g_world_verts[MAX_VERTS];
+WorldBuilder g_world_builder;
+bool g_world_active = false;   // true = мир A9-07, false = старый fallback
+Vec3 g_spawn = {0.0f, 0.0f, 1.0f};
+Quat g_spawn_q = {1.0f, 0.0f, 0.0f, 0.0f};
+
 u64 g_last = 0, g_hud_start = 0, g_bench_start = 0;
 u32 g_frames = 0, g_ticks = 0;
 u64 g_bench_frames = 0, g_bench_ticks = 0;
@@ -82,7 +93,7 @@ static void sim_frame() {
         // BUG-05: HID опрашивается в physics-шаге ниже; здесь только клавиши-переключатели
         const u8* keys = SDL_GetKeyboardState(nullptr);
         if (keys && keys[SDL_SCANCODE_R]) {
-            phys_reset(Vec3{0,0,1}, Quat{1,0,0,0});
+            phys_reset(g_spawn, g_spawn_q);
             fc_reset();
         }
         if (keys && keys[SDL_SCANCODE_SPACE] && !g_prev_space) {
@@ -213,9 +224,34 @@ void sim_run() {
         platform_window_shutdown();
         return;
     }
-    track_generate(DEFAULT_SEED, g_track);
-    track_collision(g_track, g_world);
-    phys_init(&g_world);
+    // A3-20: мир [1]..[6] из одного seed. При контрактной ошибке остаёмся на
+    // старой «плоской» генерации: приложение не должно терять работоспособность.
+    world_builder_init(g_world_builder, g_world_verts, MAX_VERTS);
+    g_world_active = world_generate(DEFAULT_SEED, g_track, g_world_builder);
+    if (g_world_active) {
+        // [6] уже запечён внутри world_generate: террейн + препятствия + стойки.
+        phys_init(&world_bake_collision());
+        // Спавн [1] лежит на гоночной линии; коридор под ним плоский (z=0),
+        // поэтому старт оказывается ~2.5 м над землёй (замечание 3f). Для
+        // первого кадра и сброса по R держим разумную высоту: не под землёй,
+        // но и не выше 2 м над террейном.
+        g_spawn = g_track.spawn;
+        g_spawn_q = g_track.spawn_q;
+        const f32 ground = world_height_at(g_spawn.x, g_spawn.y);
+        g_spawn.z = clampf(g_spawn.z, ground + 0.5f, ground + 2.0f);
+    } else {
+        std::fprintf(stderr, "[sim] world_generate failed, fallback to legacy track\n");
+        g_track = Track{};   // старый track_generate не очищает аддитивные поля
+        track_generate(DEFAULT_SEED, g_track);
+        track_collision(g_track, g_world);
+        phys_init(&g_world);
+        g_spawn = Vec3{0.0f, 0.0f, 1.0f};
+        g_spawn_q = Quat{1.0f, 0.0f, 0.0f, 0.0f};
+    }
+    std::fprintf(stderr, "[sim] spawn %.2f %.2f %.2f (%s)\n",
+                 static_cast<double>(g_spawn.x), static_cast<double>(g_spawn.y),
+                 static_cast<double>(g_spawn.z),
+                 g_world_active ? "world" : "legacy");
     render_init(g_track);
     // TASK-12: fullscreen quad в NDC + два FBO для feedback blur
     {
@@ -234,7 +270,7 @@ void sim_run() {
     hud_init();
     drone_profile_apply(drone_profile_default());   // загрузка профиля 5" + PID
     audio_init();                                   // TASK-13 (может упасть без жеста — не фатально)
-    phys_reset(Vec3{0,0,1}, Quat{1,0,0,0});
+    phys_reset(g_spawn, g_spawn_q);
     g_hid = hid_create_emulator();
     g_hid->open();
 

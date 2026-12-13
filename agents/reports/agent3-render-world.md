@@ -306,3 +306,93 @@ WASM: `.\scripts\build_wasm.ps1` → exit 0 (`web/index.html`, `ace.wasm` 493.9 
 - Ветка: `agent/agent3-render-world/A3-14-camera-fov-tilt`.
 - Коммит: `A3-14: render: camera FOV, tilt and aspect`.
 - PR: создан через `gh.exe`.
+
+## A3-20 (P0): первая картинка нового мира — интеграция [1]..[6] в рендер
+
+Ветка: `agent/agent3-render-world/A3-20-world-integration` (от `main` `1e1d2c2`).
+
+### [PLAN]
+1. `sim_run()`: статический буфер `WorldVertex[MAX_VERTS]` + `WorldBuilder` →
+   `world_generate(DEFAULT_SEED, g_track, builder)`; при `false` — fallback на
+   старые `track_generate` + `track_collision` (работоспособность не теряем).
+2. Коллизии: `phys_init(&world_bake_collision())`; спавн дрона из `Track.spawn`
+   (+ подстройка высоты над террейном, замечание 3f о 2.5 м).
+3. `scene.cpp`: merged VBO [6] + атлас [5] базовым уровнем через
+   `gfx_texture_rgba`; UV в метрах → тайл атласа по материалу секции
+   (`world_atlas_uv`); статика одним draw call. Blob shadow, дрон, HUD,
+   post-pass сохраняются; старый путь остаётся fallback'ом.
+4. Native: `build_native.ps1` → exit 0, ctest зелёный; запуск `build\ace.exe`
+   и скриншот окна (`agents/verification/capture_window.ps1 -UseScreen`).
+5. WASM: `build_wasm.ps1` → exit 0, браузер `http://127.0.0.1:8765/index.html`
+   (консоль, скриншот).
+6. Метрики FPS снять из заголовка окна/бенча, записать в отчёт; отметить
+   замечания 3f (сетка коллизий террейна, погружённые препятствия, спавн).
+
+### [PROGRESS]
+
+**Интеграция (native `1e1d2c2` → ветка A3-20).**
+- `src/sim/loop.cpp`: в `sim_run()` статический буфер `WorldVertex g_world_verts[MAX_VERTS]`
+  + `WorldBuilder` → `world_generate(DEFAULT_SEED, g_track, builder)`.
+  При успехе: `phys_init(&world_bake_collision())` (террейн + препятствия + стойки),
+  спавн из `Track.spawn`/`spawn_q` с зажимом высоты `[ground+0.5, ground+2.0]` м
+  (коридор под стартом плоский z=0, спавн 3a был ~2.5 м — замечание 3f),
+  сброс по R теперь возвращает на тот же спавн.
+  При `world_generate()==false`: `g_track = Track{}`, старые `track_generate` +
+  `track_collision` + `phys_init(&g_world)`, спавн `{0,0,1}` (прежнее поведение).
+- `src/render/scene.cpp`: `render_init` берёт merged VBO из `world_bake_result()` и
+  атлас из `world_atlas_rgba()` (базовый уровень через `gfx_texture_rgba`, мипмапы
+  ждут `gfx_texture_rgba_mips`, `gfx.h` заморожен). UV builder'а/[6] в метрах мира
+  переводятся в тайл атласа по материалу секции через `world_atlas_uv` (3e).
+  Статика — **один draw call** (весь мир в одном VBO и одной текстуре).
+  Признак мира: `track.sector_count == SECTOR_COUNT` и непустой bake; иначе
+  прежний путь (fallback) без изменений. Дрон получил отдельную текстуру
+  (`g_drone_tex`), blob shadow проецируется на `world_height_at` (в fallback — 0).
+  HUD и post-pass не менялись; `scene.h`/`gfx.h`/`hud.h` не тронуты.
+
+**Native.** `.\scripts\build_native.ps1` → exit 0, ctest **22/22 passed**.
+Метрики `world_generate` (stderr): layout 2.97 · terrain 19.8 · structures 24.1 ·
+decorations 0.3 · atlas 39.4 · bake 204.7 мс, **total 482–485 мс** (< 500 мс бюджета).
+Bake: verts 180336/200000, sections 9, draw 12 ≤ 40, collision 7248 тр.
+(террейн 2048 + препятствия 4800 + стойки 400), checks fail 0, buried 6,
+non-finite 0, merged VBO 7748 КБ. Спавн: `-5.81 43.53 2.00` (зажат с ~2.5 до 2.0 м).
+FPS: 60 (vsync, заголовок окна) и **2387 FPS** без vsync (`--no-vsync --bench=5`,
+5 с, 11938 кадров, физика 5000 тиков = 1 кГц).
+Скриншот окна: `agents/verification/A3-20_world_first_frame.png`
+(клиентская область `..._client.png`) — новый мир с атласными материалами,
+HUD и blob shadow на месте, дрон после падения стоит на террейне.
+
+**WASM.** `.\scripts\build_wasm.ps1` → exit 0, `web/index.html`, `ace.wasm` 566 КБ.
+Браузер (`python -m http.server 8765 --directory web`, `http://127.0.0.1:8765/index.html`):
+страница поднялась, canvas рендерит новый мир, HUD FPS 60, `world_generate`
+148 мс (layout 1.8 · terrain 38.6 · structures 19.7 · decor 0.2 · atlas 51.9 · bake 34.0),
+bake verts 180042, collision 7248, buried 6, checks fail 0. Консоль: только ожидаемые
+`[world]`/`[sim]` строки (stderr Emscripten выводит как `error`) и warning
+«ScriptProcessorNode is deprecated»; RuntimeError/abort нет.
+Скриншот: `agents/verification/A3-20_wasm_first_frame.jpg`.
+
+**Находка для 3a/3c/6 (не моя зона):** native и WASM дают разные миры из одного seed:
+verts 180336 vs 180042, merged hash `ec268fcd88474e87` vs `6523266dfc96a226`,
+collision hash `89ed4f72` vs `af022208` (число треугольников совпало). Причина, вероятно,
+разные реализации `sinf/cosf/atan2f` (libm x64 vs musl/emscripten) в слоях [1]..[4] —
+требование «бит-в-бит на Win/Linux/WASM» (§6.7.8) пока не выполнено.
+
+**Замечания 3f (не моя зона, зафиксировано):** грубая 8-м сетка коллизий террейна →
+до ~3 м «невидимого» рельефа; 6/400 препятствий погружены (лог bake `buried 6`);
+спавн 3a на ~2.5 м выше плоского коридора. В интеграции спавн зажат до ≤ 2 м над
+террейном; первые два пункта требуют правок в world_bake/terrain (3f/3d).
+
+**Заметки по долгу:** мипмапы атласа не грузятся (нужен `gfx_texture_rgba_mips`,
+major change); большие грани с UV в метрах могут давать шов при свёртке в тайл
+(контракт 3b/3f: период материала на грань); `world_generate` 482–485 мс не
+укладывается в 300 мс «старт до первого кадра» из §6.7.8 (прогрессивная генерация
+не входила в A3-20).
+
+### [DONE]
+- Изменено: `src/sim/loop.cpp`, `src/render/scene.cpp`,
+  `agents/reports/agent3-render-world.md`.
+- Артефакты: `agents/verification/A3-20_world_first_frame.png`,
+  `agents/verification/A3-20_world_first_frame_client.png`,
+  `agents/verification/A3-20_wasm_first_frame.jpg`.
+- Native: сборка exit 0, ctest 22/22; WASM: сборка exit 0, браузер без ошибок.
+- Ветка: `agent/agent3-render-world/A3-20-world-integration`.
+- PR: https://github.com/kotik-1337/fpv_sim/pull/26 (`gh.exe`, не мержить).
