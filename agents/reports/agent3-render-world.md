@@ -800,3 +800,6 @@ FSM на ворота (`lap_gate_indicator(i)`), цвета - `gate_state_color(
   `test_bounce`, `test_dynamic`, `test_integration` зелёные).
 - WASM: `.\scripts\build_wasm.ps1` → exit 0 (`ace.wasm` 692.4 КБ).
 - Ветка: `agent/agent3-render-world/A3-55-gate-fixes`.
+- Коммиты: `A3-55: world: fix gate pass and lap QA findings (A6-19-1..5)`,
+  `A3-55: world: report gate fixes and blockers`.
+- PR: https://github.com/kotik-1337/fpv_sim/pull/65 (`C:\Program Files\GitHub CLI\gh.exe`, не мержить).
