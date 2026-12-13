@@ -11,15 +11,17 @@ namespace fs {
 void emulator_targets(const u8* keys, i16 out[4]) {
     // Mode 2: CH1=Roll (правый стик X), CH2=Pitch (правый Y),
     // CH3=Throttle (левый Y), CH4=Yaw (левый X).
+    // WASD — левый стик, IJKL — правый. Стрелки не трогаем: они уходят
+    // камере (FOV/tilt, задача Agent 3).
     i16 t[4] = {1500, 1500, 1000, 1500};
-    if (keys[SDL_SCANCODE_D])     t[0] = 2000;   // roll right
-    if (keys[SDL_SCANCODE_A])     t[0] = 1000;   // roll left
-    if (keys[SDL_SCANCODE_W])     t[1] = 2000;   // правый стик вверх (pitch forward)
-    if (keys[SDL_SCANCODE_S])     t[1] = 1000;   // правый стик вниз (pitch back)
-    if (keys[SDL_SCANCODE_UP])    t[2] = 2000;   // throttle up
-    if (keys[SDL_SCANCODE_DOWN])  t[2] = 1000;
-    if (keys[SDL_SCANCODE_Q])     t[3] = 1000;   // yaw left
-    if (keys[SDL_SCANCODE_E])     t[3] = 2000;   // yaw right
+    if (keys[SDL_SCANCODE_W])     t[2] = 2000;   // газ вверх
+    if (keys[SDL_SCANCODE_S])     t[2] = 1000;   // газ вниз
+    if (keys[SDL_SCANCODE_A])     t[3] = 1000;   // yaw влево
+    if (keys[SDL_SCANCODE_D])     t[3] = 2000;   // yaw вправо
+    if (keys[SDL_SCANCODE_I])     t[1] = 2000;   // pitch: нос вниз
+    if (keys[SDL_SCANCODE_K])     t[1] = 1000;   // pitch: нос вверх
+    if (keys[SDL_SCANCODE_J])     t[0] = 1000;   // roll влево
+    if (keys[SDL_SCANCODE_L])     t[0] = 2000;   // roll вправо
     std::memcpy(out, t, sizeof(t));
 }
 
