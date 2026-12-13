@@ -70,5 +70,5 @@
 - Координация: `window_sdl.cpp` (зона Agent 3/4) изменён минимально; подсказка в
   `web/shell.html` («ESC — выход из цикла») устарела — обновить Agent 4.
 - Коммит: `A5-14: ui: screen stack, navigation and HUD integration`.
-- PR: создаётся после push ветки (см. финальный коммит отчёта).
+- PR: https://github.com/kotik-1337/fpv_sim/pull/35 (не мержить, решение за оркестратором).
 
