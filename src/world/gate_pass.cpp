@@ -11,6 +11,63 @@ namespace {
 // Шаг между центрами проёмов ladder (совпадает с emit_gate_ladder: 2·half_h+0.25).
 f32 ladder_step(f32 half_h) { return 2.0f * half_h + 0.25f; }
 
+// A3-55: общий скан swept-сегмента. all == false - прежний контракт
+// «не более одного ворот за шаг» (gate_pass_update), all == true - все
+// пересечения в порядке трассы (gate_pass_update_all).
+u32 gate_pass_scan(GatePassTracker& t, const Gate* gates, const Vec3& pos,
+                   f32 dt_s, GatePassEvent* out, u32 max_out, bool all) {
+    if (!(dt_s > 0.0f) || dt_s != dt_s) dt_s = 0.0f;
+    if (!t.prev_valid) {
+        t.prev = pos;
+        t.prev_valid = true;
+        return 0;
+    }
+
+    for (u32 i = 0; i < t.gate_count; ++i) {
+        if (t.cooldown[i] > 0.0f)
+            t.cooldown[i] = (t.cooldown[i] > dt_s) ? t.cooldown[i] - dt_s : 0.0f;
+    }
+
+    u32 stored = 0;
+    if (gates && t.gate_count > 0) {
+        // Телепорт/рестарт: сегмент длиннее правдоподобного - события не
+        // рождаются, только обновляем позицию (прогресс сбросит lap-слой).
+        const f32 seg = v3_len(v3_sub(pos, t.prev));
+        const f32 max_seg = (dt_s > 0.0f)
+            ? GATE_PASS_MAX_SPEED * dt_s + 1.0f : 1e30f;
+        if (seg <= max_seg) {
+            // Порядок трассы: после пройденных ворот сразу проверяем
+            // следующие по сегменту. Итераций не больше числа ворот -
+            // повторно ворота не пройти (cooldown ставится в этом же шаге).
+            const u32 scans = all ? t.gate_count : 1u;
+            for (u32 scanned = 0; scanned < scans; ++scanned) {
+                const u32 i = t.next;
+                GatePassEvent ev;
+                const u8 kind = gate_pass_segment(gates[i], t.prev, pos, ev);
+                if (kind == GATE_PASS_FORWARD && t.cooldown[i] <= 0.0f) {
+                    ev.gate = i;
+                    if (stored < max_out && out) out[stored++] = ev;
+                    // Cooldown - только на проход вперёд (защита от двойного
+                    // срабатывания при замыкании next).
+                    t.cooldown[i] = GATE_PASS_COOLDOWN_S;
+                    t.next = (t.next + 1u) % t.gate_count;
+                    if (stored >= max_out) break;
+                } else if (kind == GATE_PASS_BACKWARD) {
+                    // Обратный пролёт - WRONG-событие без прогресса; его гасит
+                    // индикация, а не cooldown (иначе резкую поправку не видно).
+                    ev.gate = i;
+                    if (stored < max_out && out) out[stored++] = ev;
+                    break;
+                } else {
+                    break;   // next не пересечены: дальше не пропускаем
+                }
+            }
+        }
+    }
+    t.prev = pos;
+    return stored;
+}
+
 } // namespace
 
 bool gate_aperture(u8 mask, f32 u, f32 w, f32 half_w, f32 half_h) {
@@ -33,11 +90,16 @@ bool gate_aperture(u8 mask, f32 u, f32 w, f32 half_w, f32 half_h) {
         return aw <= limit;
     }
     case GATE_MASK_MULTI_RECT: {
-        // Ladder/tower/double: три прямоугольных проёма столбиком. Точная
-        // раскладка не кодируется в POD Gate, поэтому модель симметрична
-        // относительно Gate.p (центр полёта) - консервативная хит-зона.
+        // Ladder/tower/double: три прямоугольных проёма столбиком
+        // (emit_gate_ladder, structures.cpp). Шаг проёмов в раскладке
+        // считается от НОМИНАЛЬНОГО полуразмера класса (2·hh0+0.25), а сюда
+        // half_h приходит уже с запасом на винты (GATE_PASS_DRONE_MARGIN,
+        // gate_pass_segment) - компенсируем запас, иначе pitch маски 1.870
+        // против реальных 1.770 (A6-19-5). Центры симметричны Gate.p: POD
+        // Gate не хранит смещение раскладки; точная сверка центров - с 3b.
         if (au > half_w) return false;
-        const f32 step = ladder_step(half_h);
+        const f32 nominal = half_h - GATE_PASS_DRONE_MARGIN;
+        const f32 step = ladder_step(nominal > 0.0f ? nominal : half_h);
         return aw <= half_h ||
                std::fabs(aw - step) <= half_h ||
                std::fabs(aw - 2.0f * step) <= half_h;
@@ -103,46 +165,12 @@ void gate_pass_reset(GatePassTracker& t) {
 
 u32 gate_pass_update(GatePassTracker& t, const Gate* gates, const Vec3& pos,
                      f32 dt_s, GatePassEvent* out, u32 max_out) {
-    if (!(dt_s > 0.0f) || dt_s != dt_s) dt_s = 0.0f;
-    if (!t.prev_valid) {
-        t.prev = pos;
-        t.prev_valid = true;
-        return 0;
-    }
+    return gate_pass_scan(t, gates, pos, dt_s, out, max_out, false);
+}
 
-    for (u32 i = 0; i < t.gate_count; ++i) {
-        if (t.cooldown[i] > 0.0f)
-            t.cooldown[i] = (t.cooldown[i] > dt_s) ? t.cooldown[i] - dt_s : 0.0f;
-    }
-
-    u32 n = 0;
-    if (gates && t.gate_count > 0) {
-        // Телепорт/рестарт: сегмент длиннее правдоподобного - события не
-        // рождаются, только обновляем позицию (прогресс сбросит lap-слой).
-        const f32 seg = v3_len(v3_sub(pos, t.prev));
-        const f32 max_seg = (dt_s > 0.0f)
-            ? GATE_PASS_MAX_SPEED * dt_s + 1.0f : 1e30f;
-        if (seg <= max_seg) {
-            const u32 i = t.next;
-            GatePassEvent ev;
-            const u8 kind = gate_pass_segment(gates[i], t.prev, pos, ev);
-            if (kind == GATE_PASS_FORWARD && t.cooldown[i] <= 0.0f) {
-                ev.gate = i;
-                if (n < max_out && out) out[n++] = ev;
-                // Cooldown - только на проход вперёд (защита от двойного
-                // срабатывания при замыкании next).
-                t.cooldown[i] = GATE_PASS_COOLDOWN_S;
-                t.next = (t.next + 1u) % t.gate_count;
-            } else if (kind == GATE_PASS_BACKWARD) {
-                // Обратный пролёт - WRONG-событие без прогресса; его гасит
-                // индикация, а не cooldown (иначе резкую поправку не видно).
-                ev.gate = i;
-                if (n < max_out && out) out[n++] = ev;
-            }
-        }
-    }
-    t.prev = pos;
-    return n;
+u32 gate_pass_update_all(GatePassTracker& t, const Gate* gates, const Vec3& pos,
+                         f32 dt_s, GatePassEvent* out, u32 max_out) {
+    return gate_pass_scan(t, gates, pos, dt_s, out, max_out, true);
 }
 
 } // namespace fs

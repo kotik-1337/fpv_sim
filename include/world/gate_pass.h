@@ -24,7 +24,8 @@ constexpr f32 GATE_PASS_DRONE_MARGIN = 0.05f;
 constexpr f32 GATE_PASS_COOLDOWN_S = 0.25f;
 // Правдоподобная максимальная скорость для проверки телепорта, м/с.
 constexpr f32 GATE_PASS_MAX_SPEED = 80.0f;
-// Сколько событий отдаёт один шаг (на шаг пересекается не более одного ворот).
+// Сколько событий отдаёт один шаг при скане всего сегмента
+// (gate_pass_update_all); gate_pass_update по контракту - не более одного.
 constexpr u32 GATE_PASS_MAX_EVENTS = 4;
 
 enum GatePassKind : u8 {
@@ -69,7 +70,16 @@ void gate_pass_reset(GatePassTracker& t);
 // (forward/backward ожидаемых ворот) складываются в out (до max_out).
 // Возвращает число событий. Телепорт/рестарт (неправдоподобно длинный
 // сегмент) события не рождает - прогресс сбрасывает вызывающий слой.
+// Контракт зафиксирован тестами A6-19: за шаг проверяются только next.
 u32 gate_pass_update(GatePassTracker& t, const Gate* gates, const Vec3& pos,
                      f32 dt_s, GatePassEvent* out, u32 max_out);
+
+// A3-55: шаг со сканом всего swept-сегмента. Если за один шаг дрон пересёк
+// несколько ворот подряд, они обрабатываются в порядке трассы (не более
+// max_out событий). Цикл ограничен числом ворот и cooldown'ом каждого -
+// зацикливание невозможно. Используется лап-таймером: на лагах и высокой
+// скорости гейт-события иначе теряются.
+u32 gate_pass_update_all(GatePassTracker& t, const Gate* gates, const Vec3& pos,
+                         f32 dt_s, GatePassEvent* out, u32 max_out);
 
 } // namespace fs
