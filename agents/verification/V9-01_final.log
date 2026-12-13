@@ -1,0 +1,61 @@
+﻿hwnd=6293682 title="ACE FPV | DISARMED | FPS 66 | V 16.8 | ATT +0/+0/+0 | RPM    0    0 | FOV 95 TILT 0"
+KEY hudoff_tmp: before="ACE FPV | DISARMED | FPS 60 | V 16.8 | ATT +0/+0/+0 | RPM    0    0 | FOV 95 TILT 0"
+KEY hudoff_tmp: after ="ACE FPV | DISARMED | FPS 60 | V 16.8 | ATT +0/+0/+0 | RPM    0    0 | FOV 95 TILT 0"
+KEY hudon_tmp: before="ACE FPV | DISARMED | FPS 60 | V 16.8 | ATT +0/+0/+0 | RPM    0    0 | FOV 95 TILT 0"
+KEY hudon_tmp: after ="ACE FPV | DISARMED | FPS 60 | V 16.8 | ATT +0/+0/+0 | RPM    0    0 | FOV 95 TILT 0"
+KEY W: before="ACE FPV | DISARMED | FPS 60 | V 16.8 | ATT +0/+0/+0 | RPM    0    0 | FOV 95 TILT 0"
+KEY W: after ="ACE FPV | DISARMED | FPS 60 | V 16.8 | ATT +0/+0/+0 | RPM    0    0 | FOV 95 TILT 0"
+KEY A: before="ACE FPV | DISARMED | FPS 60 | V 16.8 | ATT +0/+0/+0 | RPM    0    0 | FOV 95 TILT 0"
+KEY A: after ="ACE FPV | DISARMED | FPS 60 | V 16.8 | ATT +0/+0/+0 | RPM    0    0 | FOV 95 TILT 0"
+KEY D: before="ACE FPV | DISARMED | FPS 60 | V 16.8 | ATT +0/+0/+0 | RPM    0    0 | FOV 95 TILT 0"
+KEY D: after ="ACE FPV | DISARMED | FPS 60 | V 16.8 | ATT +0/+0/+0 | RPM    0    0 | FOV 95 TILT 0"
+KEY S: before="ACE FPV | DISARMED | FPS 60 | V 16.8 | ATT +0/+0/+0 | RPM    0    0 | FOV 95 TILT 0"
+KEY S: after ="ACE FPV | DISARMED | FPS 60 | V 16.8 | ATT +0/+0/+0 | RPM    0    0 | FOV 95 TILT 0"
+KEY I: before="ACE FPV | DISARMED | FPS 60 | V 16.8 | ATT +0/+0/+0 | RPM    0    0 | FOV 95 TILT 0"
+KEY I: after ="ACE FPV | DISARMED | FPS 60 | V 16.8 | ATT +0/+0/+0 | RPM    0    0 | FOV 95 TILT 0"
+KEY K: before="ACE FPV | DISARMED | FPS 60 | V 16.8 | ATT +0/+0/+0 | RPM    0    0 | FOV 95 TILT 0"
+KEY K: after ="ACE FPV | DISARMED | FPS 60 | V 16.8 | ATT +0/+0/+0 | RPM    0    0 | FOV 95 TILT 0"
+KEY J: before="ACE FPV | DISARMED | FPS 60 | V 16.8 | ATT +0/+0/+0 | RPM    0    0 | FOV 95 TILT 0"
+KEY J: after ="ACE FPV | DISARMED | FPS 60 | V 16.8 | ATT +0/+0/+0 | RPM    0    0 | FOV 95 TILT 0"
+KEY L: before="ACE FPV | DISARMED | FPS 60 | V 16.8 | ATT +0/+0/+0 | RPM    0    0 | FOV 95 TILT 0"
+KEY L: after ="ACE FPV | DISARMED | FPS 60 | V 16.8 | ATT +0/+0/+0 | RPM    0    0 | FOV 95 TILT 0"
+KEY Q_old: before="ACE FPV | DISARMED | FPS 60 | V 16.8 | ATT +0/+0/+0 | RPM    0    0 | FOV 95 TILT 0"
+KEY Q_old: after ="ACE FPV | DISARMED | FPS 60 | V 16.8 | ATT +0/+0/+0 | RPM    0    0 | FOV 95 TILT 0"
+KEY E_old: before="ACE FPV | DISARMED | FPS 60 | V 16.8 | ATT +0/+0/+0 | RPM    0    0 | FOV 95 TILT 0"
+KEY E_old: after ="ACE FPV | DISARMED | FPS 60 | V 16.8 | ATT +0/+0/+0 | RPM    0    0 | FOV 95 TILT 0"
+KEY UP: before="ACE FPV | DISARMED | FPS 60 | V 16.8 | ATT +0/+0/+0 | RPM    0    0 | FOV 95 TILT 0"
+KEY UP: after ="ACE FPV | DISARMED | FPS 60 | V 16.8 | ATT +0/+0/+0 | RPM    0    0 | FOV 95 TILT 1"
+KEY DOWN: before="ACE FPV | DISARMED | FPS 60 | V 16.8 | ATT +0/+0/+0 | RPM    0    0 | FOV 95 TILT 1"
+KEY DOWN: after ="ACE FPV | DISARMED | FPS 60 | V 16.8 | ATT +0/+0/+0 | RPM    0    0 | FOV 95 TILT 0"
+KEY LEFT: before="ACE FPV | DISARMED | FPS 60 | V 16.8 | ATT +0/+0/+0 | RPM    0    0 | FOV 95 TILT 0"
+KEY LEFT: after ="ACE FPV | DISARMED | FPS 60 | V 16.8 | ATT +0/+0/+0 | RPM    0    0 | FOV 94 TILT 0"
+KEY RIGHT: before="ACE FPV | DISARMED | FPS 60 | V 16.8 | ATT +0/+0/+0 | RPM    0    0 | FOV 94 TILT 0"
+KEY RIGHT: after ="ACE FPV | DISARMED | FPS 60 | V 16.8 | ATT +0/+0/+0 | RPM    0    0 | FOV 95 TILT 0"
+final_title="ACE FPV | DISARMED | FPS 60 | V 16.8 | ATT +0/+0/+0 | RPM    0    0 | FOV 95 TILT 0"
+--- marker positions (centroid inside box interior; reference = HUD off) ---
+frame,LEFT_x,LEFT_y,LEFT_n,RIGHT_x,RIGHT_y,RIGHT_n
+idle_1,543,662 n=13 bbox=1x13,733,586 n=62 bbox=27x29
+hudon,543,662 n=13 bbox=1x13,733,586 n=62 bbox=27x29
+W,543,544 n=60 bbox=26x30,733,586 n=62 bbox=27x29
+S_pre,543,583 n=83 bbox=26x29,733,586 n=62 bbox=27x29
+S,543,662 n=13 bbox=1x13,733,586 n=62 bbox=27x29
+WS_W,543,519 n=80 bbox=25x30,733,586 n=62 bbox=27x29
+WS_WS,543,662 n=13 bbox=1x13,733,586 n=62 bbox=27x29
+A,468,662 n=13 bbox=1x13,733,586 n=62 bbox=27x29
+D,none,733,586 n=62 bbox=27x29
+I,543,662 n=13 bbox=1x13,733,503 n=65 bbox=25x16
+K,543,662 n=13 bbox=1x13,733,662 n=13 bbox=1x13
+J,543,662 n=13 bbox=1x13,660,586 n=47 bbox=14x29
+L,543,662 n=13 bbox=1x13,801,586 n=12 bbox=12x1
+Q_old,543,662 n=13 bbox=1x13,733,586 n=62 bbox=27x29
+E_old,543,662 n=13 bbox=1x13,733,586 n=62 bbox=27x29
+UP,543,662 n=13 bbox=1x13,733,586 n=62 bbox=27x29
+DOWN,543,662 n=13 bbox=1x13,733,586 n=62 bbox=27x29
+LEFT,543,662 n=13 bbox=1x13,733,586 n=62 bbox=27x29
+RIGHT,543,662 n=13 bbox=1x13,733,586 n=62 bbox=27x29
+--- flicker ---
+idle_1 vs idle_2: pct=0,002 mean=0,016 n=22
+idle_2 vs idle_3: pct=0,003 mean=0,036 n=28
+idle_1 vs hudon: pct=0,000 mean=0,001 n=0
+--- HUD on/off ---
+hudoff vs hudon: pct=3,390 mean=2,267 n=31244
