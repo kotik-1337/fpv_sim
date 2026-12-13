@@ -36,4 +36,4 @@
   `test_integration`, `test_yaw_inertia` зелёные).
 - WASM не проверялся: UI в этой волне не подключён к циклу/рендеру (A5-09/A3-08).
 - Коммит: `A5-08: ui: immediate-mode UI core with draw list`.
-- PR: создаётся через `gh pr create` после пуша ветки (см. финальный отчёт оркестратору).
+- PR: https://github.com/kotik-1337/fpv_sim/pull/5 (не мержить, решение за оркестратором).
