@@ -70,12 +70,14 @@ FS_GL_PROC(void, glTexImage2D, (GLenum, GLint, GLint, GLsizei, GLsizei, GLint,
 FS_GL_PROC(void, glDeleteTextures, (GLsizei, const GLuint*));
 FS_GL_PROC(void, glTexSubImage2D, (GLenum, GLint, GLint, GLint,
                                    GLsizei, GLsizei, GLenum, GLenum, const void*));
-FS_GL_PROC(GLuint, glGenFramebuffers, (GLsizei, GLuint*));
+// A3-09: glGenFramebuffers/glGenRenderbuffers возвращают void; неверный GLuint
+// в typedef ломал WASM (trap "function signature mismatch" в таблице функций).
+FS_GL_PROC(void, glGenFramebuffers, (GLsizei, GLuint*));
 FS_GL_PROC(void, glDeleteFramebuffers, (GLsizei, const GLuint*));
 FS_GL_PROC(void, glBindFramebuffer, (GLenum, GLuint));
 FS_GL_PROC(void, glFramebufferTexture2D, (GLenum, GLenum, GLenum, GLuint, GLint));
 FS_GL_PROC(GLenum, glCheckFramebufferStatus, (GLenum));
-FS_GL_PROC(GLuint, glGenRenderbuffers, (GLsizei, GLuint*));
+FS_GL_PROC(void, glGenRenderbuffers, (GLsizei, GLuint*));
 FS_GL_PROC(void, glBindRenderbuffer, (GLenum, GLuint));
 FS_GL_PROC(void, glRenderbufferStorage, (GLenum, GLenum, GLsizei, GLsizei));
 FS_GL_PROC(void, glFramebufferRenderbuffer, (GLenum, GLenum, GLenum, GLuint));
