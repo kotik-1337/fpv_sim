@@ -1,12 +1,14 @@
 #include "render/scene.h"
 #include "render/gfx.h"
 #include "render/camera.h"
+#include "world/lap.h"
 #include "world/texture_gen.h"
 #include "world/world_gen.h"
 #include "world/world_bake.h"
 #include "world/terrain.h"
 #include "core/constants.h"
 #include "core/math.h"
+#include "core/timer.h"
 #include "physics/params.h"
 
 namespace fs {
@@ -93,6 +95,8 @@ f32 clamp_or(f32 v, f32 lo, f32 hi, f32 def) {
 
 bool render_init(const Track& track) {
     g_count = 0;
+    // A3-06: ворота-триггеры lap timer (копия геометрии ворот, POD).
+    lap_init(track);
     const WorldBaked& baked = world_bake_result();
     // A3-20: мир [1]..[6] уже сгенерирован в sim_run. Признак мира: слой [1]
     // заполнил секторы Track и [6] отдал merged static mesh. Иначе — старый
@@ -255,6 +259,14 @@ Mat4 camera_view(Vec3 body_p, Quat body_q, const CameraSettings& s) {
 }
 
 void render_draw(const BodyState& s) {
+    // A3-06: время кадра для lap timer. render_draw вызывается ровно раз за
+    // кадр, поэтому интервал между вызовами = время кадра (без правок loop.cpp).
+    static u64 last_us = 0;
+    const u64 now_us = timer_now_us();
+    const f32 dt_s = last_us ? static_cast<f32>(now_us - last_us) * 1e-6f : 0.0f;
+    last_us = now_us;
+    lap_update(s.p, dt_s);
+
     gfx_clear();
     const CameraSettings cam = camera_settings();
     const Vec3 eye = v3_add(s.p, q_rotate(s.q, Vec3{cam.offset_x, cam.offset_y, cam.offset_z}));

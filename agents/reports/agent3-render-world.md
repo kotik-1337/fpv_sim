@@ -396,3 +396,52 @@ major change); большие грани с UV в метрах могут дав
 - Native: сборка exit 0, ctest 22/22; WASM: сборка exit 0, браузер без ошибок.
 - Ветка: `agent/agent3-render-world/A3-20-world-integration`.
 - PR: https://github.com/kotik-1337/fpv_sim/pull/26 (`gh.exe`, не мержить).
+
+## A3-22 (P0): lap timer (A3-06) + dynamic resolution (A3-03)
+
+Ветка: `agent/agent3-render-world/A3-22-lap-timer-dynres` (worktree `agent3d`, от `main` `57f6943`).
+Ограничение: `sim/loop.cpp` не трогается (только чтение), поэтому обе фичи
+интегрируются через рендер-слой (`scene.cpp`/`hud.cpp`) и собственные модули.
+
+### [PLAN]
+1. **A3-06 lap timer**
+   - `include/world/lap.h` + `src/world/lap.cpp`: POD-состояние и чистая логика
+     триггеров ворот. Ворота копируются из `Track` (100 шт., POD). Прохождение
+     ворот = смена знака локальной Y (нормаль плоскости, направление полёта:
+     `structures.cpp` X=ширина, Y=нормаль, Z=вверх) в пределах проёма архетипа
+     (`gate_archetype_spec`). Засчитываются только ожидаемые ворота
+     `next_gate` по порядку 0..N-1; цикл замыкается на старт/финиш gate[0]
+     (`GATE_FLAG_START_FINISH`). Время круга, лучший круг, сброс текущего круга
+     при телепорте (R/рестарт: смещение > 12 м за кадр), best сохраняется.
+   - `scene.cpp`: `lap_init(g_track)` в `render_init`; `lap_update(pos, dt)` каждый
+     кадр в `render_draw` (единственный доступный per-frame хук без loop.cpp).
+   - `hud.cpp`: строка `LAP xx.x S  BEST xx.x S` (в шрифте HUD только заглавные).
+   - `tests/test_lap.cpp`: правильный порядок даёт круг, неправильный/пропуск нет,
+     лучший круг обновляется только улучшением, сброс при телепорте.
+2. **A3-03 dynamic resolution**
+   - `include/render/dynres.h` + `src/render/dynres.cpp`: чистая логика
+     `scale 0.70…1.0` по времени кадра (§6.10): EMA времени кадра, уменьшение при
+     `> TARGET`, увеличение только после 2 с ниже `TARGET-2`, cooldown и
+     гистерезис мёртвой зоны → без дребезга. Уровни FBO кратны `RENDER_SCALE_STEP`.
+   - `include/render/gfx_ext.h`: служебные запросы GL-состояния (текущий FBO,
+     viewport) для внутренних проходов; `gfx_gl.cpp` их реализует.
+   - `scene.cpp`: сцена рисуется в FBO своего уровня (лениво, 4…7 уровней в
+     пределах расширенного трекинга gfx), затем fullscreen-апскейл в FBO
+     вызывающего слоя; при scale=1.0 — прежний прямой путь без накладных расходов.
+     HUD рисуется после post-прохода в полном разрешении (не меняется).
+   - Искусственная нагрузка и пин масштаба для замеров: env `ACE_LOAD_DRAWS`
+     (повторные draw статики) и `ACE_RENDER_SCALE` (0.7…1.0). Метрики FPS
+     до/после снять бенчем `--no-vsync --bench=N` и записать сюда.
+   - `tests/test_dynres.cpp`: нагрузка → 0.70 и не ниже; лёгкие кадры → подъём
+     после 2 с; чередование у порога не дёргает масштаб; clamp 0.70/1.0.
+
+### A3-06 [PROGRESS] lap timer
+- `include/world/lap.h`, `src/world/lap.cpp`: копия ворот из `Track`, ожидаемые
+  ворота по порядку, пересечение плоскости +Y внутри проёма (по архетипу), круг
+  0→1→…→N-1→0 (gate[0] = START/FINISH), лучшее время, сброс прогресса при
+  скачке позиции > 12 м (рестарт R; лучший круг сохраняется).
+- `src/render/scene.cpp`: `lap_init(track)` в `render_init`, `lap_update(s.p, dt)`
+  каждый кадр в `render_draw` (loop.cpp не трогается).
+- `src/render/hud.cpp`: `LAP xx.x S  BEST xx.x S` (шрифт HUD только заглавный).
+- `tests/test_lap.cpp`: порядок/пропуск/неверное направление/мимо проёма,
+  завершение круга, улучшение best, рестарт-телепорт, `lap_init`.
