@@ -506,4 +506,4 @@ ScriptProcessorNode. HUD в этой среде: `LAP 0.0 S BEST --.- S`, `RES 7
   `test_integration` зелёные).
 - WASM: `.\scripts\build_wasm.ps1` → exit 0; браузер без ошибок JS.
 - Ветка: `agent/agent3-render-world/A3-22-lap-timer-dynres`.
-- PR: TBD
+- PR: https://github.com/kotik-1337/fpv_sim/pull/41 (`gh.exe`, не мержить).
