@@ -17,6 +17,7 @@
 #include "world/texture_gen.h"
 #include "world/track.h"
 #include "world/terrain.h"
+#include "world/world_detmath.h"
 
 #include "core/math.h"
 #include "core/constants.h"
@@ -63,7 +64,9 @@ Quat quat_from_basis(Vec3 x, Vec3 y, Vec3 z) {
     return q_norm(q);
 }
 
-Quat yaw_quat(f32 yaw) { return q_axis_angle(Vec3{0.0f, 0.0f, 1.0f}, yaw); }
+// A3-21: только детерминированные sin/cos/atan (world_detmath.h), чтобы
+// геометрия структур была бит-в-бит одинаковой на Win/Linux/WASM.
+Quat yaw_quat(f32 yaw) { return det_yaw_quat(yaw); }
 
 // ── Базовые эмиттеры ──────────────────────────────────────────────────
 // Все грани обходятся CCW снаружи: builder считает нормаль из витка.
@@ -131,8 +134,9 @@ void emit_prism(WorldBuilder& b, Vec3 base, Quat q, f32 rx0, f32 ry0, f32 rx1, f
     for (u32 k = 0; k < sides; ++k) {
         const f32 a0 = STRUCT_TWO_PI * static_cast<f32>(k) / static_cast<f32>(sides);
         const f32 a1 = STRUCT_TWO_PI * static_cast<f32>(k + 1) / static_cast<f32>(sides);
-        const f32 c0 = std::cos(a0), s0 = std::sin(a0);
-        const f32 c1 = std::cos(a1), s1 = std::sin(a1);
+        f32 c0, s0, c1, s1;
+        det_sincos(a0, s0, c0);
+        det_sincos(a1, s1, c1);
         const Vec3 p00 = v3_add(base, q_rotate(q, Vec3{c0 * rx0, s0 * ry0, 0.0f}));
         const Vec3 p10 = v3_add(base, q_rotate(q, Vec3{c1 * rx0, s1 * ry0, 0.0f}));
         const Vec3 p01 = v3_add(base, q_rotate(q, Vec3{c0 * rx1, s0 * ry1, h}));
@@ -239,11 +243,16 @@ void emit_gate_ring(WorldBuilder& b, const Gate& g, const GateSpec& s, MaterialI
     for (u32 k = 0; k < sides; ++k) {
         const f32 a0 = STRUCT_TWO_PI * static_cast<f32>(k) / static_cast<f32>(sides);
         const f32 a1 = STRUCT_TWO_PI * static_cast<f32>(k + 1) / static_cast<f32>(sides);
-        const Vec3 p0 = gate_pt(f, std::cos(a0) * r, 0.0f, std::sin(a0) * r);
-        const Vec3 p1 = gate_pt(f, std::cos(a1) * r, 0.0f, std::sin(a1) * r);
+        f32 s0, c0, s1, c1;
+        det_sincos(a0, s0, c0);
+        det_sincos(a1, s1, c1);
+        const Vec3 p0 = gate_pt(f, c0 * r, 0.0f, s0 * r);
+        const Vec3 p1 = gate_pt(f, c1 * r, 0.0f, s1 * r);
         const f32 am = (a0 + a1) * 0.5f;
-        const Vec3 radial = v3_norm(v3_add(v3_scale(f.ex, std::cos(am)),
-                                          v3_scale(f.ez, std::sin(am))));
+        f32 sm, cm;
+        det_sincos(am, sm, cm);
+        const Vec3 radial = v3_norm(v3_add(v3_scale(f.ex, cm),
+                                          v3_scale(f.ez, sm)));
         const Vec3 seg = v3_norm(v3_sub(p1, p0));
         // X = сегмент, Y = радиальная ось, Z = нормаль ворот; X×Y = Z.
         const Quat q = quat_from_basis(seg, radial, f.ey);
@@ -275,11 +284,16 @@ void emit_gate_arch(WorldBuilder& b, const Gate& g, const GateSpec& s, MaterialI
     for (u32 k = 0; k < n; ++k) {
         const f32 a0 = STRUCT_PI * static_cast<f32>(k) / static_cast<f32>(n);
         const f32 a1 = STRUCT_PI * static_cast<f32>(k + 1) / static_cast<f32>(n);
-        const Vec3 p0 = gate_pt(f, std::cos(a0) * r, 0.0f, std::sin(a0) * r);
-        const Vec3 p1 = gate_pt(f, std::cos(a1) * r, 0.0f, std::sin(a1) * r);
+        f32 s0, c0, s1, c1;
+        det_sincos(a0, s0, c0);
+        det_sincos(a1, s1, c1);
+        const Vec3 p0 = gate_pt(f, c0 * r, 0.0f, s0 * r);
+        const Vec3 p1 = gate_pt(f, c1 * r, 0.0f, s1 * r);
         const f32 am = (a0 + a1) * 0.5f;
-        const Vec3 radial = v3_norm(v3_add(v3_scale(f.ex, std::cos(am)),
-                                          v3_scale(f.ez, std::sin(am))));
+        f32 sm, cm;
+        det_sincos(am, sm, cm);
+        const Vec3 radial = v3_norm(v3_add(v3_scale(f.ex, cm),
+                                          v3_scale(f.ez, sm)));
         const Vec3 seg = v3_norm(v3_sub(p1, p0));
         const Quat q = quat_from_basis(seg, radial, f.ey);
         const f32 seg_half = v3_len(v3_sub(p1, p0)) * 0.5f;
@@ -345,7 +359,9 @@ void track_points_init(PlaceCtx& c) {
         if (!track_layout_at(u, p, tan)) {
             // Слой [1] не отработал: запасное кольцо, чтобы мир не был пустым.
             const f32 a = STRUCT_TWO_PI * u;
-            p = Vec3{42.0f * std::cos(a), 42.0f * std::sin(a), 1.5f};
+            f32 sa, ca;
+            det_sincos(a, sa, ca);
+            p = Vec3{42.0f * ca, 42.0f * sa, 1.5f};
         }
         c.pts[i] = p;
     }
@@ -471,7 +487,7 @@ bool make_obstacle(u16 arch, Vec3 ground, Vec3 nearest, Rng32& rng, Obstacle& o)
     o.id = 0;
 
     const Vec3 to_track = v3_norm(Vec3{nearest.x - ground.x, nearest.y - ground.y, 0.0f});
-    const f32 face_yaw = (v3_len2(to_track) > 1e-6f) ? std::atan2(to_track.y, to_track.x)
+    const f32 face_yaw = (v3_len2(to_track) > 1e-6f) ? det_atan2(to_track.y, to_track.x)
                                                      : 0.0f;
 
     switch (arch) {
@@ -516,8 +532,12 @@ bool make_obstacle(u16 arch, Vec3 ground, Vec3 nearest, Rng32& rng, Obstacle& o)
         case OBS_ARCH_SLAB: {
             const f32 sx = rng.range(1.2f, 2.4f), sy = rng.range(0.15f, 0.3f);
             const f32 sz = rng.range(0.8f, 1.5f);
-            o.q = q_mul(yaw_quat(rng.range(0.0f, STRUCT_TWO_PI)),
-                        q_axis_angle(Vec3{1.0f, 0.0f, 0.0f}, rng.range(0.35f, 0.6f)));
+            // A3-21: порядок вызовов rng фиксирован отдельными операторами:
+            // порядок вычисления аргументов функции в C++ не определён
+            // (GCC и Clang дают разные миры при двух rng в одном выражении).
+            const f32 yaw = rng.range(0.0f, STRUCT_TWO_PI);
+            const f32 tilt = rng.range(0.35f, 0.6f);
+            o.q = q_mul(yaw_quat(yaw), det_axis_angle(Vec3{1.0f, 0.0f, 0.0f}, tilt));
             o.half = Vec3{sx, sy, sz};
             o.p = Vec3{ground.x, ground.y, ground.z + sz * 1.1f};
         } break;
@@ -779,7 +799,9 @@ void place_obstacles(WorldBuilder& b, Rng32& rng, Track& track) {
                          track.obs_count < OBSTACLE_COUNT; ++attempt) {
         const f32 a = rng.range(0.0f, STRUCT_TWO_PI);
         const f32 r = std::sqrt(rng.next_f32()) * lim;
-        try_place_obstacle(b, rng, track, pc, std::cos(a) * r, std::sin(a) * r, 0.85f);
+        f32 sa, ca;
+        det_sincos(a, sa, ca);
+        try_place_obstacle(b, rng, track, pc, ca * r, sa * r, 0.85f);
     }
 }
 
@@ -845,7 +867,7 @@ void collect_decorations(DecorItem* items, u32& n, u32* per_sector, Rng32& rng,
         const u32 sec = sector_at(track, p.x, p.y);
         DecorItem it;
         it.p = Vec3{p.x, p.y, world_height_at(p.x, p.y)};
-        it.q = yaw_quat(std::atan2(tan.y, tan.x));
+        it.q = yaw_quat(det_atan2(tan.y, tan.x));
         it.kind = 2; it.shape = DECOR_SHAPE_PYLON; it.palette = static_cast<u16>(sec);
         it.aux = 0; it.a = rng.range(0.0f, 1.0f); it.b = 0.0f;
         decor_push(items, n, per_sector, sec, it);
@@ -877,8 +899,10 @@ void collect_decorations(DecorItem* items, u32& n, u32* per_sector, Rng32& rng,
         Vec3 p0, t0, p1, t1;
         if (!track_layout_at(t, p0, t0)) continue;
         if (!track_layout_at(t + 1.0f / 64.0f, p1, t1)) continue;
-        const f32 ang = std::acos(clampf(v3_dot(t0, t1), -1.0f, 1.0f));
-        if (ang < 0.30f) continue;
+        // Поворот > 0.30 рад: cos монотонно убывает, порог сравниваем по dot
+        // (без acos): dot < cos(0.30) ⇔ угол > 0.30.
+        const f32 dot = clampf(v3_dot(t0, t1), -1.0f, 1.0f);
+        if (dot > 0.95533645f) continue;   // cos(0.30) = 0.9553365
         if (last_t >= 0.0f && t - last_t < 0.10f) continue;
         last_t = t;
         Vec3 right = v3_cross(t0, Vec3{0.0f, 0.0f, 1.0f});
@@ -890,7 +914,7 @@ void collect_decorations(DecorItem* items, u32& n, u32* per_sector, Rng32& rng,
         const u32 sec = sector_at(track, p.x, p.y);
         DecorItem it;
         it.p = Vec3{p.x, p.y, world_height_at(p.x, p.y)};
-        it.q = yaw_quat(std::atan2(-t0.y, -t0.x));   // лицом к налетающему
+        it.q = yaw_quat(det_atan2(-t0.y, -t0.x));   // лицом к налетающему
         it.kind = 2; it.shape = DECOR_SHAPE_CHEVRON; it.palette = static_cast<u16>(sec);
         it.aux = 0; it.a = side; it.b = 0.0f;
         if (decor_push(items, n, per_sector, sec, it)) ++chevrons;
@@ -903,7 +927,7 @@ void collect_decorations(DecorItem* items, u32& n, u32* per_sector, Rng32& rng,
             const u32 sec = sector_at(track, sp.x, sp.y);
             DecorItem it;
             it.p = Vec3{sp.x, sp.y, world_height_at(sp.x, sp.y)};
-            it.q = yaw_quat(std::atan2(stan.y, stan.x));
+            it.q = yaw_quat(det_atan2(stan.y, stan.x));
             it.kind = 2; it.shape = DECOR_SHAPE_START; it.palette = static_cast<u16>(sec);
             it.aux = 0; it.a = 0.0f; it.b = 0.0f;
             decor_push(items, n, per_sector, sec, it);
@@ -913,7 +937,7 @@ void collect_decorations(DecorItem* items, u32& n, u32* per_sector, Rng32& rng,
             const u32 sec = sector_at(track, lp.x, lp.y);
             DecorItem it;
             it.p = Vec3{lp.x, lp.y, world_height_at(lp.x, lp.y)};
-            it.q = yaw_quat(std::atan2(ltan.y, ltan.x));
+            it.q = yaw_quat(det_atan2(ltan.y, ltan.x));
             it.kind = 2; it.shape = DECOR_SHAPE_STRIPE; it.palette = static_cast<u16>(sec);
             it.aux = 0; it.a = 0.0f; it.b = 0.0f;
             decor_push(items, n, per_sector, sec, it);
@@ -951,7 +975,7 @@ void collect_decorations(DecorItem* items, u32& n, u32* per_sector, Rng32& rng,
         const u32 sec = sector_at(track, p.x, p.y);
         DecorItem it;
         it.p = Vec3{p.x, p.y, world_height_at(p.x, p.y)};
-        it.q = yaw_quat(std::atan2(tan.y, tan.x));
+        it.q = yaw_quat(det_atan2(tan.y, tan.x));
         it.kind = 1; it.shape = DECOR_SHAPE_POST; it.palette = static_cast<u16>(sec);
         it.aux = 0; it.a = rng.range(1.0f, 1.6f); it.b = 0.0f;
         decor_push(items, n, per_sector, sec, it);

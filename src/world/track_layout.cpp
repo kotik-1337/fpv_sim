@@ -14,6 +14,7 @@
 // окружности.
 #include "world/track.h"
 #include "world/world_gen.h"
+#include "world/world_detmath.h"
 #include "core/math.h"
 #include "core/rng.h"
 #include "core/constants.h"
@@ -173,23 +174,24 @@ void grammar_init(Rng32& rng, Grammar& g) {
 
 // Радиальное смещение сектора: 0 на границах (непрерывность стыков).
 f32 sector_radial(u32 role, f32 u, const Grammar& g) {
-    const f32 bump = sinf(PI * u);
+    // A3-21: детерминированные sin/cos вместо libm (бит-в-бит Win/Linux/WASM).
+    const f32 bump = det_sin(PI * u);
     switch (role) {
         case SEC_START:     return -2.5f * bump;
         case SEC_SWEEPER:   return g.sweeper_amp * bump;
-        case SEC_CHICANE:   return g.chicane_amp * sinf(6.0f * PI * u);  // 3 S-поворота
-        case SEC_ELEVATION: return 2.0f * sinf(2.0f * PI * u);
+        case SEC_CHICANE:   return g.chicane_amp * det_sin(6.0f * PI * u);  // 3 S-поворота
+        case SEC_ELEVATION: return 2.0f * det_sin(2.0f * PI * u);
         default:            return 0.0f;
     }
 }
 
 // Высотное смещение сектора: 0 на границах.
 f32 sector_height(u32 role, f32 u, const Grammar& g) {
-    const f32 bump = sinf(PI * u);
+    const f32 bump = det_sin(PI * u);
     switch (role) {
         case SEC_START:     return -0.3f * bump;
         case SEC_SWEEPER:   return 0.5f * bump;
-        case SEC_CHICANE:   return 0.6f * sinf(4.0f * PI * u);
+        case SEC_CHICANE:   return 0.6f * det_sin(4.0f * PI * u);
         case SEC_ELEVATION: return g.elev_amp * bump;
         default:            return 0.0f;
     }
@@ -203,13 +205,15 @@ u32 build_control_points(const Grammar& g, f32 amp_scale, Vec3* pts) {
             const f32 u = static_cast<f32>(j) / static_cast<f32>(LAYOUT_CTRL_PER_SECTOR);
             const f32 theta = angle + g.span[sec] * u;
             const f32 carrier =
-                g.carrier_amp * sinf(static_cast<f32>(g.carrier_k) * theta + g.carrier_phase);
+                g.carrier_amp * det_sin(static_cast<f32>(g.carrier_k) * theta + g.carrier_phase);
             f32 r = LAYOUT_BASE_R + amp_scale * (carrier + sector_radial(sec, u, g));
             r = clampf(r, LAYOUT_MIN_R, LAYOUT_MAX_R);
-            f32 z = 1.4f + g.z_amp * sinf(static_cast<f32>(g.z_k) * theta + g.z_phase)
+            f32 z = 1.4f + g.z_amp * det_sin(static_cast<f32>(g.z_k) * theta + g.z_phase)
                     + amp_scale * sector_height(sec, u, g);
             if (z < 0.5f) z = 0.5f;
-            pts[n++] = Vec3{r * cosf(theta), r * sinf(theta), z};
+            f32 st, ct;
+            det_sincos(theta, st, ct);
+            pts[n++] = Vec3{r * ct, r * st, z};
         }
         angle += g.span[sec];
     }
@@ -261,10 +265,10 @@ bool build_samples(const Vec3* pts, u32 n, PathBuild& out) {
     }
 
     // Раскрученный полярный угол.
-    f32 prev = atan2f(out.p[0].y, out.p[0].x);
+    f32 prev = det_atan2(out.p[0].y, out.p[0].x);
     out.angle[0] = prev;
     for (u32 i = 1; i < LAYOUT_SAMPLES; ++i) {
-        const f32 a = atan2f(out.p[i].y, out.p[i].x);
+        const f32 a = det_atan2(out.p[i].y, out.p[i].x);
         f32 d = a - prev;
         while (d > PI) d -= 2.0f * PI;
         while (d <= -PI) d += 2.0f * PI;

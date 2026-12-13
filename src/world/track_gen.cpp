@@ -3,6 +3,7 @@
 #include "core/rng.h"
 #include "core/math.h"
 #include "core/constants.h"
+#include "world/world_detmath.h"
 
 namespace fs {
 
@@ -42,14 +43,18 @@ bool track_generate(u32 seed, Track& out) {
     const f32 step = 2.0f * PI / static_cast<f32>(n);
     for (u32 i = 0; i < n; ++i) {
         const f32 a = i * step;
-        const f32 radius = 42.0f + 9.0f * sinf(3.0f * a + (seed & 0xFF) * 0.01f);
-        const f32 height = 2.5f + 2.0f * sinf(5.0f * a);
-        out.gate[i].p = {radius * cosf(a), radius * sinf(a), height};
+        const f32 radius = 42.0f + 9.0f * det_sin(3.0f * a + (seed & 0xFF) * 0.01f);
+        const f32 height = 2.5f + 2.0f * det_sin(5.0f * a);
+        f32 sa, ca;
+        det_sincos(a, sa, ca);
+        out.gate[i].p = {radius * ca, radius * sa, height};
         const f32 an = a + step;
-        const f32 rn = 42.0f + 9.0f * sinf(3.0f * an + (seed & 0xFF) * 0.01f);
-        const Vec3 next = {rn * cosf(an), rn * sinf(an), height};
+        const f32 rn = 42.0f + 9.0f * det_sin(3.0f * an + (seed & 0xFF) * 0.01f);
+        f32 san, can;
+        det_sincos(an, san, can);
+        const Vec3 next = {rn * can, rn * san, height};
         const Vec3 dir = v3_norm(v3_sub(next, out.gate[i].p));
-        out.gate[i].q = q_axis_angle(Vec3{0,0,1}, atan2f(dir.y, dir.x));
+        out.gate[i].q = det_yaw_quat(det_atan2(dir.y, dir.x));
         out.gate[i].type = static_cast<u16>(i % 4);
         out.gate[i].flags = 0;
     }
@@ -59,11 +64,13 @@ bool track_generate(u32 seed, Track& out) {
     for (u32 tries = 0; tries < OBSTACLE_COUNT * 12 && out.obs_count < OBSTACLE_COUNT; ++tries) {
         const f32 a = rng.range(0.0f, 2.0f * PI);
         const f32 r = rng.range(8.0f, out.arena_radius);
-        const Vec3 p = {r * cosf(a), r * sinf(a), 0.0f};
+        f32 sa, ca;
+        det_sincos(a, sa, ca);
+        const Vec3 p = {r * ca, r * sa, 0.0f};
         if (too_close(p, out, 3.0f, OBSTACLE_MIN_DIST)) continue;
         Obstacle& o = out.obs[out.obs_count++];
         o.p = {p.x, p.y, rng.range(0.8f, 2.5f)};
-        o.q = q_axis_angle(Vec3{0,0,1}, rng.range(0.0f, 2.0f * PI));
+        o.q = det_yaw_quat(rng.range(0.0f, 2.0f * PI));
         o.half = {rng.range(0.4f, 1.8f), rng.range(0.4f, 1.8f), o.p.z};
         o.type = static_cast<u16>(rng.range_i(0, 3));
         o.id = out.obs_count;
