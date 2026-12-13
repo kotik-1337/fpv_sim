@@ -81,3 +81,30 @@ PR: [#14](https://github.com/kotik-1337/fpv_sim/pull/14) (OPEN, не мержи�
 - Изменённые файлы: `FPV_SIM_TECH_SPEC.md`, `HANDOFF.md`, `README.md`, `IMPLEMENTATION_LOG.md`, `FEATURE_BACKLOG.md`, `docs/features/*` (7 обновлено + `world-generation.md` новый), `agents/*` (обновлены README/ASSIGNMENTS и пулы; добавлен `agent9_verifier.md`), `BLOCKED.md`, `PROPOSALS.md`, `audit/2026-12-13_01-18-10/report.md` (маркер «исторический снимок»).
 - Находки A7: 37 закрыто полностью, 3 частично (122, 129, 133) из 40.
 - Только `.md`; C++/CMake не тронуты. PR #14.
+
+---
+
+## A8-14: parity рейтов и BF-style Rates UI в бэклог (2026-12-13)
+
+Ветка: `agent/agent8-features/A8-14-rates-ui-backlog` (worktree `fa97b6/agent3e`, от origin/main `17ddd42`).
+
+### [PLAN]
+
+1. Перечитать после A8-13: `FEATURE_BACKLOG.md`, `docs/features/pid-rates-tuning.md`, `docs/features/ui-mouse.md`, ТЗ §2.2/§6.6/§6.12, `src/fc/rc_curves.cpp`, `include/fc/rc_curves.h`, `src/fc/fc_config.cpp`, `tests/test_fc.cpp`.
+2. Проверить свободность ID grep'ом по всему репозиторию.
+3. Расширить A5-13 ссылками, добавить в A9-04 строки A2-13, A2-14, A5-18, A5-19, A6-17 с DoD/владельцами/приоритетами.
+4. Обновить спеку `docs/features/pid-rates-tuning.md` (объём, DoD, метрики, зависимости) и историю изменений бэклога.
+
+### [PROGRESS]
+
+- Занятые ID: A6-16 уже используется проверкой рантайм-пути ввода (A4-12) в `tests/test_input.cpp` и отчёте A6, поэтому по правилу A7-124 выдан новый A6-17; A2-13, A2-14, A5-18, A5-19 свободны (grep: 0 совпадений).
+- Наблюдение для A2-13: при expo=0 текущая `fc_actual_rate_dps()` линейна от 0 до max (в `test_fc` проверено только 3 точки); точные BF golden-значения на сетке и единицы expo (BF 0…100 против нашего 0…1) должен подтвердить A2 численно.
+- `FEATURE_BACKLOG.md`: A9-04 поднят до P1 parity / P2 UI, добавлена очередность; A5-13 дополнен ссылками на A5-18/A5-19; новые ID A2-13 (P1), A2-14, A5-18, A5-19, A6-17 (P2) с DoD, владельцами и зависимостями; строка истории A8-14; стадия проекта обновлена на main `17ddd42`.
+- `docs/features/pid-rates-tuning.md`: обновлены статус, список ID, объём, DoD, метрики (отклонение от BF < 1%) и порядок зависимостей (A5-15 → A5-18 → A5-19/A6-17; A2-13/A2-14 параллельно).
+
+### [DONE]
+
+- Добавленные ID: A2-13 (A2, P1) · A2-14 (A2, P2) · A5-18 (A5, P2) · A5-19 (A5, P2) · A6-17 (A6, P2); A5-13 расширен, новых дублей нет.
+- Изменённые файлы: `FEATURE_BACKLOG.md`, `docs/features/pid-rates-tuning.md`, `agents/reports/agent8-features.md`.
+- Ветка: `agent/agent8-features/A8-14-rates-ui-backlog`; PR: см. ниже.
+- PR: будет указан после `gh pr create` (ветка пуш-нута).

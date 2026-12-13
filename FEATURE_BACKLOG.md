@@ -3,7 +3,7 @@
 **Проект:** ACE FPV Simulator · **Дата:** 2026-12-13 · **Владелец:** Agent 8 (Features)
 **Живой реестр статусов, приоритетов и гейтов.** Иерархия источников: код + тесты → этот файл → `FPV_SIM_TECH_SPEC.md` → `HANDOFF.md` → `agents/reports/*` / `audit/*`.
 
-## Стадия проекта (на 2026-12-13, main `85916a6`)
+## Стадия проекта (на 2026-12-13, main `17ddd42`)
 
 **Поздний PHASE 0 (MVP формально не принят) + параллельно разрешённые пользователем пост-MVP эпики A9-xx; гейт L-17 остаётся для TASK-17…20 и требует явного подтверждения пользователя.**
 
@@ -152,14 +152,21 @@ WIP-лимит: ≤ 4 строк одновременно.
 | A5-11 | A9-03 | FEAT | P9-postMVP | NEXT | P2 | A5 | калибровка в профиль `include/config/drone_profile.h` | — | A5-10 |
 | A6-11 | A9-03 | TEST | P9-postMVP | NEXT | P2 | A6 | `test_hid_latency` p99 ≤ 3 мс задокументирован; WebHID fallback | — | A4-05 |
 
-#### A9-04 (P3) — рейты и PID через UI
+#### A9-04 (P1 parity / P2 UI) — рейты и PID через UI
+
+> **Очередность:** калибровка пульта (A5-15) → BF-style экран Rates (A5-18) → persistence и тесты (A5-19, A6-17). Parity рейтов (A2-13) и API применения (A2-14) идут параллельно и от UI не зависят. A6-16 занят проверкой рантайм-пути ввода (A4-12), поэтому тесты рейтов = A6-17 (правило A7-124: ID не переиспользуется).
 
 | ID | Parent | Type | Phase | Status | Prio | Owner | DoD | Evidence | Blocked by |
 |---|---|---|---|---|---|---|---|---|---|
+| A2-13 | A9-04 | TEST | P9-postMVP | NEXT | P1 | A2 | parity `fc_actual_rate_dps()` с BF 4.5 `applyActualRates()` (Actual: center 70°/с, max 670°/с при rcRate=7/rate=67/expo=0) и дефолтами типов Betaflight/Quick, если реализованы; сетка −1…+1 (21 точка × 3 оси), допуск < 1% (< 0.5°/с в центре); golden-значения в `test_fc`/`test_rates`; расхождение > допуска → фикс `src/fc/rc_curves.cpp` + README/HANDOFF, совпадение → цифры в IMPLEMENTATION_LOG | — (`tests/test_fc.cpp::test_rc_curves`) | — (очередь A2: после A2-09) |
+| A2-14 | A9-04 | FEAT | P9-postMVP | NEXT | P2 | A2 | безопасное применение рейтов на лету (`fc_set_rates()` или расширение `fc_set_pid`): фильтры/I-term не реинициализируются, скачок угловой скорости ≤ 5%, тест | `test_rates` | — (по аналогии с A2-10) |
 | A5-12 | A9-04 | FEAT | P9-postMVP | NEXT | P3 | A5 | UI «PID Tuning» P/I/D/FF R/P/Y, Apply/Reset/Autotune; применяется на лету | — | A5-14 |
-| A5-13 | A9-04 | FEAT | P9-postMVP | NEXT | P3 | A5 | UI «Rates»: type, center/max °/с, expo, transition; кривая перестраивается | — | A5-14 |
+| A5-13 | A9-04 | FEAT | P9-postMVP | NEXT | P3 | A5 | UI «Rates»: type, center/max °/с, expo, transition; кривая перестраивается. Базовая версия; BF-style экран → A5-18, persistence/сброс → A5-19 | — | A5-14 |
+| A5-18 | A9-04 | FEAT | P9-postMVP | NEXT | P2 | A5 | экран «Rates» как в BF Configurator: Rates type (Actual/Betaflight/Quick), RC Rate, Super Rate, Expo R/P/Y, Throttle MID/EXPO, live °/с и график кривой (draw list), Apply/Reset; курсор/фокус/clamp; значения меняют поведение дрона сразу | скриншот native+WASM | A5-14, A5-15 |
+| A5-19 | A9-04 | FEAT | P9-postMVP | NEXT | P2 | A5 | persistence рейтов (вместе с A5-11) + «сброс к BF-дефолтам»; применение через `fc_set_pid`/`fc_set_rates` | скриншот native+WASM | A5-18, A5-11, A2-14 |
 | A2-10 | A9-04 | FEAT | P9-postMVP | NEXT | P3 | A2 | плавное применение конфига без разрыва continuous state | — | A5-12 |
 | A6-12 | A9-04 | TEST | P9-postMVP | NEXT | P3 | A6 | регрессия `test_bounce`/`test_dynamic`/`test_yaw_inertia` после Apply | — | A2-10 |
+| A6-17 | A9-04 | TEST | P9-postMVP | NEXT | P2 | A6 | тесты UI-логики рейтов: редактирование, clamp, round-trip после сохранения, регрессия `test_bounce`/`test_dynamic`/`test_yaw_inertia` после Apply | зелёные ctest | A5-18, A5-19 |
 | A8-10 | A9-04 | DOC | P9-postMVP | NEXT | P3 | A8 | default values и acceptable ranges в бэклоге | — | A5-12 |
 
 #### A9-05 (P1/P2) — полноценный UI и калибровка пульта
@@ -340,6 +347,7 @@ WIP-лимит: ≤ 4 строк одновременно.
 | 2026-12-13 | A8-11 (PR #7): добавлен эпик A9-05 (полный UI + калибровка). |
 | 2026-12-13 | A8-12 (PR #8): добавлен эпик A9-06 (камера FOV/tilt). |
 | 2026-12-13 | A8-13: реструктуризация по A7-100…A7-135; A2-01/A2-08/A2-11/A3-09…A3-13/A4-08/A5-08/A6-09 → DONE; A9-01 → PARTIAL; добавлен эпик A9-07 (генерация мира). |
+| 2026-12-13 | A8-14: A9-04 расширен и поднят до P1/P2 — parity рейтов (A2-13), безопасное применение (A2-14), BF-style экран Rates (A5-18), persistence/сброс (A5-19), тесты UI-логики (A6-17); A5-13 дополнен ссылками на A5-18/A5-19; A6-16 занят (A4-12) → A6-17. |
 
 ---
 
