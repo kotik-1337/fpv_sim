@@ -95,7 +95,8 @@
 - Сборка: `.\scripts\build_native.ps1` → exit 0; ctest **36/36 passed** (`test_radio_qa` 0.08 с).
   Обязательные регрессии `test_bounce`, `test_dynamic`, `test_integration`, `test_physics` зелёные.
 - Ветка: `agent/agent6-qa/A6-21-radio-tests`; коммит `A6-21: qa: independent radio pipeline tests`.
-- PR: создаётся после push через `C:\Program Files\GitHub CLI\gh.exe`; не мержится.
+- PR: [#56](https://github.com/kotik-1337/fpv_sim/pull/56) `A6-21: qa: independent radio pipeline tests`
+  (создан через `gh.exe`, не смержен).
 
 ## A6-15: приёмочные тесты процедурного мира (A9-07)
 
