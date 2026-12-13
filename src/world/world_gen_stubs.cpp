@@ -9,16 +9,6 @@
 
 namespace fs {
 
-// [3] Структуры: ворота/препятствия (3b).
-void world_gen_structures(WorldBuilder& b, Rng32& rng, Track& track) {
-    (void)b; (void)rng; (void)track;
-}
-
-// [4] Декорации (3b).
-void world_gen_decorations(WorldBuilder& b, Rng32& rng, const Track& track) {
-    (void)b; (void)rng; (void)track;
-}
-
 // [5] Texture atlas (3e) реализован в src/world/texture_gen.cpp.
 
 // [6] Запекание VBO и коллизий (3f).
