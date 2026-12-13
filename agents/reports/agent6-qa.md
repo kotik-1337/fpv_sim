@@ -316,4 +316,5 @@ poll-проверки: `tests/test_input.cpp:97 frozen_ok`, `:99 moved`, `:122 u
   `test_ground_effect`, `test_ground_penetration`, `test_rates`, `test_world`,
   `test_spawn` зелёные.
 - Ветка: `agent/agent6-qa/A6-18-render-physics-regression`; коммит
-  `A6-18: qa: independent regression of merged render/physics/world`; PR — см. ниже.
+  `A6-18: qa: independent regression of merged render/physics/world`; PR:
+  [#36](https://github.com/kotik-1337/fpv_sim/pull/36) (создан через `gh.exe`, не смержен).
