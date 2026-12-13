@@ -74,5 +74,6 @@
   пункта `GATE SOUND` не приложен. Пункт покрыт `test_ui` (фокус-порядок
   сдвинут на новый пункт) и `test_audio` (цикл режимов NONE→SWOOSH→PING).
 - Ветка `agent/agent5-audio-ui/A5-23-24-gate-feedback`, коммиты `25c1d7c`
-  (A5-23) и `dc7e1f1` (A5-24).
+  (A5-23), `dc7e1f1` (A5-24), `dae0b05` (отчёт).
+- **PR:** https://github.com/kotik-1337/fpv_sim/pull/60 (не мержится этим агентом).
 
