@@ -44,7 +44,11 @@ function Force-Foreground([IntPtr]$hWnd) {
 $outDir = Split-Path -Parent $Out
 if ($outDir -and -not (Test-Path $outDir)) { New-Item -ItemType Directory -Force -Path $outDir | Out-Null }
 
-$proc = Start-Process -FilePath (Resolve-Path $Exe) -ArgumentList $AppArgs -PassThru
+if ($AppArgs -and $AppArgs.Count -gt 0) {
+    $proc = Start-Process -FilePath (Resolve-Path $Exe) -ArgumentList $AppArgs -PassThru
+} else {
+    $proc = Start-Process -FilePath (Resolve-Path $Exe) -PassThru
+}
 Start-Sleep -Seconds $WaitSec
 $proc.Refresh()
 $hwnd = $proc.MainWindowHandle
