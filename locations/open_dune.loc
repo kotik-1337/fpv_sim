@@ -13,7 +13,7 @@ location "Dune Basin" {
 
   # Именованные объёмы: всё размещение привязано к зонам, не к шуму.
   zone basin { circle 0 0 70 floor 0 ceiling 30 theme desert }
-  zone start { circle 0 0 10 floor 0 ceiling 30 tag spawn }
+  zone start { circle 0 0 10 floor 0 ceiling 30 tag spawn overlap 1 }
 
   # Правила пропсов: kit + count + place + zone. Никаких «просто кубов».
   rule rocks   { kit rock_cluster count 40 place ridge zone basin clearance 4.0 }
@@ -35,5 +35,5 @@ location "Dune Basin" {
     gate dive   { at 140 height 5.0 size 2.4 2.2 angle 30 anchor mesa_a }
   }
 
-  constraints { corridor_clear 2.0 gate_clear 4.0 max_verts 180000 max_gates 36 }
+  constraints { corridor_clear 2.0 gate_clear 4.0 max_verts 180000 max_gates 36 track_length 420 }
 }
