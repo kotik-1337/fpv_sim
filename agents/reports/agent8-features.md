@@ -141,3 +141,42 @@ PR: [#14](https://github.com/kotik-1337/fpv_sim/pull/14) (OPEN, не мержи�
 - Только `.md`; C++/CMake не тронуты.
 - Ветка: `agent/agent8-features/A8-15-world-locations`; PR: см. ниже.
 - PR: [#42](https://github.com/kotik-1337/fpv_sim/pull/42) (OPEN, не мержится мной).
+
+---
+
+## A8-16: `.loc` DSL guide для агентов и разработчиков (2026-12-13)
+
+Ветка: `agent/agent8-features/A8-16-dsl-guide` (worktree `fa97b6/agent3e`, от origin/main `6cfadd3`, DSL уже слит).
+
+### [PLAN]
+
+1. Прочитать `include/world/loc_dsl.h`, `src/world/loc_dsl.cpp` (грамматика, диапазоны, дефолты, коды ошибок), `locations/*.loc`, `docs/features/world-locations.md`, `FEATURE_BACKLOG.md` (A8-16, эпик A9-09), ресерч A7-11 §8.
+2. Написать `docs/locations/loc-dsl-guide.md`: лексика, грамматика v1, справочник всех блоков/полей (тип/диапазон/дефолт/обязательность/влияние), каталог ворот и китов, дефолты архетипов, построчный разбор 4 примеров, рецепты open/parking/stadium, правила красоты, каталог `LocErrorCode`, lint, ограничения схемы 1, workflow и чек-лист, шаги для ИИ-агента с шаблоном.
+3. Связать гайд со спекой эпика (`docs/features/world-locations.md`) и Приложением K ТЗ; ТЗ не переписывать.
+4. Только `.md`; коммит `A8-16: docs: .loc DSL guide for agents`, push, PR через `gh.exe`, не мержить.
+
+### [PROGRESS]
+
+- Прочитаны парсер/валидатор/линтер (`loc_dsl.h/.cpp`, 1913 строк), 4 примера `locations/*.loc`, `world-locations.md`, бэклог, ресерч §8, `test_loc_dsl.cpp`.
+- Сверены фактические диапазоны, дефолты архетипов и коды ошибок по коду, а не по ресерчу: ресерч описывает намерение, код — фактическое поведение.
+- Гайд написан: `docs/locations/loc-dsl-guide.md`.
+
+### [DONE]
+
+- Изменённые файлы: `docs/locations/loc-dsl-guide.md` (новый, 874 строки), `docs/features/world-locations.md` (§1.1 — ссылка на гайд), `FPV_SIM_TECH_SPEC.md` (Приложение K — одна ссылка, §6.7 не переписывался), `agents/reports/agent8-features.md`.
+- Ветка: `agent/agent8-features/A8-16-dsl-guide` (от origin/main `6cfadd3`).
+- PR: [#44](https://github.com/kotik-1337/fpv_sim/pull/44) (OPEN, не мержится мной).
+- Только `.md`; C++/CMake не тронуты.
+
+Пробелы DSL, найденные при написании (полный список — §10 гайда, здесь главные):
+
+1. Имена секторов не проверяются на дубли (у зон/правил/якорей/pin — проверяются).
+2. `heading` не ограничен; `gate.at` не сверяется с длиной трассы, `height` — с сектором (обещано в `world-locations.md` §1.5).
+3. `overlap` зон и пересечения зон не валидируются; зоны не сверяются с `floor_z`/`ceiling_z` террейна.
+4. Асимметрия ссылок: `rule zone` требует зону выше правила (parse-time), `gate anchor` может ссылаться на якорь ниже (validate-time).
+5. Свободные строки `kit`/`style`/`material`/`theme`/`tag` не проверяются по реестру: опечатки не ловятся.
+6. Порядок повторяющихся блоков (`zone`/`rule`/`anchor`/`gate`/`pin`) влияет на `loc_hash`, хотя заголовок `loc_dsl.h` обещает независимость от порядка объявления.
+7. Hex > 32 бит молча обрезается по модулю 2³²; десятичные seed > 2²⁴ теряют точность (f32).
+8. `palette -1` («наследовать») нельзя написать явно: `read_int` отклоняет минус.
+9. Парсер ворот ограничен 64, хотя `Track` и `max_gates` допускают 100.
+10. `pin` парсится/хэшируется, но в генерации мира не участвует; `angle` не привязан к типу ворот (диапазон dive 20–40° не проверяется).
