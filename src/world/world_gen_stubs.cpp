@@ -1,6 +1,6 @@
-// ВРЕМЕННО (A3-19): no-op заглушки слоёв [2]..[6], чтобы контракт
-// include/world/world_gen.h собирался до интеграции 3b/3d/3e/3f.
-// Слой [1] (3a) уже реализован в src/world/track_layout.cpp.
+// ВРЕМЕННО (A3-19): no-op заглушки слоёв [3]..[6], чтобы контракт
+// include/world/world_gen.h собирался до интеграции 3b/3e/3f.
+// Слои [1] (3a) и [2] (3d) уже реализованы.
 //
 // УДАЛИТЬ ЦЕЛИКОМ при интеграции слоёв: каждый слой реализует его владелец
 // (см. таблицу в agents/reports/agent3c-world-bake.md), и дубликат символа
@@ -8,11 +8,6 @@
 #include "world/world_gen.h"
 
 namespace fs {
-
-// [2] Heightfield-террейн (3d).
-void world_gen_terrain(WorldBuilder& b, Rng32& rng, const Track& track) {
-    (void)b; (void)rng; (void)track;
-}
 
 // [3] Структуры: ворота/препятствия (3b).
 void world_gen_structures(WorldBuilder& b, Rng32& rng, Track& track) {
