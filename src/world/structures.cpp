@@ -1,0 +1,1166 @@
+// [3] Структуры: ворота и препятствия по архетипам (A3-17 · ТЗ §6.7.4).
+// [4] Декорации по секторам и палитре (ТЗ §6.7.5).
+//
+// Грамматика, а не случайные кубы: каждый архетип собирается параметрической
+// функцией (базовая форма → детали → декор), материал берётся из реестра 3e
+// (world/texture_gen.h), оттенки — из палитры сектора. Размещение
+// детерминировано: jittered grid + Poisson rejection, посадка на террейн
+// через world_height_at, коридор трассы и проёмы ворот гарантированно
+// свободны.
+//
+// Детерминизм: единственный источник случайности при размещении — Rng32
+// слоя (PCG32); визуальные детали каждого объекта используют локальный
+// substream hash(seed, id), не зависящий от порядка отвергнутых попыток.
+// Один seed → бит-в-бит одинаковые Track.obs и вершины (structures_hash_*).
+#include "world/structures.h"
+
+#include "world/texture_gen.h"
+#include "world/track.h"
+#include "world/terrain.h"
+
+#include "core/math.h"
+#include "core/constants.h"
+
+#include <cmath>
+#include <cstring>
+
+namespace fs {
+
+namespace {
+
+constexpr f32 STRUCT_PI     = 3.14159265358979f;
+constexpr f32 STRUCT_TWO_PI = 6.28318530717959f;
+
+// ── Векторные и цветовые помощники ─────────────────────────────────────
+Vec3 add3(Vec3 a, Vec3 b, Vec3 c) { return v3_add(v3_add(a, b), c); }
+Vec3 col_mul(Vec3 c, f32 k) { return {c.x * k, c.y * k, c.z * k}; }
+Vec3 col_mix(Vec3 a, Vec3 b, f32 t) {
+    return {lerp(a.x, b.x, t), lerp(a.y, b.y, t), lerp(a.z, b.z, t)};
+}
+
+// ── Кватернион из ортонормированного базиса ────────────────────────────
+// Колонки матрицы поворота x,y,z → кватернион (метод Шеппарда). Базис
+// обязан быть правосторонним: x × y = z.
+Quat quat_from_basis(Vec3 x, Vec3 y, Vec3 z) {
+    const f32 m00 = x.x, m01 = y.x, m02 = z.x;
+    const f32 m10 = x.y, m11 = y.y, m12 = z.y;
+    const f32 m20 = x.z, m21 = y.z, m22 = z.z;
+    const f32 tr = m00 + m11 + m22;
+    Quat q = {1.0f, 0.0f, 0.0f, 0.0f};
+    if (tr > 0.0f) {
+        const f32 s = std::sqrt(tr + 1.0f) * 2.0f;
+        q = {0.25f * s, (m21 - m12) / s, (m02 - m20) / s, (m10 - m01) / s};
+    } else if (m00 > m11 && m00 > m22) {
+        const f32 s = std::sqrt(1.0f + m00 - m11 - m22) * 2.0f;
+        q = {(m21 - m12) / s, 0.25f * s, (m01 + m10) / s, (m02 + m20) / s};
+    } else if (m11 > m22) {
+        const f32 s = std::sqrt(1.0f + m11 - m00 - m22) * 2.0f;
+        q = {(m02 - m20) / s, (m01 + m10) / s, 0.25f * s, (m12 + m21) / s};
+    } else {
+        const f32 s = std::sqrt(1.0f + m22 - m00 - m11) * 2.0f;
+        q = {(m10 - m01) / s, (m02 + m20) / s, (m12 + m21) / s, 0.25f * s};
+    }
+    return q_norm(q);
+}
+
+Quat yaw_quat(f32 yaw) { return q_axis_angle(Vec3{0.0f, 0.0f, 1.0f}, yaw); }
+
+// ── Базовые эмиттеры ──────────────────────────────────────────────────
+// Все грани обходятся CCW снаружи: builder считает нормаль из витка.
+// Угол бокса: c + sx·ax + sy·ay + sz·az, где sx/sy/sz — полуоси.
+Vec3 box_corner(Vec3 c, Vec3 sx, Vec3 sy, Vec3 sz, f32 ax, f32 ay, f32 az) {
+    return add3(c, v3_scale(sx, ax), v3_add(v3_scale(sy, ay), v3_scale(sz, az)));
+}
+
+void emit_box(WorldBuilder& b, Vec3 c, Quat q, Vec3 h, MaterialId mat) {
+    if (h.x <= 1e-4f || h.y <= 1e-4f || h.z <= 1e-4f) return;
+    const Vec3 sx = q_rotate(q, Vec3{h.x, 0.0f, 0.0f});
+    const Vec3 sy = q_rotate(q, Vec3{0.0f, h.y, 0.0f});
+    const Vec3 sz = q_rotate(q, Vec3{0.0f, 0.0f, h.z});
+    // +X
+    b.push_quad(box_corner(c, sx, sy, sz,  1, -1, -1),
+                box_corner(c, sx, sy, sz,  1,  1, -1),
+                box_corner(c, sx, sy, sz,  1,  1,  1),
+                box_corner(c, sx, sy, sz,  1, -1,  1), mat);
+    // −X
+    b.push_quad(box_corner(c, sx, sy, sz, -1, -1, -1),
+                box_corner(c, sx, sy, sz, -1, -1,  1),
+                box_corner(c, sx, sy, sz, -1,  1,  1),
+                box_corner(c, sx, sy, sz, -1,  1, -1), mat);
+    // +Y
+    b.push_quad(box_corner(c, sx, sy, sz, -1,  1, -1),
+                box_corner(c, sx, sy, sz, -1,  1,  1),
+                box_corner(c, sx, sy, sz,  1,  1,  1),
+                box_corner(c, sx, sy, sz,  1,  1, -1), mat);
+    // −Y
+    b.push_quad(box_corner(c, sx, sy, sz, -1, -1, -1),
+                box_corner(c, sx, sy, sz,  1, -1, -1),
+                box_corner(c, sx, sy, sz,  1, -1,  1),
+                box_corner(c, sx, sy, sz, -1, -1,  1), mat);
+    // +Z
+    b.push_quad(box_corner(c, sx, sy, sz, -1, -1,  1),
+                box_corner(c, sx, sy, sz,  1, -1,  1),
+                box_corner(c, sx, sy, sz,  1,  1,  1),
+                box_corner(c, sx, sy, sz, -1,  1,  1), mat);
+    // −Z
+    b.push_quad(box_corner(c, sx, sy, sz, -1, -1, -1),
+                box_corner(c, sx, sy, sz, -1,  1, -1),
+                box_corner(c, sx, sy, sz,  1,  1, -1),
+                box_corner(c, sx, sy, sz,  1, -1, -1), mat);
+}
+
+// Балка между двумя точками: локальный X вдоль оси, Y/Z — толщина.
+void emit_beam(WorldBuilder& b, Vec3 p0, Vec3 p1, f32 half_w, f32 half_d, MaterialId mat) {
+    const Vec3 d = v3_sub(p1, p0);
+    const f32 len = v3_len(d);
+    if (len < 1e-4f) return;
+    const Vec3 dir = v3_scale(d, 1.0f / len);
+    const Vec3 ref = (std::fabs(dir.z) < 0.9f) ? Vec3{0.0f, 0.0f, 1.0f} : Vec3{1.0f, 0.0f, 0.0f};
+    const Vec3 side = v3_norm(v3_cross(dir, ref));
+    const Vec3 up = v3_norm(v3_cross(side, dir));
+    // X×Y = Z: dir × up = side.
+    const Quat q = quat_from_basis(dir, up, side);
+    emit_box(b, v3_scale(v3_add(p0, p1), 0.5f), q, Vec3{len * 0.5f, half_w, half_d}, mat);
+}
+
+// Призма/усечённый конус с эллиптическим сечением в локальных осях q.
+// cap_top/cap_bottom добавляют веерные крышки.
+void emit_prism(WorldBuilder& b, Vec3 base, Quat q, f32 rx0, f32 ry0, f32 rx1, f32 ry1,
+                f32 h, u32 sides, MaterialId mat, bool cap_top, bool cap_bottom) {
+    if (h <= 1e-4f || sides < 3) return;
+    for (u32 k = 0; k < sides; ++k) {
+        const f32 a0 = STRUCT_TWO_PI * static_cast<f32>(k) / static_cast<f32>(sides);
+        const f32 a1 = STRUCT_TWO_PI * static_cast<f32>(k + 1) / static_cast<f32>(sides);
+        const f32 c0 = std::cos(a0), s0 = std::sin(a0);
+        const f32 c1 = std::cos(a1), s1 = std::sin(a1);
+        const Vec3 p00 = v3_add(base, q_rotate(q, Vec3{c0 * rx0, s0 * ry0, 0.0f}));
+        const Vec3 p10 = v3_add(base, q_rotate(q, Vec3{c1 * rx0, s1 * ry0, 0.0f}));
+        const Vec3 p01 = v3_add(base, q_rotate(q, Vec3{c0 * rx1, s0 * ry1, h}));
+        const Vec3 p11 = v3_add(base, q_rotate(q, Vec3{c1 * rx1, s1 * ry1, h}));
+        b.push_quad(p00, p10, p11, p01, mat);
+        if (cap_top && rx1 > 1e-4f)
+            b.push_tri(v3_add(base, q_rotate(q, Vec3{0.0f, 0.0f, h})), p01, p11, mat);
+        if (cap_bottom && rx0 > 1e-4f)
+            b.push_tri(base, p10, p00, mat);
+    }
+}
+
+// ── Палитра сектора (3e) как набор оттенков для структур ─────────────
+struct Palette {
+    Vec3 tint;     // нейтральный множитель вершинного тинта
+    Vec3 accent;   // акцент: ворота, маркеры, флаги
+    Vec3 rock;     // камень
+    Vec3 wood;     // дерево/мачты
+    Vec3 foliage;  // листва
+    Vec3 ground;   // грунт
+};
+
+Palette palette_at(u32 sector) {
+    const SectorPalette& p = world_sector_palette(sector);
+    Palette out;
+    out.tint = world_sector_tint(sector);
+    out.accent = p.accent;
+    out.rock = p.rock;
+    out.wood = p.wood;
+    out.foliage = p.foliage;
+    out.ground = p.ground;
+    return out;
+}
+
+// ── Ворота ───────────────────────────────────────────────────────────
+// Локальные оси Gate.q (3a): X = ширина, Y = нормаль плоскости (направление
+// полёта), Z = вверх.
+struct GateFrame {
+    Vec3 p;
+    Vec3 ex, ey, ez;
+};
+
+GateFrame gate_frame(const Gate& g) {
+    GateFrame f;
+    f.p = g.p;
+    f.ex = q_rotate(g.q, Vec3{1.0f, 0.0f, 0.0f});
+    f.ey = q_rotate(g.q, Vec3{0.0f, 1.0f, 0.0f});
+    f.ez = q_rotate(g.q, Vec3{0.0f, 0.0f, 1.0f});
+    return f;
+}
+
+Vec3 gate_pt(const GateFrame& f, f32 x, f32 y, f32 z) {
+    return add3(f.p, v3_scale(f.ex, x), v3_add(v3_scale(f.ey, y), v3_scale(f.ez, z)));
+}
+
+// Квадратная рама: стойки от земли, перекладина, раскосы. Проём
+// гарантированно шире 2·half_w по X и half_h по Z над линией.
+void emit_gate_square(WorldBuilder& b, const Gate& g, const GateSpec& s, MaterialId mat,
+                      const Palette& pal, bool finish) {
+    const GateFrame f = gate_frame(g);
+    const f32 half_w = s.half_w + s.thickness;
+    const f32 top = g.p.z + s.half_h;
+    for (u32 side = 0; side < 2; ++side) {
+        const f32 sgn = side ? 1.0f : -1.0f;
+        const Vec3 base = gate_pt(f, sgn * half_w, 0.0f, 0.0f);
+        const f32 ground = world_height_at(base.x, base.y);
+        const f32 z0 = ground - 0.15f;
+        const f32 hz = (top - z0) * 0.5f;
+        b.set_color(pal.tint);
+        emit_box(b, Vec3{base.x, base.y, z0 + hz}, g.q, Vec3{s.thickness, s.thickness, hz}, mat);
+        b.set_color(col_mul(pal.tint, 0.8f));
+        emit_box(b, Vec3{base.x, base.y, ground + 0.10f}, g.q,
+                 Vec3{0.30f, 0.30f, 0.10f}, mat);
+        b.set_color(pal.accent);
+        emit_beam(b, Vec3{base.x, base.y, top - 1.4f},
+                  gate_pt(f, sgn * 0.4f, 0.0f, top - s.thickness), 0.05f, 0.05f, mat);
+    }
+    const f32 beam_c = top - s.thickness;
+    if (finish) {
+        // Старт/финиш: шахматная перекладина.
+        const u32 n = 8;
+        for (u32 k = 0; k < n; ++k) {
+            const f32 x = -half_w + (2.0f * half_w) *
+                          (static_cast<f32>(k) + 0.5f) / static_cast<f32>(n);
+            b.set_color((k & 1u) ? Vec3{0.06f, 0.06f, 0.07f} : Vec3{0.95f, 0.95f, 0.92f});
+            emit_box(b, gate_pt(f, x, 0.0f, beam_c), g.q,
+                     Vec3{half_w / static_cast<f32>(n), s.thickness, s.thickness}, mat);
+        }
+    } else {
+        b.set_color(pal.tint);
+        emit_box(b, gate_pt(f, 0.0f, 0.0f, beam_c), g.q,
+                 Vec3{half_w, s.thickness, s.thickness}, mat);
+        b.set_color(pal.accent);
+        emit_box(b, gate_pt(f, 0.0f, 0.0f, top + 0.08f), g.q,
+                 Vec3{half_w * 0.6f, s.thickness * 1.5f, 0.06f}, mat);
+    }
+}
+
+// Кольцевые ворота (hex/ring): sides сегментов в плоскости XZ ворот.
+void emit_gate_ring(WorldBuilder& b, const Gate& g, const GateSpec& s, MaterialId mat,
+                    const Palette& pal, u32 sides) {
+    const GateFrame f = gate_frame(g);
+    const f32 r = s.half_w;
+    for (u32 k = 0; k < sides; ++k) {
+        const f32 a0 = STRUCT_TWO_PI * static_cast<f32>(k) / static_cast<f32>(sides);
+        const f32 a1 = STRUCT_TWO_PI * static_cast<f32>(k + 1) / static_cast<f32>(sides);
+        const Vec3 p0 = gate_pt(f, std::cos(a0) * r, 0.0f, std::sin(a0) * r);
+        const Vec3 p1 = gate_pt(f, std::cos(a1) * r, 0.0f, std::sin(a1) * r);
+        const f32 am = (a0 + a1) * 0.5f;
+        const Vec3 radial = v3_norm(v3_add(v3_scale(f.ex, std::cos(am)),
+                                          v3_scale(f.ez, std::sin(am))));
+        const Vec3 seg = v3_norm(v3_sub(p1, p0));
+        // X = сегмент, Y = радиальная ось, Z = нормаль ворот; X×Y = Z.
+        const Quat q = quat_from_basis(seg, radial, f.ey);
+        const f32 seg_half = v3_len(v3_sub(p1, p0)) * 0.5f;
+        b.set_color((k & 1u) ? pal.accent : pal.tint);
+        emit_box(b, v3_scale(v3_add(p0, p1), 0.5f), q,
+                 Vec3{seg_half, s.thickness, s.thickness}, mat);
+    }
+}
+
+// Арка: стойки + полукруг над линией.
+void emit_gate_arch(WorldBuilder& b, const Gate& g, const GateSpec& s, MaterialId mat,
+                    const Palette& pal) {
+    const GateFrame f = gate_frame(g);
+    const f32 r = s.half_w;
+    for (u32 side = 0; side < 2; ++side) {
+        const f32 sgn = side ? 1.0f : -1.0f;
+        const Vec3 base = gate_pt(f, sgn * r, 0.0f, 0.0f);
+        const f32 ground = world_height_at(base.x, base.y);
+        const f32 z0 = ground - 0.15f;
+        const f32 hz = (g.p.z - z0) * 0.5f;
+        b.set_color(pal.tint);
+        emit_box(b, Vec3{base.x, base.y, z0 + hz}, g.q, Vec3{s.thickness, s.thickness, hz}, mat);
+        b.set_color(col_mul(pal.tint, 0.8f));
+        emit_box(b, Vec3{base.x, base.y, ground + 0.10f}, g.q,
+                 Vec3{0.30f, 0.30f, 0.10f}, mat);
+    }
+    const u32 n = 6;
+    for (u32 k = 0; k < n; ++k) {
+        const f32 a0 = STRUCT_PI * static_cast<f32>(k) / static_cast<f32>(n);
+        const f32 a1 = STRUCT_PI * static_cast<f32>(k + 1) / static_cast<f32>(n);
+        const Vec3 p0 = gate_pt(f, std::cos(a0) * r, 0.0f, std::sin(a0) * r);
+        const Vec3 p1 = gate_pt(f, std::cos(a1) * r, 0.0f, std::sin(a1) * r);
+        const f32 am = (a0 + a1) * 0.5f;
+        const Vec3 radial = v3_norm(v3_add(v3_scale(f.ex, std::cos(am)),
+                                          v3_scale(f.ez, std::sin(am))));
+        const Vec3 seg = v3_norm(v3_sub(p1, p0));
+        const Quat q = quat_from_basis(seg, radial, f.ey);
+        const f32 seg_half = v3_len(v3_sub(p1, p0)) * 0.5f;
+        b.set_color((k & 1u) ? pal.tint : col_mul(pal.tint, 0.9f));
+        emit_box(b, v3_scale(v3_add(p0, p1), 0.5f), q,
+                 Vec3{seg_half, s.thickness, s.thickness}, mat);
+    }
+}
+
+void emit_gate(WorldBuilder& b, const Gate& g, u32 arch, MaterialId mat, const Palette& pal,
+               bool finish) {
+    const GateSpec spec = gate_archetype_spec(static_cast<u16>(arch));
+    switch (arch) {
+        case GATE_ARCH_SQUARE: emit_gate_square(b, g, spec, mat, pal, finish); break;
+        case GATE_ARCH_HEX:    emit_gate_ring(b, g, spec, mat, pal, 6); break;
+        case GATE_ARCH_RING:   emit_gate_ring(b, g, spec, mat, pal, 10); break;
+        default:               emit_gate_arch(b, g, spec, mat, pal); break;
+    }
+}
+
+// ── Препятствия ──────────────────────────────────────────────────────
+// Коллизионный бокс Obstacle: p — центр, q — ориентация, half — полуразмеры.
+// Для «портальных» архетипов (арка/рамка) коллизия описывает верхнюю балку,
+// ноги остаются визуальными: сквозь проём можно пролететь.
+
+constexpr f32 STRUCT_GRID_STEP = 4.0f;   // шаг jittered grid, м
+constexpr f32 STRUCT_GRID_JITTER = 1.8f;
+constexpr u32 STRUCT_TRACK_SAMPLES = 192;
+constexpr u32 STRUCT_DART_ATTEMPTS = 8192;
+
+struct PlaceCtx {
+    Vec3 pts[STRUCT_TRACK_SAMPLES];
+    u32 n;
+};
+
+f32 dist_to_track_xy(const PlaceCtx& c, f32 x, f32 y, Vec3* nearest) {
+    f32 best = 1e30f;
+    Vec3 best_p = {0.0f, 0.0f, 0.0f};
+    for (u32 i = 0; i < c.n; ++i) {
+        const Vec3& a = c.pts[i];
+        const Vec3& bb = c.pts[(i + 1) % c.n];
+        const f32 ex = bb.x - a.x, ey = bb.y - a.y;
+        const f32 l2 = ex * ex + ey * ey;
+        f32 t = 0.0f;
+        if (l2 > 1e-9f) t = clampf(((x - a.x) * ex + (y - a.y) * ey) / l2, 0.0f, 1.0f);
+        const f32 px = a.x + ex * t, py = a.y + ey * t;
+        const f32 dx = x - px, dy = y - py;
+        const f32 d2 = dx * dx + dy * dy;
+        if (d2 < best) {
+            best = d2;
+            best_p = Vec3{px, py, a.z + (bb.z - a.z) * t};
+        }
+    }
+    if (nearest) *nearest = best_p;
+    return std::sqrt(best);
+}
+
+void track_points_init(PlaceCtx& c) {
+    c.n = STRUCT_TRACK_SAMPLES;
+    for (u32 i = 0; i < c.n; ++i) {
+        Vec3 p, tan;
+        const f32 u = static_cast<f32>(i) / static_cast<f32>(c.n);
+        if (!track_layout_at(u, p, tan)) {
+            // Слой [1] не отработал: запасное кольцо, чтобы мир не был пустым.
+            const f32 a = STRUCT_TWO_PI * u;
+            p = Vec3{42.0f * std::cos(a), 42.0f * std::sin(a), 1.5f};
+        }
+        c.pts[i] = p;
+    }
+}
+
+u32 sector_at(const Track& t, f32 x, f32 y) {
+    u32 best = 0;
+    f32 bd = 1e30f;
+    for (u32 i = 0; i < t.sector_count && i < SECTOR_COUNT; ++i) {
+        const f32 dx = x - t.sector[i].center.x;
+        const f32 dy = y - t.sector[i].center.y;
+        const f32 d = dx * dx + dy * dy;
+        if (d < bd) { bd = d; best = i; }
+    }
+    return best;
+}
+
+// Свободна ли зона проёма ворот: капсула радиуса R и глубины depth вдоль
+// нормали ворот. Гарантирует, что препятствия не заходят в проём.
+bool gate_clear(const Track& t, Vec3 p) {
+    for (u32 i = 0; i < t.gate_count && i < GATE_COUNT; ++i) {
+        const Vec3 d = v3_sub(p, t.gate[i].p);
+        const Vec3 n = q_rotate(t.gate[i].q, Vec3{0.0f, 1.0f, 0.0f});
+        const f32 along = v3_dot(d, n);
+        if (std::fabs(along) > STRUCT_GATE_CLEAR_DEPTH) continue;
+        const Vec3 radial = v3_sub(d, v3_scale(n, along));
+        if (v3_len2(radial) < STRUCT_GATE_CLEAR_R * STRUCT_GATE_CLEAR_R) return false;
+    }
+    return true;
+}
+
+f32 obs_radius(const Obstacle& o) {
+    return std::sqrt(o.half.x * o.half.x + o.half.y * o.half.y);
+}
+
+// 2D-проекция OBB препятствия на плоскость XY (для точной проверки
+// пересечения: полуразмеры вдоль горизонтальных осей).
+struct Obb2 {
+    f32 cx, cy;
+    f32 ax0x, ax0y, ax1x, ax1y;   // единичные оси
+    f32 h0, h1;                  // полуразмеры вдоль осей
+};
+
+Obb2 obb2_of(const Obstacle& o) {
+    Obb2 r;
+    r.cx = o.p.x;
+    r.cy = o.p.y;
+    const Vec3 x = q_rotate(o.q, Vec3{1.0f, 0.0f, 0.0f});
+    const Vec3 y = q_rotate(o.q, Vec3{0.0f, 1.0f, 0.0f});
+    f32 lx = std::sqrt(x.x * x.x + x.y * x.y);
+    f32 ly = std::sqrt(y.x * y.x + y.y * y.y);
+    if (lx < 1e-6f) { lx = 1.0f; r.ax0x = 1.0f; r.ax0y = 0.0f; }
+    else { r.ax0x = x.x / lx; r.ax0y = x.y / lx; }
+    if (ly < 1e-6f) { ly = 1.0f; r.ax1x = 0.0f; r.ax1y = 1.0f; }
+    else { r.ax1x = y.x / ly; r.ax1y = y.y / ly; }
+    r.h0 = o.half.x * lx;
+    r.h1 = o.half.y * ly;
+    return r;
+}
+
+// Теорема о разделяющей оси для двух прямоугольников: пересечение есть,
+// только если ни одна из четырёх осей не разделяет проекции.
+bool obb2_overlap(const Obb2& a, const Obb2& b) {
+    const f32 dx = b.cx - a.cx, dy = b.cy - a.cy;
+    const f32 axes[4][2] = {{a.ax0x, a.ax0y}, {a.ax1x, a.ax1y},
+                            {b.ax0x, b.ax0y}, {b.ax1x, b.ax1y}};
+    for (u32 k = 0; k < 4; ++k) {
+        const f32 lx = axes[k][0], ly = axes[k][1];
+        const f32 dist = std::fabs(dx * lx + dy * ly);
+        const f32 ra = std::fabs(a.ax0x * lx + a.ax0y * ly) * a.h0 +
+                       std::fabs(a.ax1x * lx + a.ax1y * ly) * a.h1;
+        const f32 rb = std::fabs(b.ax0x * lx + b.ax0y * ly) * b.h0 +
+                       std::fabs(b.ax1x * lx + b.ax1y * ly) * b.h1;
+        if (dist > ra + rb) return false;
+    }
+    return true;
+}
+
+// Poisson-подобное правило: не меньше OBSTACLE_MIN_DIST между центрами
+// и никаких пересечений объёмов (точный SAT по 2D-проекции).
+bool poisson_ok(const Track& t, const Obstacle& o) {
+    const Obb2 b = obb2_of(o);
+    const f32 b_circ = std::sqrt(b.h0 * b.h0 + b.h1 * b.h1);
+    for (u32 i = 0; i < t.obs_count; ++i) {
+        const f32 dx = o.p.x - t.obs[i].p.x;
+        const f32 dy = o.p.y - t.obs[i].p.y;
+        const f32 d2 = dx * dx + dy * dy;
+        if (d2 < STRUCT_OBSTACLE_MIN_DIST * STRUCT_OBSTACLE_MIN_DIST) return false;
+        const Obb2 a = obb2_of(t.obs[i]);
+        const f32 a_circ = std::sqrt(a.h0 * a.h0 + a.h1 * a.h1);
+        const f32 sep = a_circ + b_circ;
+        if (d2 > sep * sep) continue;   // заведомо далеко
+        if (obb2_overlap(a, b)) return false;
+    }
+    return true;
+}
+
+bool near_obstacle(const Track& t, Vec3 p, f32 margin) {
+    for (u32 i = 0; i < t.obs_count; ++i) {
+        const f32 dx = p.x - t.obs[i].p.x;
+        const f32 dy = p.y - t.obs[i].p.y;
+        const f32 need = margin + obs_radius(t.obs[i]);
+        if (dx * dx + dy * dy < need * need) return true;
+    }
+    return false;
+}
+
+u32 pick_archetype(Rng32& rng, u32 sector) {
+    // Грамматика сектора: семейство из трёх архетипов + разброс.
+    const i32 base = static_cast<i32>(sector % SECTOR_COUNT) * 2;
+    const i32 k = rng.range_i(0, 2);
+    return static_cast<u32>((base + k) % static_cast<i32>(OBSTACLE_ARCHETYPES));
+}
+
+bool make_obstacle(u16 arch, Vec3 ground, Vec3 nearest, Rng32& rng, Obstacle& o) {
+    const f32 slope = world_slope_at(ground.x, ground.y);
+    if (slope > 0.85f) return false;
+
+    o.p = ground;
+    o.q = yaw_quat(rng.range(0.0f, STRUCT_TWO_PI));
+    o.half = Vec3{1.0f, 1.0f, 1.0f};
+    o.type = arch;
+    o.id = 0;
+
+    const Vec3 to_track = v3_norm(Vec3{nearest.x - ground.x, nearest.y - ground.y, 0.0f});
+    const f32 face_yaw = (v3_len2(to_track) > 1e-6f) ? std::atan2(to_track.y, to_track.x)
+                                                     : 0.0f;
+
+    switch (arch) {
+        case OBS_ARCH_BLOCK: {
+            const f32 sx = rng.range(0.8f, 1.8f), sy = rng.range(0.8f, 1.8f);
+            const f32 sz = rng.range(0.6f, 1.5f);
+            o.half = Vec3{sx, sy, sz};
+            o.p = Vec3{ground.x, ground.y, ground.z + sz * 0.9f};
+        } break;
+        case OBS_ARCH_COLUMN: {
+            if (slope > 0.5f) return false;
+            const f32 r = rng.range(0.35f, 0.7f);
+            const f32 h = rng.range(4.0f, 9.0f);
+            o.half = Vec3{r, r, h * 0.5f};
+            o.p = Vec3{ground.x, ground.y, ground.z + h * 0.5f};
+        } break;
+        case OBS_ARCH_ARCH: {
+            if (slope > 0.55f) return false;
+            const f32 span = rng.range(2.2f, 4.2f);
+            const f32 depth = rng.range(0.35f, 0.6f);
+            const f32 leg_h = rng.range(2.5f, 5.0f);
+            const f32 beam = rng.range(0.35f, 0.6f);
+            o.q = yaw_quat(face_yaw + STRUCT_PI * 0.5f);
+            o.half = Vec3{span, depth, beam};
+            o.p = Vec3{ground.x, ground.y, ground.z + leg_h + beam};
+        } break;
+        case OBS_ARCH_CONE: {
+            const f32 r = rng.range(0.6f, 1.0f);
+            const f32 h = rng.range(1.4f, 2.8f);
+            o.half = Vec3{r, r, h * 0.5f};
+            o.p = Vec3{ground.x, ground.y, ground.z + h * 0.5f};
+        } break;
+        case OBS_ARCH_FRAME: {
+            if (slope > 0.55f) return false;
+            const f32 span = rng.range(1.5f, 3.0f);
+            const f32 leg_h = rng.range(2.5f, 4.5f);
+            const f32 bar = rng.range(0.25f, 0.45f);
+            o.q = yaw_quat(face_yaw + STRUCT_PI * 0.5f);
+            o.half = Vec3{span, bar, bar};
+            o.p = Vec3{ground.x, ground.y, ground.z + leg_h};
+        } break;
+        case OBS_ARCH_SLAB: {
+            const f32 sx = rng.range(1.2f, 2.4f), sy = rng.range(0.15f, 0.3f);
+            const f32 sz = rng.range(0.8f, 1.5f);
+            o.q = q_mul(yaw_quat(rng.range(0.0f, STRUCT_TWO_PI)),
+                        q_axis_angle(Vec3{1.0f, 0.0f, 0.0f}, rng.range(0.35f, 0.6f)));
+            o.half = Vec3{sx, sy, sz};
+            o.p = Vec3{ground.x, ground.y, ground.z + sz * 1.1f};
+        } break;
+        case OBS_ARCH_TOWER: {
+            if (slope > 0.55f) return false;
+            const f32 r = rng.range(0.9f, 1.8f);
+            const f32 h = rng.range(8.0f, 16.0f);
+            o.half = Vec3{r, r, h * 0.5f};
+            o.p = Vec3{ground.x, ground.y, ground.z + h * 0.5f};
+        } break;
+        default: {   // OBS_ARCH_BARRIER
+            const f32 len = rng.range(2.0f, 4.0f);
+            const f32 th = rng.range(0.25f, 0.45f);
+            const f32 h = rng.range(1.0f, 2.2f);
+            o.q = yaw_quat(face_yaw + STRUCT_PI * 0.5f);
+            o.half = Vec3{len, th, h * 0.5f};
+            o.p = Vec3{ground.x, ground.y, ground.z + h * 0.5f};
+        } break;
+    }
+    return true;
+}
+
+// Точное (с запасом) число вершин меша архетипа: бюджет проверяется ДО
+// размещения, чтобы builder не переполнился при эмиссии.
+u32 obstacle_vert_cost(u16 arch) {
+    switch (arch) {
+        case OBS_ARCH_BLOCK:   return 72 + 12;
+        case OBS_ARCH_COLUMN:  return 120 + 12;
+        case OBS_ARCH_ARCH:    return 144 + 12;
+        case OBS_ARCH_CONE:    return 132 + 12;
+        case OBS_ARCH_FRAME:   return 144 + 12;
+        case OBS_ARCH_SLAB:    return 72 + 12;
+        case OBS_ARCH_TOWER:   return 168 + 12;
+        default:               return 180 + 12;
+    }
+}
+
+void emit_block(WorldBuilder& b, const Obstacle& o, Rng32& rng, const Palette& pal) {
+    const MaterialId mat = WORLD_MAT_OBSTACLE;
+    const Vec3 h = o.half;
+    const Vec3 tint = col_mul(col_mix(pal.tint, pal.rock, 0.35f), 1.0f + rng.range(-0.08f, 0.08f));
+    b.set_color(col_mul(tint, 0.75f));
+    emit_box(b, v3_add(o.p, q_rotate(o.q, Vec3{0.0f, 0.0f, -h.z * 0.84f})), o.q,
+             Vec3{h.x * 1.05f, h.y * 1.05f, h.z * 0.18f}, mat);
+    b.set_color(tint);
+    emit_box(b, o.p, o.q, Vec3{h.x * 0.92f, h.y * 0.92f, h.z * 0.88f}, mat);
+}
+
+void emit_column(WorldBuilder& b, const Obstacle& o, Rng32& rng, const Palette& pal) {
+    const MaterialId mat = WORLD_MAT_OBSTACLE;
+    const Vec3 h = o.half;
+    const Vec3 base = v3_sub(o.p, Vec3{0.0f, 0.0f, h.z});
+    const Vec3 tint = col_mul(col_mix(pal.tint, pal.rock, 0.30f), 1.0f + rng.range(-0.08f, 0.08f));
+    b.set_color(col_mul(tint, 0.8f));
+    emit_box(b, v3_add(base, Vec3{0.0f, 0.0f, 0.12f}), o.q,
+             Vec3{h.x * 1.35f, h.y * 1.35f, 0.12f}, mat);
+    b.set_color(tint);
+    emit_prism(b, v3_add(base, Vec3{0.0f, 0.0f, 0.24f}), o.q, h.x, h.y, h.x * 0.8f, h.y * 0.8f,
+               h.z * 2.0f - 0.48f, 8, mat, false, false);
+    b.set_color(col_mul(tint, 1.2f));
+    emit_box(b, v3_add(o.p, Vec3{0.0f, 0.0f, h.z * 0.88f}), o.q,
+             Vec3{h.x * 1.1f, h.y * 1.1f, 0.12f}, mat);
+}
+
+void emit_arch(WorldBuilder& b, const Obstacle& o, Rng32& rng, const Palette& pal) {
+    const MaterialId mat = WORLD_MAT_OBSTACLE;
+    const f32 ground = world_height_at(o.p.x, o.p.y);
+    const Vec3 ex = q_rotate(o.q, Vec3{1.0f, 0.0f, 0.0f});
+    const Vec3 ez = q_rotate(o.q, Vec3{0.0f, 0.0f, 1.0f});
+    const f32 span = o.half.x;
+    const f32 leg_h = o.p.z - ground - o.half.z;
+    const Vec3 tint = col_mul(col_mix(pal.tint, pal.rock, 0.30f),
+                             1.0f + rng.range(-0.05f, 0.05f));
+    for (u32 s = 0; s < 2; ++s) {
+        const f32 sgn = s ? 1.0f : -1.0f;
+        const Vec3 c = Vec3{o.p.x + ex.x * sgn * span * 0.9f,
+                            o.p.y + ex.y * sgn * span * 0.9f,
+                            ground + leg_h * 0.5f};
+        b.set_color(col_mul(tint, 0.85f));
+        emit_box(b, c, o.q, Vec3{0.18f, o.half.y, leg_h * 0.5f}, mat);
+    }
+    b.set_color(tint);
+    emit_box(b, o.p, o.q, o.half, mat);
+    b.set_color(pal.accent);
+    emit_box(b, v3_add(o.p, v3_scale(ez, o.half.z * 0.9f)), o.q,
+             Vec3{span * 0.22f, o.half.y * 1.1f, o.half.z * 0.5f}, mat);
+}
+
+void emit_cone(WorldBuilder& b, const Obstacle& o, Rng32& rng, const Palette& pal) {
+    const MaterialId mat = WORLD_MAT_OBSTACLE;
+    const f32 r = o.half.x;
+    const f32 h = o.half.z * 2.0f;
+    const Vec3 base = v3_sub(o.p, Vec3{0.0f, 0.0f, o.half.z});
+    const Vec3 tint = col_mix(pal.tint, pal.accent, 0.35f);
+    b.set_color(col_mul(tint, 0.7f));
+    emit_box(b, v3_add(base, Vec3{0.0f, 0.0f, 0.10f}), o.q,
+             Vec3{r * 1.05f, r * 1.05f, 0.10f}, mat);
+    b.set_color(tint);
+    emit_prism(b, v3_add(base, Vec3{0.0f, 0.0f, 0.20f}), o.q, r, r, r * 0.28f, r * 0.28f,
+               h * 0.62f, 8, mat, false, false);
+    b.set_color(col_mul(pal.accent, 1.0f + rng.range(-0.05f, 0.05f)));
+    emit_prism(b, v3_add(base, Vec3{0.0f, 0.0f, 0.20f + h * 0.62f}), o.q,
+               r * 0.28f, r * 0.28f, r * 0.06f, r * 0.06f, h * 0.20f, 8, mat, false, false);
+}
+
+void emit_frame(WorldBuilder& b, const Obstacle& o, Rng32& rng, const Palette& pal) {
+    const MaterialId mat = WORLD_MAT_OBSTACLE;
+    const f32 ground = world_height_at(o.p.x, o.p.y);
+    const Vec3 ex = q_rotate(o.q, Vec3{1.0f, 0.0f, 0.0f});
+    const f32 span = o.half.x;
+    const f32 leg_h = o.p.z - ground;
+    const Vec3 tint = col_mul(col_mix(pal.tint, pal.wood, 0.35f),
+                             1.0f + rng.range(-0.05f, 0.05f));
+    for (u32 s = 0; s < 2; ++s) {
+        const f32 sgn = s ? 1.0f : -1.0f;
+        b.set_color(col_mul(tint, 0.85f));
+        emit_box(b, Vec3{o.p.x + ex.x * sgn * span * 0.9f,
+                         o.p.y + ex.y * sgn * span * 0.9f,
+                         ground + leg_h * 0.5f},
+                 o.q, Vec3{0.12f, o.half.y, leg_h * 0.5f}, mat);
+    }
+    b.set_color(tint);
+    emit_box(b, o.p, o.q, o.half, mat);
+    b.set_color(col_mul(tint, 0.8f));
+    emit_box(b, Vec3{o.p.x, o.p.y, ground + 0.35f}, o.q,
+             Vec3{span, o.half.y * 0.8f, 0.08f}, mat);
+}
+
+void emit_slab(WorldBuilder& b, const Obstacle& o, Rng32& rng, const Palette& pal) {
+    const MaterialId mat = WORLD_MAT_OBSTACLE;
+    const Vec3 tint = col_mix(pal.tint, pal.rock, 0.40f);
+    b.set_color(tint);
+    emit_box(b, o.p, o.q, o.half, mat);
+    const f32 ground = world_height_at(o.p.x, o.p.y);
+    b.set_color(col_mul(tint, 0.7f));
+    emit_box(b, Vec3{o.p.x, o.p.y, ground + 0.10f},
+             yaw_quat(rng.range(0.0f, STRUCT_TWO_PI)),
+             Vec3{o.half.x * 0.6f, o.half.y * 2.0f, 0.10f}, mat);
+}
+
+void emit_tower(WorldBuilder& b, const Obstacle& o, Rng32& rng, const Palette& pal) {
+    const MaterialId mat = WORLD_MAT_OBSTACLE;
+    const Vec3 base = v3_sub(o.p, Vec3{0.0f, 0.0f, o.half.z});
+    const f32 h = o.half.z * 2.0f;
+    const Vec3 tint = col_mul(col_mix(pal.tint, pal.rock, 0.25f),
+                             1.0f + rng.range(-0.05f, 0.05f));
+    for (u32 k = 0; k < 4; ++k) {
+        const f32 z0 = h * static_cast<f32>(k) * 0.25f;
+        const f32 w = o.half.x * (1.0f - 0.16f * static_cast<f32>(k));
+        b.set_color((k & 1u) ? col_mul(tint, 0.85f) : tint);
+        emit_box(b, v3_add(base, Vec3{0.0f, 0.0f, z0 + h * 0.125f}), o.q,
+                 Vec3{w, w, h * 0.115f}, mat);
+    }
+    b.set_color(pal.accent);
+    emit_prism(b, v3_add(base, Vec3{0.0f, 0.0f, h}), o.q, 0.08f, 0.08f, 0.0f, 0.0f,
+               1.4f, 4, mat, false, false);
+}
+
+void emit_barrier(WorldBuilder& b, const Obstacle& o, Rng32& rng, const Palette& pal) {
+    const MaterialId mat = WORLD_MAT_OBSTACLE;
+    const Vec3 ex = q_rotate(o.q, Vec3{1.0f, 0.0f, 0.0f});
+    const f32 seg_half = o.half.x / 3.0f;
+    const Vec3 tint = col_mul(pal.tint, 1.0f + rng.range(-0.05f, 0.05f));
+    for (u32 k = 0; k < 3; ++k) {
+        const f32 off = (static_cast<f32>(k) - 1.0f) * 2.0f * seg_half;
+        b.set_color((k & 1u) ? col_mul(pal.accent, 0.9f) : col_mul(tint, 0.95f));
+        emit_box(b, v3_add(o.p, v3_scale(ex, off)), o.q,
+                 Vec3{seg_half, o.half.y,
+                      o.half.z * (0.72f + 0.08f * static_cast<f32>(k & 1u))}, mat);
+    }
+    b.set_color(col_mul(tint, 0.6f));
+    for (u32 s = 0; s < 2; ++s) {
+        const f32 sgn = s ? 1.0f : -1.0f;
+        emit_box(b, v3_add(o.p, v3_scale(ex, sgn * o.half.x)), o.q,
+                 Vec3{0.12f, o.half.y * 1.3f, o.half.z * 1.2f}, mat);
+    }
+}
+
+void emit_obstacle(WorldBuilder& b, const Obstacle& o, Rng32& rng, const Palette& pal) {
+    switch (o.type) {
+        case OBS_ARCH_BLOCK:   emit_block(b, o, rng, pal); break;
+        case OBS_ARCH_COLUMN:  emit_column(b, o, rng, pal); break;
+        case OBS_ARCH_ARCH:    emit_arch(b, o, rng, pal); break;
+        case OBS_ARCH_CONE:    emit_cone(b, o, rng, pal); break;
+        case OBS_ARCH_FRAME:   emit_frame(b, o, rng, pal); break;
+        case OBS_ARCH_SLAB:    emit_slab(b, o, rng, pal); break;
+        case OBS_ARCH_TOWER:   emit_tower(b, o, rng, pal); break;
+        default:               emit_barrier(b, o, rng, pal); break;
+    }
+}
+
+// Локальный substream объекта: не зависит от порядка отвергнутых попыток.
+Rng32 local_rng(u32 seed, u32 id) {
+    return Rng32(world_mix_u32(seed ^ (id * 0x9E3779B9u + 0x85EBCA6Bu)));
+}
+
+// ── Размещение препятствий ────────────────────────────────────────────
+// Кандидат принимается, если: внутри арены, вне коридора трассы, вне зоны
+// проёма ворот, проходит по плотности сектора, садится на террейн и не
+// пересекается с уже поставленными (Poisson). Затем объект эмитится и
+// попадает в Track.obs.
+void try_place_obstacle(WorldBuilder& b, Rng32& rng, Track& track, const PlaceCtx& pc,
+                       f32 x, f32 y, f32 density_mul) {
+    if (track.obs_count >= OBSTACLE_COUNT) return;
+    const f32 arena = (track.arena_radius > 1.0f) ? track.arena_radius : 70.0f;
+    const f32 lim = arena + 6.0f;
+    if (x * x + y * y > lim * lim) return;
+
+    Vec3 nearest;
+    const f32 d_track = dist_to_track_xy(pc, x, y, &nearest);
+    if (d_track < STRUCT_TRACK_CLEAR) return;
+
+    const u32 sec = sector_at(track, x, y);
+    const u32 density = (track.sector_count > 0 && sec < track.sector_count)
+                            ? track.sector[sec].density : 128u;
+    const f32 p_base = clampf(0.15f + static_cast<f32>(density) * (0.85f / 255.0f),
+                             0.0f, 1.0f);
+    const f32 band = (d_track < 16.0f) ? 1.0f : ((d_track < 28.0f) ? 0.7f : 0.35f);
+    if (rng.next_f32() > p_base * density_mul * band) return;
+
+    const f32 ground = world_height_at(x, y);
+    if (!gate_clear(track, Vec3{x, y, ground})) return;
+
+    const u16 arch = static_cast<u16>(pick_archetype(rng, sec));
+    Obstacle o;
+    if (!make_obstacle(arch, Vec3{x, y, ground}, nearest, rng, o)) return;
+    if (!poisson_ok(track, o)) return;
+    if (b.capacity - b.count < obstacle_vert_cost(arch)) return;
+
+    o.id = static_cast<u16>(track.obs_count);
+    track.obs[track.obs_count++] = o;
+
+    const Palette pal = palette_at(sec);
+    Rng32 local = local_rng(track.seed, o.id);
+    emit_obstacle(b, o, local, pal);
+}
+
+void place_obstacles(WorldBuilder& b, Rng32& rng, Track& track) {
+    PlaceCtx pc;
+    track_points_init(pc);
+
+    const f32 arena = (track.arena_radius > 1.0f) ? track.arena_radius : 70.0f;
+    const f32 lim = arena + 6.0f;
+    const u32 cells = static_cast<u32>((2.0f * lim) / STRUCT_GRID_STEP) + 1;
+
+    // Проход 1: jittered grid — равномерная основа, плотность по секторам.
+    for (u32 gj = 0; gj < cells && track.obs_count < OBSTACLE_COUNT; ++gj) {
+        for (u32 gi = 0; gi < cells && track.obs_count < OBSTACLE_COUNT; ++gi) {
+            const f32 x = -lim + (static_cast<f32>(gi) + 0.5f) * STRUCT_GRID_STEP +
+                          rng.range(-STRUCT_GRID_JITTER, STRUCT_GRID_JITTER);
+            const f32 y = -lim + (static_cast<f32>(gj) + 0.5f) * STRUCT_GRID_STEP +
+                          rng.range(-STRUCT_GRID_JITTER, STRUCT_GRID_JITTER);
+            try_place_obstacle(b, rng, track, pc, x, y, 1.0f);
+        }
+    }
+
+    // Проход 2: добор дротиками до OBSTACLE_COUNT (если бюджеты позволяют).
+    for (u32 attempt = 0; attempt < STRUCT_DART_ATTEMPTS &&
+                         track.obs_count < OBSTACLE_COUNT; ++attempt) {
+        const f32 a = rng.range(0.0f, STRUCT_TWO_PI);
+        const f32 r = std::sqrt(rng.next_f32()) * lim;
+        try_place_obstacle(b, rng, track, pc, std::cos(a) * r, std::sin(a) * r, 0.85f);
+    }
+}
+
+// ── Декорации [4] ────────────────────────────────────────────────────
+// Неколлизирующие объекты: собираются в список, эмитятся группами по
+// материалу. Лимит на сектор и на весь слой; в Track.obs не попадают.
+enum DecorShape : u16 {
+    DECOR_SHAPE_PYLON = 0,
+    DECOR_SHAPE_FLAG,
+    DECOR_SHAPE_CHEVRON,
+    DECOR_SHAPE_START,
+    DECOR_SHAPE_BUSH,
+    DECOR_SHAPE_POST,
+    DECOR_SHAPE_STRIPE,
+    DECOR_SHAPE_COUNT
+};
+
+struct DecorItem {
+    Vec3 p;
+    Quat q;
+    u16 kind;      // 0..3 → world_decor_material(kind)
+    u16 shape;     // DecorShape
+    u16 palette;   // сектор
+    u16 aux;       // сторона/вариант
+    f32 a, b;      // параметры формы
+};
+
+u32 decor_vert_cost(u16 shape) {
+    switch (shape) {
+        case DECOR_SHAPE_PYLON:   return 72;
+        case DECOR_SHAPE_FLAG:    return 48;
+        case DECOR_SHAPE_CHEVRON: return 108;
+        case DECOR_SHAPE_START:   return 216;
+        case DECOR_SHAPE_BUSH:    return 54;
+        case DECOR_SHAPE_POST:    return 108;
+        default:                  return 96;   // STRIPE: 2×8 квадов
+    }
+}
+
+bool decor_push(DecorItem* items, u32& n, u32* per_sector, u32 sec, const DecorItem& it) {
+    if (n >= DECOR_MAX_ITEMS) return false;
+    const u32 s = (sec < SECTOR_COUNT) ? sec : 0u;
+    if (per_sector[s] >= DECOR_PER_SECTOR_MAX) return false;
+    ++per_sector[s];
+    items[n++] = it;
+    return true;
+}
+
+void collect_decorations(DecorItem* items, u32& n, u32* per_sector, Rng32& rng,
+                         const Track& track) {
+    // 1. Столбики-маркеры вдоль трассы, попеременно по сторонам.
+    for (u32 i = 0; i < 48; ++i) {
+        const f32 t = (static_cast<f32>(i) + 0.5f) / 48.0f;
+        Vec3 pos, tan;
+        if (!track_layout_at(t, pos, tan)) break;
+        Vec3 right = v3_cross(tan, Vec3{0.0f, 0.0f, 1.0f});
+        right = v3_len2(right) > 1e-8f ? v3_norm(right) : Vec3{1.0f, 0.0f, 0.0f};
+        const f32 side = (i & 1u) ? 1.0f : -1.0f;
+        const f32 off = 6.5f + rng.range(0.0f, 2.0f);
+        const Vec3 p = v3_add(pos, v3_scale(right, side * off));
+        if (!gate_clear(track, Vec3{p.x, p.y, world_height_at(p.x, p.y)})) continue;
+        if (near_obstacle(track, p, 0.8f)) continue;
+        const u32 sec = sector_at(track, p.x, p.y);
+        DecorItem it;
+        it.p = Vec3{p.x, p.y, world_height_at(p.x, p.y)};
+        it.q = yaw_quat(std::atan2(tan.y, tan.x));
+        it.kind = 2; it.shape = DECOR_SHAPE_PYLON; it.palette = static_cast<u16>(sec);
+        it.aux = 0; it.a = rng.range(0.0f, 1.0f); it.b = 0.0f;
+        decor_push(items, n, per_sector, sec, it);
+    }
+
+    // 2. Флаги у каждого 5-го ворот (на стойке, вне проёма).
+    for (u32 i = 2; i < track.gate_count; i += 5) {
+        const Gate& g = track.gate[i];
+        const Vec3 ex = q_rotate(g.q, Vec3{1.0f, 0.0f, 0.0f});
+        const f32 sgn = (i & 2u) ? 1.0f : -1.0f;
+        const Vec3 base = v3_add(g.p, v3_scale(ex, sgn * 3.15f));
+        const f32 ground = world_height_at(base.x, base.y);
+        const f32 top = g.p.z + 2.8f;
+        if (top - ground < 1.0f) continue;
+        const u32 sec = sector_at(track, base.x, base.y);
+        DecorItem it;
+        it.p = Vec3{base.x, base.y, ground};
+        it.q = g.q;
+        it.kind = 2; it.shape = DECOR_SHAPE_FLAG; it.palette = static_cast<u16>(sec);
+        it.aux = 0; it.a = top - ground; it.b = 0.0f;
+        decor_push(items, n, per_sector, sec, it);
+    }
+
+    // 3. Шевроны на внешней стороне крутых поворотов.
+    f32 last_t = -1.0f;
+    u32 chevrons = 0;
+    for (u32 i = 0; i < 64 && chevrons < 8; ++i) {
+        const f32 t = (static_cast<f32>(i) + 0.5f) / 64.0f;
+        Vec3 p0, t0, p1, t1;
+        if (!track_layout_at(t, p0, t0)) continue;
+        if (!track_layout_at(t + 1.0f / 64.0f, p1, t1)) continue;
+        const f32 ang = std::acos(clampf(v3_dot(t0, t1), -1.0f, 1.0f));
+        if (ang < 0.30f) continue;
+        if (last_t >= 0.0f && t - last_t < 0.10f) continue;
+        last_t = t;
+        Vec3 right = v3_cross(t0, Vec3{0.0f, 0.0f, 1.0f});
+        right = v3_len2(right) > 1e-8f ? v3_norm(right) : Vec3{1.0f, 0.0f, 0.0f};
+        const f32 turn = v3_cross(t0, t1).z;
+        const f32 side = (turn >= 0.0f) ? 1.0f : -1.0f;
+        const Vec3 p = v3_add(p0, v3_scale(right, side * 7.0f));
+        if (near_obstacle(track, p, 0.8f)) continue;
+        const u32 sec = sector_at(track, p.x, p.y);
+        DecorItem it;
+        it.p = Vec3{p.x, p.y, world_height_at(p.x, p.y)};
+        it.q = yaw_quat(std::atan2(-t0.y, -t0.x));   // лицом к налетающему
+        it.kind = 2; it.shape = DECOR_SHAPE_CHEVRON; it.palette = static_cast<u16>(sec);
+        it.aux = 0; it.a = side; it.b = 0.0f;
+        if (decor_push(items, n, per_sector, sec, it)) ++chevrons;
+    }
+
+    // 4. Стартовая ферма с огнями и шахматная линия.
+    {
+        Vec3 sp, stan;
+        if (track_layout_at(0.01f, sp, stan)) {
+            const u32 sec = sector_at(track, sp.x, sp.y);
+            DecorItem it;
+            it.p = Vec3{sp.x, sp.y, world_height_at(sp.x, sp.y)};
+            it.q = yaw_quat(std::atan2(stan.y, stan.x));
+            it.kind = 2; it.shape = DECOR_SHAPE_START; it.palette = static_cast<u16>(sec);
+            it.aux = 0; it.a = 0.0f; it.b = 0.0f;
+            decor_push(items, n, per_sector, sec, it);
+        }
+        Vec3 lp, ltan;
+        if (track_layout_at(0.0f, lp, ltan)) {
+            const u32 sec = sector_at(track, lp.x, lp.y);
+            DecorItem it;
+            it.p = Vec3{lp.x, lp.y, world_height_at(lp.x, lp.y)};
+            it.q = yaw_quat(std::atan2(ltan.y, ltan.x));
+            it.kind = 2; it.shape = DECOR_SHAPE_STRIPE; it.palette = static_cast<u16>(sec);
+            it.aux = 0; it.a = 0.0f; it.b = 0.0f;
+            decor_push(items, n, per_sector, sec, it);
+        }
+    }
+
+    // 5. Кусты у трассы (foliage) и деревянные стойки (wood).
+    for (u32 i = 0; i < 16; ++i) {
+        const f32 t = (static_cast<f32>(i) + 0.25f) / 16.0f;
+        Vec3 pos, tan;
+        if (!track_layout_at(t, pos, tan)) break;
+        Vec3 right = v3_cross(tan, Vec3{0.0f, 0.0f, 1.0f});
+        right = v3_len2(right) > 1e-8f ? v3_norm(right) : Vec3{1.0f, 0.0f, 0.0f};
+        const f32 side = (i & 1u) ? 1.0f : -1.0f;
+        const Vec3 p = v3_add(pos, v3_scale(right, side * (9.0f + rng.range(0.0f, 5.0f))));
+        if (near_obstacle(track, p, 0.8f)) continue;
+        const u32 sec = sector_at(track, p.x, p.y);
+        DecorItem it;
+        it.p = Vec3{p.x, p.y, world_height_at(p.x, p.y)};
+        it.q = yaw_quat(rng.range(0.0f, STRUCT_TWO_PI));
+        it.kind = 0; it.shape = DECOR_SHAPE_BUSH; it.palette = static_cast<u16>(sec);
+        it.aux = 0; it.a = rng.range(0.7f, 1.3f); it.b = rng.range(-0.1f, 0.1f);
+        decor_push(items, n, per_sector, sec, it);
+    }
+    for (u32 i = 0; i < 8; ++i) {
+        const f32 t = (static_cast<f32>(i) + 0.5f) / 8.0f;
+        Vec3 pos, tan;
+        if (!track_layout_at(t, pos, tan)) break;
+        Vec3 right = v3_cross(tan, Vec3{0.0f, 0.0f, 1.0f});
+        right = v3_len2(right) > 1e-8f ? v3_norm(right) : Vec3{1.0f, 0.0f, 0.0f};
+        const f32 side = (i & 1u) ? 1.0f : -1.0f;
+        const Vec3 p = v3_add(pos, v3_scale(right, side * 7.5f));
+        if (!gate_clear(track, Vec3{p.x, p.y, world_height_at(p.x, p.y)})) continue;
+        if (near_obstacle(track, p, 0.6f)) continue;
+        const u32 sec = sector_at(track, p.x, p.y);
+        DecorItem it;
+        it.p = Vec3{p.x, p.y, world_height_at(p.x, p.y)};
+        it.q = yaw_quat(std::atan2(tan.y, tan.x));
+        it.kind = 1; it.shape = DECOR_SHAPE_POST; it.palette = static_cast<u16>(sec);
+        it.aux = 0; it.a = rng.range(1.0f, 1.6f); it.b = 0.0f;
+        decor_push(items, n, per_sector, sec, it);
+    }
+}
+
+void emit_decor(WorldBuilder& b, const DecorItem& it, MaterialId mat) {
+    const Palette pal = palette_at(it.palette);
+    switch (it.shape) {
+        case DECOR_SHAPE_PYLON: {
+            b.set_color(pal.tint);
+            emit_box(b, v3_add(it.p, Vec3{0.0f, 0.0f, 0.55f}), it.q,
+                     Vec3{0.10f, 0.10f, 0.55f}, mat);
+            b.set_color(pal.accent);
+            emit_box(b, v3_add(it.p, Vec3{0.0f, 0.0f, 1.20f}), it.q,
+                     Vec3{0.20f, 0.20f, 0.14f}, mat);
+        } break;
+        case DECOR_SHAPE_FLAG: {
+            const f32 h = it.a;
+            b.set_color(col_mul(pal.wood, 0.9f));
+            emit_box(b, v3_add(it.p, Vec3{0.0f, 0.0f, h * 0.5f}), it.q,
+                     Vec3{0.05f, 0.05f, h * 0.5f}, mat);
+            const Vec3 ex = q_rotate(it.q, Vec3{1.0f, 0.0f, 0.0f});
+            const Vec3 top = v3_add(it.p, Vec3{0.0f, 0.0f, h});
+            const Vec3 p1 = v3_add(top, v3_scale(ex, 0.9f));
+            const Vec3 p2 = v3_add(p1, Vec3{0.0f, 0.0f, -0.55f});
+            const Vec3 p3 = v3_add(top, Vec3{0.0f, 0.0f, -0.55f});
+            b.set_color(pal.accent);
+            b.push_quad(top, p1, p2, p3, mat);
+            b.push_quad(p3, p2, p1, top, mat);   // двусторонний
+        } break;
+        case DECOR_SHAPE_CHEVRON: {
+            const Vec3 ey = q_rotate(it.q, Vec3{0.0f, 1.0f, 0.0f});
+            b.set_color(col_mul(pal.wood, 0.8f));
+            emit_box(b, v3_add(it.p, Vec3{0.0f, 0.0f, 1.0f}), it.q,
+                     Vec3{0.06f, 0.06f, 1.0f}, mat);
+            b.set_color(pal.accent);
+            const Vec3 tip = v3_add(it.p, Vec3{0.0f, 0.0f, 1.9f});
+            const Vec3 wing = v3_add(v3_add(it.p, v3_scale(ey, it.a * 0.6f)),
+                                    Vec3{0.0f, 0.0f, 2.4f});
+            const Vec3 wing2 = v3_add(v3_add(it.p, v3_scale(ey, it.a * 0.6f)),
+                                     Vec3{0.0f, 0.0f, 1.4f});
+            emit_beam(b, wing, tip, 0.06f, 0.06f, mat);
+            emit_beam(b, wing2, tip, 0.06f, 0.06f, mat);
+        } break;
+        case DECOR_SHAPE_START: {
+            const Vec3 ey = q_rotate(it.q, Vec3{0.0f, 1.0f, 0.0f});
+            const f32 ground = it.p.z;
+            b.set_color(col_mul(pal.tint, 0.85f));
+            for (u32 s = 0; s < 2; ++s) {
+                const f32 sgn = s ? 1.0f : -1.0f;
+                emit_box(b, Vec3{it.p.x + ey.x * sgn * 3.4f,
+                                 it.p.y + ey.y * sgn * 3.4f,
+                                 ground + 2.2f},
+                         it.q, Vec3{0.10f, 0.10f, 2.2f}, mat);
+            }
+            emit_box(b, Vec3{it.p.x, it.p.y, ground + 4.4f}, it.q,
+                     Vec3{0.12f, 3.5f, 0.12f}, mat);
+            const Vec3 lights[3] = {{0.90f, 0.15f, 0.10f},
+                                    {0.95f, 0.75f, 0.10f},
+                                    {0.15f, 0.85f, 0.25f}};
+            for (u32 k = 0; k < 3; ++k) {
+                b.set_color(lights[k]);
+                emit_box(b, Vec3{it.p.x + ey.x * (static_cast<f32>(k) - 1.0f) * 0.8f,
+                                 it.p.y + ey.y * (static_cast<f32>(k) - 1.0f) * 0.8f,
+                                 ground + 4.15f},
+                         it.q, Vec3{0.22f, 0.22f, 0.28f}, mat);
+            }
+        } break;
+        case DECOR_SHAPE_BUSH: {
+            const f32 r = it.a;
+            b.set_color(col_mul(pal.foliage, 1.0f + it.b));
+            emit_prism(b, it.p, it.q, r, r * 0.85f, r * 0.45f, r * 0.4f, r * 1.8f,
+                       6, mat, true, false);
+        } break;
+        case DECOR_SHAPE_POST: {
+            const Vec3 ey = q_rotate(it.q, Vec3{0.0f, 1.0f, 0.0f});
+            b.set_color(pal.wood);
+            for (u32 s = 0; s < 2; ++s) {
+                const f32 sgn = s ? 1.0f : -1.0f;
+                emit_box(b, Vec3{it.p.x + ey.x * sgn * 0.9f,
+                                 it.p.y + ey.y * sgn * 0.9f,
+                                 it.p.z + 0.8f},
+                         it.q, Vec3{0.09f, 0.09f, 0.8f}, mat);
+            }
+            emit_box(b, v3_add(it.p, Vec3{0.0f, 0.0f, 1.25f}), it.q,
+                     Vec3{0.07f, 1.6f, 0.07f}, mat);
+        } break;
+        default: {   // DECOR_SHAPE_STRIPE: шахматная разметка старта
+            const Vec3 ex = q_rotate(it.q, Vec3{1.0f, 0.0f, 0.0f});
+            const Vec3 ey = q_rotate(it.q, Vec3{0.0f, 1.0f, 0.0f});
+            const f32 sq = 0.45f;
+            const f32 hs = sq * 0.5f;
+            for (u32 row = 0; row < 2; ++row) {
+                for (u32 col = 0; col < 8; ++col) {
+                    const Vec3 c = v3_add(
+                        it.p,
+                        v3_add(v3_scale(ex, (static_cast<f32>(row) - 0.5f) * sq),
+                               v3_scale(ey, (static_cast<f32>(col) - 3.5f) * sq)));
+                    const f32 z = world_height_at(c.x, c.y) + 0.05f;
+                    const Vec3 a = {c.x - ex.x * hs - ey.x * hs,
+                                    c.y - ex.y * hs - ey.y * hs, z};
+                    const Vec3 p1 = {c.x + ex.x * hs - ey.x * hs,
+                                     c.y + ex.y * hs - ey.y * hs, z};
+                    const Vec3 p2 = {c.x + ex.x * hs + ey.x * hs,
+                                     c.y + ex.y * hs + ey.y * hs, z};
+                    const Vec3 p3 = {c.x - ex.x * hs + ey.x * hs,
+                                     c.y - ex.y * hs + ey.y * hs, z};
+                    b.set_color(((row + col) & 1u) ? Vec3{0.08f, 0.08f, 0.09f}
+                                                   : Vec3{0.95f, 0.95f, 0.90f});
+                    b.push_quad(a, p1, p2, p3, mat);
+                }
+            }
+        } break;
+    }
+}
+
+// ── Хэширование (FNV-1a по битам полей) ───────────────────────────────
+u32 hash_u32(u32 h, u32 v) { return (h ^ v) * 16777619u; }
+u32 hash_f32(u32 h, f32 v) {
+    u32 bits = 0;
+    std::memcpy(&bits, &v, sizeof(bits));
+    return hash_u32(h, bits);
+}
+u32 hash_quat(u32 h, Quat q) {
+    h = hash_f32(h, q.w); h = hash_f32(h, q.x);
+    h = hash_f32(h, q.y); return hash_f32(h, q.z);
+}
+u32 hash_vec3(u32 h, Vec3 p) {
+    h = hash_f32(h, p.x); h = hash_f32(h, p.y); return hash_f32(h, p.z);
+}
+
+} // namespace
+
+// ── Публичный контракт ───────────────────────────────────────────────
+GateSpec gate_archetype_spec(u16 archetype) {
+    switch (archetype & 3u) {
+        case GATE_ARCH_SQUARE: return GateSpec{2.6f, 2.2f, 0.10f};
+        case GATE_ARCH_HEX:    return GateSpec{3.0f, 3.0f, 0.11f};
+        case GATE_ARCH_RING:   return GateSpec{3.0f, 3.0f, 0.11f};
+        default:               return GateSpec{2.8f, 2.8f, 0.13f};
+    }
+}
+
+u32 structures_hash_obs(const Track& track) {
+    u32 h = 2166136261u;
+    h = hash_u32(h, track.obs_count);
+    const u32 n = track.obs_count < OBSTACLE_COUNT ? track.obs_count : OBSTACLE_COUNT;
+    for (u32 i = 0; i < n; ++i) {
+        const Obstacle& o = track.obs[i];
+        h = hash_vec3(h, o.p);
+        h = hash_quat(h, o.q);
+        h = hash_vec3(h, o.half);
+        h = hash_u32(h, o.type);
+        h = hash_u32(h, o.id);
+    }
+    return h;
+}
+
+u32 structures_hash_verts(const WorldBuilder& builder) {
+    u32 h = 2166136261u;
+    h = hash_u32(h, builder.count);
+    for (u32 i = 0; i < builder.count; ++i) {
+        const WorldVertex& v = builder.verts[i];
+        h = hash_vec3(h, v.pos);
+        h = hash_vec3(h, v.normal);
+        h = hash_f32(h, v.u);
+        h = hash_f32(h, v.v);
+        h = hash_vec3(h, v.color);
+    }
+    return h;
+}
+
+// ── Слой [3]: ворота + препятствия ────────────────────────────────────
+void world_gen_structures(WorldBuilder& b, Rng32& rng, Track& track) {
+    track.obs_count = 0;
+    if (track.gate_count > 0) track.gate[0].flags |= GATE_FLAG_START_FINISH;
+
+    // [3a] Ворота: внешний цикл по архетипам группирует материал в секции.
+    for (u32 arch = 0; arch < GATE_ARCHETYPES; ++arch) {
+        const MaterialId mat = world_gate_material(arch);
+        for (u32 i = 0; i < track.gate_count && i < GATE_COUNT; ++i) {
+            if ((track.gate[i].type & 3u) != arch) continue;
+            if (b.capacity - b.count < 512u) continue;   // худший архетип + запас
+            const Palette pal = palette_at(arch);
+            emit_gate(b, track.gate[i], arch, mat, pal, i == 0);
+        }
+    }
+
+    // [3b] Препятствия вокруг коридора: размещение заполняет Track.obs.
+    place_obstacles(b, rng, track);
+}
+
+// ── Слой [4]: декорации ──────────────────────────────────────────────
+void world_gen_decorations(WorldBuilder& b, Rng32& rng, const Track& track) {
+    static DecorItem items[DECOR_MAX_ITEMS];
+    u32 n = 0;
+    u32 per_sector[SECTOR_COUNT] = {0, 0, 0, 0};
+    collect_decorations(items, n, per_sector, rng, track);
+
+    // Эмиссия группами по материалу: секции builder'а не дробятся.
+    for (u32 kind = 0; kind < 4; ++kind) {
+        const MaterialId mat = world_decor_material(kind);
+        for (u32 i = 0; i < n; ++i) {
+            if (items[i].kind != kind) continue;
+            if (b.capacity - b.count < decor_vert_cost(items[i].shape) + 16u) continue;
+            emit_decor(b, items[i], mat);
+        }
+    }
+}
+
+} // namespace fs
