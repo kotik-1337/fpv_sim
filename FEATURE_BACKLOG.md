@@ -19,7 +19,7 @@
 | Готово | TASK-00…11a, TASK-13, TASK-14a, HUD/телеметрия, autotune F4, P0/P1 аудита (кроме BUG-11) |
 | Частично | TASK-12 (тени/MB/пост), TASK-15 (replay/PID-tune), TASK-16 (§8.3), BUG-11, A3-01/02, A5-04/07 |
 | В работе | A9-01 yaw inertia (P0) |
-| Следующее | A9-02 UI+мышь → A9-03 реальный пульт → A9-04 PID/rates UI; ground effect; тесты аудита |
+| Следующее | A9-02 UI+мышь → A9-05 полноценный UI + калибровка пульта → A9-03 реальный пульт → A9-04 PID/rates UI; ground effect; тесты аудита |
 | Позже / гейт | TASK-17…20 (профили, payload/CG, редактор, blackbox) |
 | Тесты | 16/17 `ctest` (native): `tests/test_yaw_inertia.cpp` (A6-09) КРАСНЫЙ до фикса A2-08, остальные 16 зелёные; WASM ~435 КБ |
 
@@ -97,10 +97,10 @@
 
 | ID | Название | Ценность | Риск | Owner | DoD | Приоритет/статус |
 |---|---|---|---|---|---|---|
-| A5-08 | Immediate-mode UI: `include/ui/ui.h`, `src/ui/ui.cpp`, клик/ховер/слайдер | ★★★ | M | A5 | окошко в HUD, мышь работает | P1 / NEXT |
+| A5-08 | Immediate-mode UI: `include/ui/ui.h`, `src/ui/ui.cpp`, клик/ховер/слайдер | ★★★ | M | A5 | ядро + draw list + `test_ui` | P1 / DONE (PR #5; интеграция в HUD → A5-14/A3-12) |
 | A5-09 | Переключатели ARM/DISARM, HUD on/off, autotune — дублируют Space/F1/F4 | ★★ | L | A5 | клики меняют то же состояние, что клавиши | P1 / NEXT |
 | A3-08 | Виджеты рисуются в HUD-текстуре | ★★ | M | A3 | 0 дополнительных draw call'ов | P1 / NEXT |
-| A4-08 | SDL mouse events в `platform_window_poll_quit()`, экранные px | ★★ | L | A4 | hover/click доходят до UI | P1 / NEXT |
+| A4-08 | SDL mouse events в `platform_window_poll_quit()`, экранные px | ★★ | L | A4 | `platform_mouse_poll()` + edge-флаги | P1 / DONE (PR #6) |
 | A6-10 | Тест UI-логики без рендера | ★★ | L | A6 | hit-test слайдера, clamp значений | P1 / NEXT |
 
 ## 4.2. A9-03 (P2) — реальная аппаратура и калибровка
@@ -110,8 +110,8 @@
 | ID | Название | Ценность | Риск | Owner | DoD | Приоритет/статус |
 |---|---|---|---|---|---|---|
 | TASK-14 | Raw HID (Win/Linux/WebHID): реальный пульт вместо эмулятора | ★★★ | H | A4 | p99 ≤ 3 мс; fallback работает | P2 / NEXT (зонтик A4-09/A4-10) |
-| A4-09 | Реальный `IHid`: Windows hidapi+QPC, Linux hidraw+EVIOCGRAB, WebHID EM_JS; `1209:4F54`, 64-byte report, Mode 2 CRSF | ★★★ | H | A4 | пульт управляет стиками без SDL Joystick | P2 / NEXT |
-| A4-10 | SPSC queue `pushNearest`/timestamp (ТЗ §6.1) | ★★★ | M | A4 | задержка p99 ≤ 3 мс | P2 / NEXT |
+| A4-09 | Реальный `IHid`: Windows hidapi+QPC, Linux hidraw+EVIOCGRAB, WebHID EM_JS; `1209:4F54`, 64-byte report, Mode 2 CRSF | ★★★ | H | A4 | пульт управляет стиками без SDL Joystick | P2 / PARTIAL (Windows Win32 HID + CRSF + fallback, PR #6; Linux/WebHID → A4-02/A4-03) |
+| A4-10 | SPSC queue `pushNearest`/timestamp (ТЗ §6.1) | ★★★ | M | A4 | задержка p99 ≤ 3 мс | P2 / PARTIAL (`InputQueue` + `test_hid`, PR #6; интеграция в цикл → A4-05) |
 | A5-10 | UI «Radio»: Connect, список устройств, live stick bars, Endpoints/Trim, калибровка min/max/center, реверс оси | ★★ | M | A5 | калибровка мышью | P2 / NEXT (зависит от A9-02) |
 | A5-11 | Сохранение калибровки в профиль (`config/drone_profile.h`) | ★★ | L | A5 | калибровка переживает перезапуск | P2 / NEXT |
 | A6-11 | `test_hid_latency` + smoke с реальным пультом; WebHID fallback Gamepad | ★★★ | M | A6 | p99 ≤ 3 мс задокументирован | P2 / NEXT |
@@ -218,6 +218,22 @@
 |---|---|---|---|---|---|---|
 | A8-06 | Acceptance-test для каждой фичи передать A6 | ★★ | L | A8 | метрики из `docs/features/*` → тесты A6 | P2 / NEXT |
 | A8-07 | Feature freeze перед релизом | ★★ | L | A8 | версия, known issues, HANDOFF/ТЗ обновлены | P3 / LATER |
+
+## 4.12. A9-05 (P1/P2) — Полноценный UI и меню калибровки пульта
+
+Эпик: довести ядро A5-08 до полноценного интерфейса симулятора и отдельного мастера калибровки пульта.
+Владелец: A5. Со-владельцы: A3 (отрисовка виджетов в HUD-текстуре), A4 (мышь/HID), A6 (тесты), A9 (ручная приёмка).
+A5-15 расширяет существующие A5-10/A5-11, не дублируя их: добавляет deadband, Reset, wizard-поток и приёмку.
+
+| ID | Название | Ценность | Риск | Owner | DoD | Приоритет/статус |
+|---|---|---|---|---|---|---|
+| A5-14 | Оболочка UI: стек экранов, навигация, фокус, ввод мышь+клавиатура, масштабирование под окно | ★★★ | M | A5 | экраны открываются/закрываются, фокус и клик работают, 0 лишних draw call'ов | P1 / NEXT (после A5-08) |
+| A5-15 | Экран «Radio Calibration»: Connect/список устройств, live-бары 8 каналов, capture min/max/center, deadband, trim, endpoints, reverse по оси, Reset | ★★★ | M | A5 | калибровка мышью сохраняется (A5-11) и переживает перезапуск | P2 / NEXT (A5-10/A5-11) |
+| A5-16 | Полировка UI: единицы/значения, tooltips, disabled-состояния, подтверждение Apply, горячие клавиши, скриншот-приёмка | ★★ | L | A5 | Agent 9 подтверждает скриншотами native+WASM | P2 / NEXT |
+| A3-12 | Отрисовка UI draw list в HUD-текстуре (текст + rect, без дополнительных draw call'ов) | ★★ | M | A3 | UI виден в HUD, FPS не падает | P1 / NEXT (A3-08) |
+| A6-13 | Тесты UI-навигации и калибровки без рендера: стек экранов, фокус, min/max/center, deadband | ★★ | M | A6 | зелёные `test_ui`/`test_calibration` | P2 / NEXT |
+
+Зависимости: A5-14 → A5-15/A5-16; A5-15 требует A4-09/A4-10 и A5-11; A3-12 параллельно A5-14; A6-13 после A5-14/A5-15.
 
 ---
 
