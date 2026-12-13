@@ -1,5 +1,7 @@
 #include "render/scene.h"
 #include "render/gfx.h"
+#include "render/gfx_ext.h"
+#include "render/dynres.h"
 #include "render/camera.h"
 #include "world/lap.h"
 #include "world/texture_gen.h"
@@ -10,6 +12,8 @@
 #include "core/math.h"
 #include "core/timer.h"
 #include "physics/params.h"
+#include <cstdio>
+#include <cstdlib>
 
 namespace fs {
 
@@ -85,6 +89,35 @@ const Vec3 palette[4] = {
 CameraSettings g_camera = {95.0f, 0.0f, 0.07f, 0.0f, 0.015f};
 f32 g_aspect = 1280.0f / 720.0f;
 
+// ── A3-03: динамическое разрешение ─────────────────────────────────────
+DynResState g_dynres;
+u32 g_level_tex[DYN_LEVELS] = {0};
+u32 g_level_fbo[DYN_LEVELS] = {0};
+u32 g_level_w[DYN_LEVELS] = {0};
+u32 g_level_h[DYN_LEVELS] = {0};
+u32 g_base_w = 0, g_base_h = 0;    // размер целевого FBO (viewport вызывающего)
+u32 g_upscale_vbo = 0;             // полноэкранный квад для апскейла
+f32 g_forced_scale = 0.0f;         // ACE_RENDER_SCALE > 0: фиксированный масштаб
+u32 g_extra_draws = 0;             // ACE_LOAD_DRAWS: искусственная нагрузка
+u64 g_last_frame_us = 0;
+u32 g_last_level = DYN_LEVELS - 1;
+
+// Уровень FBO создаётся лениво: в обычном режиме живёт только 1.0, под
+// нагрузкой добавляются нужные. Размер уровня привязан к целевому viewport.
+bool ensure_level(u32 level) {
+    if (level >= DYN_LEVELS) return false;
+    const f32 k = dynres_level_scale(level);
+    const u32 w = static_cast<u32>(static_cast<f32>(g_base_w) * k + 0.5f);
+    const u32 h = static_cast<u32>(static_cast<f32>(g_base_h) * k + 0.5f);
+    if (w == 0 || h == 0) return false;
+    if (g_level_fbo[level]) return g_level_w[level] == w && g_level_h[level] == h;
+    g_level_tex[level] = gfx_texture_empty(w, h);
+    g_level_fbo[level] = gfx_fbo_create(g_level_tex[level], w, h, true);
+    g_level_w[level] = w;
+    g_level_h[level] = h;
+    return g_level_fbo[level] != 0;
+}
+
 // clamp с явной обработкой NaN: NaN не проходит сравнения и без этого остался бы в настройках.
 f32 clamp_or(f32 v, f32 lo, f32 hi, f32 def) {
     if (v != v) return def;
@@ -97,6 +130,17 @@ bool render_init(const Track& track) {
     g_count = 0;
     // A3-06: ворота-триггеры lap timer (копия геометрии ворот, POD).
     lap_init(track);
+    // A3-03: динамическое разрешение; env-ручки фиксируют масштаб и создают
+    // искусственную нагрузку для замеров FPS до/после (см. отчёт A3-22).
+    dynres_init(g_dynres);
+    g_forced_scale = 0.0f;
+    g_extra_draws = 0;
+    if (const char* v = std::getenv("ACE_RENDER_SCALE"))
+        g_forced_scale = clampf(static_cast<f32>(std::atof(v)), RENDER_SCALE_MIN, 1.0f);
+    if (const char* v = std::getenv("ACE_LOAD_DRAWS"))
+        g_extra_draws = static_cast<u32>(std::atoi(v));
+    g_last_level = DYN_LEVELS - 1;
+    g_last_frame_us = 0;
     const WorldBaked& baked = world_bake_result();
     // A3-20: мир [1]..[6] уже сгенерирован в sim_run. Признак мира: слой [1]
     // заполнил секторы Track и [6] отдал merged static mesh. Иначе — старый
@@ -195,6 +239,20 @@ bool render_init(const Track& track) {
         g_shadow_vbo = gfx_vbo(quad, sizeof(quad));
     }
 
+    // A3-03: полноэкранный квад для апскейла сцены пониженного разрешения.
+    // Нормаль параллельна направлению света gfx_draw → dot = 1, цвет = белый,
+    // т.е. шейдер сцены работает как обычный блит текстуры.
+    {
+        struct V { f32 p[3], n[3], uv[2], c[3]; };
+        const f32 nx = 0.45f, ny = 0.35f, nz = 0.82f;
+        const V quad[6] = {
+            {{-1,-1,0},{nx,ny,nz},{0,0},{1,1,1}}, {{ 1,-1,0},{nx,ny,nz},{1,0},{1,1,1}},
+            {{ 1, 1,0},{nx,ny,nz},{1,1},{1,1,1}}, {{-1,-1,0},{nx,ny,nz},{0,0},{1,1,1}},
+            {{ 1, 1,0},{nx,ny,nz},{1,1},{1,1,1}}, {{-1, 1,0},{nx,ny,nz},{0,1},{1,1,1}}
+        };
+        g_upscale_vbo = gfx_vbo(quad, sizeof(quad));
+    }
+
     // Дрон (в body frame): корпус + лучи + винты
     g_count = 0;
     push_box(Vec3{0,0,0}, Quat{1,0,0,0}, Vec3{0.055f,0.045f,0.018f}, {0.9f,0.9f,0.95f});
@@ -258,16 +316,18 @@ Mat4 camera_view(Vec3 body_p, Quat body_q, const CameraSettings& s) {
     return mat4_look_at(eye, v3_add(eye, fwd), up);
 }
 
-void render_draw(const BodyState& s) {
-    // A3-06: время кадра для lap timer. render_draw вызывается ровно раз за
-    // кадр, поэтому интервал между вызовами = время кадра (без правок loop.cpp).
-    static u64 last_us = 0;
-    const u64 now_us = timer_now_us();
-    const f32 dt_s = last_us ? static_cast<f32>(now_us - last_us) * 1e-6f : 0.0f;
-    last_us = now_us;
-    lap_update(s.p, dt_s);
-
+static void draw_scene(const BodyState& s) {
     gfx_clear();
+    // A3-03: искусственная нагрузка на закраску (ACE_LOAD_DRAWS) — N
+    // полноэкранных проходов до сцены: depth off, сцена затем перекрывает их
+    // полностью, картинка не меняется. Стоимость строго ∝ числу пикселей,
+    // т.е. это именно та нагрузка, которую снимает динамическое разрешение.
+    if (g_extra_draws && g_upscale_vbo) {
+        gfx_depth_test(false);
+        for (u32 i = 0; i < g_extra_draws; ++i)
+            gfx_draw(g_upscale_vbo, g_drone_tex, 6, mat4_identity());
+        gfx_depth_test(true);
+    }
     const CameraSettings cam = camera_settings();
     const Vec3 eye = v3_add(s.p, q_rotate(s.q, Vec3{cam.offset_x, cam.offset_y, cam.offset_z}));
     const Mat4 view = camera_view(s.p, s.q, cam);
@@ -301,7 +361,8 @@ void render_draw(const BodyState& s) {
         prev_valid = true;
     }
 
-    gfx_draw(g_static_vbo, g_tex, g_static_count, mat4_mul(vp, g_static_model));
+    const Mat4 static_mvp = mat4_mul(vp, g_static_model);
+    gfx_draw(g_static_vbo, g_tex, g_static_count, static_mvp);
 
     // Blob shadow под дроном (на высоте террейна, если мир сгенерирован)
     if (g_shadow_vbo) {
@@ -316,6 +377,61 @@ void render_draw(const BodyState& s) {
     }
     const Mat4 model = q_to_mat4(s.q, s.p, 1.0f);
     gfx_draw(g_drone_vbo, g_drone_tex, g_drone_count, mat4_mul(vp, model));
+}
+
+void render_draw(const BodyState& s) {
+    // A3-06/A3-03: render_draw вызывается ровно раз за кадр, поэтому интервал
+    // между вызовами = время кадра (sim/loop.cpp при этом не меняется).
+    const u64 now_us = timer_now_us();
+    const f32 dt_s = g_last_frame_us
+        ? static_cast<f32>(now_us - g_last_frame_us) * 1e-6f : 0.0f;
+    g_last_frame_us = now_us;
+    lap_update(s.p, dt_s);
+
+    // Целевой FBO и viewport выставил вызывающий слой (sim/loop.cpp).
+    // Запоминаем их, чтобы восстановить после рендера в промежуточный FBO.
+    i32 vx = 0, vy = 0, vw = 0, vh = 0;
+    gfx_get_viewport(vx, vy, vw, vh);
+    if (vw <= 0 || vh <= 0) { vx = 0; vy = 0; vw = 1280; vh = 720; }
+    g_base_w = static_cast<u32>(vw);
+    g_base_h = static_cast<u32>(vh);
+    const u32 target_fbo = gfx_current_fbo();
+
+    // A3-03: масштаб по времени кадра. ACE_RENDER_SCALE фиксирует его для
+    // замеров FPS «до/после» на искусственной нагрузке (ACE_LOAD_DRAWS).
+    if (g_forced_scale > 0.0f) {
+        g_dynres.scale = g_forced_scale;
+    } else if (dt_s > 0.0f) {
+        dynres_update(g_dynres, dt_s * 1000.0f, dt_s);
+    }
+    const u32 level = dynres_level(g_dynres.scale);
+    dynres_set_applied(dynres_level_scale(level));
+    if (level != g_last_level) {
+        if (g_forced_scale <= 0.0f)
+            std::fprintf(stderr, "[dynres] scale %.2f (frame %.1f ms)\n",
+                         static_cast<double>(dynres_level_scale(level)),
+                         static_cast<double>(dt_s * 1000.0f));
+        g_last_level = level;
+    }
+
+    // При масштабе 1.0 рисуем прямо в целевой FBO, как раньше: без накладных
+    // расходов и лишнего прохода.
+    if (level != DYN_LEVELS - 1 && ensure_level(level)) {
+        gfx_bind_fbo(g_level_fbo[level]);
+        gfx_viewport(0, 0, static_cast<i32>(g_level_w[level]),
+                     static_cast<i32>(g_level_h[level]));
+        draw_scene(s);
+        gfx_bind_fbo(target_fbo);
+        gfx_viewport(vx, vy, vw, vh);
+        // Апскейл: билинейно растягиваем сцену уровня на весь экран. HUD
+        // рисуется после post-прохода в полном разрешении (hud.cpp).
+        gfx_depth_test(false);
+        gfx_blend(false);
+        gfx_draw(g_upscale_vbo, g_level_tex[level], 6, mat4_identity());
+        gfx_depth_test(true);
+    } else {
+        draw_scene(s);
+    }
 }
 
 u32 render_vertex_count() { return g_static_count + g_drone_count; }

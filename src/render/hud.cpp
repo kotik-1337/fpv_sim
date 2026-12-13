@@ -1,5 +1,6 @@
 #include "render/hud.h"
 #include "render/gfx.h"
+#include "render/dynres.h"
 #include "world/lap.h"
 #include "ui/ui.h"
 #include "core/constants.h"
@@ -243,6 +244,13 @@ void hud_draw(const BodyState& s, const StickSample& in, bool armed) {
         else
             std::snprintf(buf, sizeof(buf), "LAP %5.1f S  BEST --.- S", lap.current_s);
         text(300, 6, buf, 255, 220, 120);
+    }
+
+    // A3-03: фактический масштаб сцены (динамическое разрешение).
+    const f32 res_scale = dynres_applied();
+    if (res_scale < 0.999f) {
+        std::snprintf(buf, sizeof(buf), "RES %3.0f%%", res_scale * 100.0f);
+        text(300, 18, buf, 120, 200, 230);
     }
 
     ui_overlay();   // A5-14: экраны UI поверх HUD в той же текстуре
