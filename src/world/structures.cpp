@@ -761,15 +761,18 @@ bool obb2_overlap(const Obb2& a, const Obb2& b) {
 }
 
 // Poisson-подобное правило: не меньше OBSTACLE_MIN_DIST между центрами
-// и никаких пересечений объёмов (точный SAT по 2D-проекции).
-bool poisson_ok(const Track& t, const Obstacle& o) {
+// и никаких пересечений объёмов (точный SAT по 2D-проекции). clearance
+// анкера может требовать большего зазора, чем базовый минимум.
+bool poisson_ok(const Track& t, const Obstacle& o, f32 clearance) {
+    const f32 min_d = clearance > STRUCT_OBSTACLE_MIN_DIST ? clearance
+                                                          : STRUCT_OBSTACLE_MIN_DIST;
     const Obb2 b = obb2_of(o);
     const f32 b_circ = std::sqrt(b.h0 * b.h0 + b.h1 * b.h1);
     for (u32 i = 0; i < t.obs_count; ++i) {
         const f32 dx = o.p.x - t.obs[i].p.x;
         const f32 dy = o.p.y - t.obs[i].p.y;
         const f32 d2 = dx * dx + dy * dy;
-        if (d2 < STRUCT_OBSTACLE_MIN_DIST * STRUCT_OBSTACLE_MIN_DIST) return false;
+        if (d2 < min_d * min_d) return false;
         const Obb2 a = obb2_of(t.obs[i]);
         const f32 a_circ = std::sqrt(a.h0 * a.h0 + a.h1 * a.h1);
         const f32 sep = a_circ + b_circ;
@@ -1066,33 +1069,58 @@ static PlacementStats g_pstats;
 
 struct AnchorSlot {
     Vec3 p;
-    f32 radius;
-    u8 kind;    // PropAnchor
-    u8 tier;    // PropTier
+    Vec3 tangent;   // направление «вдоль» поверхности (обычно тангент трассы)
+    f32 radius;     // радиус пятна, где ищется точка
+    u8 kind;        // PropAnchor
+    u8 tier;        // PropTier
     u8 sector;
 };
 
 constexpr u32 PLACE_CLUSTERS = 48;              // композиций вокруг трассы
+constexpr u32 PLACE_BOUNDARY_GROUPS = 12;       // композиций на кромке арены
 constexpr u32 PLACE_SLOTS_PER_CLUSTER = 13;     // 1 + 3 + 9 (максимум)
-constexpr u32 PLACE_ANCHOR_MAX = PLACE_CLUSTERS * PLACE_SLOTS_PER_CLUSTER + 8;
+constexpr u32 PLACE_ANCHOR_MAX =
+    PLACE_CLUSTERS * PLACE_SLOTS_PER_CLUSTER + PLACE_BOUNDARY_GROUPS * 4 + 16;
 constexpr u32 PLACE_CANDIDATES = 6;             // кандидатов на слот
 constexpr f32 PLACE_HERO_R = 9.0f;
 constexpr f32 PLACE_SUPPORT_R = 6.5f;
 constexpr f32 PLACE_FILLER_R = 4.0f;
 
-// Сектор задаёт вид якоря: открытая зона/сетка/ряды/хребет.
-u8 anchor_kind_for_sector(u32 sec) {
+// Метрики модульных сеток (совпадают с гайдом .loc: паркинг 8 м,
+// парковочное место 5×5.5 м, ярус трибуны 4 м).
+constexpr f32 PLACE_GRID_STEP = 8.0f;
+constexpr f32 PLACE_BAY_W = 5.0f;
+constexpr f32 PLACE_BAY_D = 5.5f;
+constexpr f32 PLACE_STAND_TIER_W = 4.0f;
+constexpr u32 PLACE_DARTS = 8192;               // добор случайными точками
+
+// Первичный/вторичный анкер сектора: поверхность и вариация.
+u8 anchor_primary_for_sector(u32 sec) {
     switch (sec % SECTOR_COUNT) {
-        case 0: return PROP_ANCHOR_ZONE;
+        case 0: return PROP_ANCHOR_FLOOR;
         case 1: return PROP_ANCHOR_GRID;
         case 2: return PROP_ANCHOR_BAY;
         default: return PROP_ANCHOR_RIDGE;
+    }
+}
+u8 anchor_secondary_for_sector(u32 sec) {
+    switch (sec % SECTOR_COUNT) {
+        case 0: return PROP_ANCHOR_PLATFORM;
+        case 1: return PROP_ANCHOR_TRACK;
+        case 2: return PROP_ANCHOR_FLOOR;
+        default: return PROP_ANCHOR_CORNER;
     }
 }
 
 // Правило уровня → семейство архетипов (грамматика сектора, не голый rng).
 u16 rule_archetype(Rng32& local, u8 tier, u8 anchor, u32 sector) {
     const u32 base = (sector * 2u + anchor) % OBSTACLE_ARCHETYPES;
+    // Подвесные анкоры (потолок) не должны давать башни/колонны в пол.
+    if (anchor == PROP_ANCHOR_CEILING) {
+        static const u16 hang[4] = {OBS_ARCH_FRAME, OBS_ARCH_CONE,
+                                    OBS_ARCH_BLOCK, OBS_ARCH_SLAB};
+        return hang[(base + local.range_i(0, 3)) % 4];
+    }
     switch (tier) {
         case PROP_TIER_HERO: {
             static const u16 hero[3] = {OBS_ARCH_TOWER, OBS_ARCH_ARCH, OBS_ARCH_COLUMN};
@@ -1120,10 +1148,12 @@ f32 tier_scale(u8 tier) {
     }
 }
 
-// Генерация якорных слотов: кластеры вдоль трассы, число filler'ов в
-// кластере пропорционально плотности сектора (маска плотности).
-u32 build_anchor_slots(const Track& track, AnchorSlot* slots) {
+// Генерация якорных слотов: кластеры вдоль трассы + композиции на кромке
+// арены. Каждый слот проходит через реестр анкеров (anchor_frame): число
+// filler'ов в кластере пропорционально плотности сектора (маска плотности).
+u32 build_anchor_slots(const Track& track, const SpaceBounds& space, AnchorSlot* slots) {
     u32 n = 0;
+    AnchorFrame af;
     for (u32 c = 0; c < PLACE_CLUSTERS; ++c) {
         const f32 t = (static_cast<f32>(c) + 0.5f) / static_cast<f32>(PLACE_CLUSTERS);
         Vec3 pos, tan;
@@ -1138,33 +1168,98 @@ u32 build_anchor_slots(const Track& track, AnchorSlot* slots) {
         const u32 sec = sector_at(track, center.x, center.y);
         const u32 density = (track.sector_count > 0 && sec < track.sector_count)
                                 ? track.sector[sec].density : 128u;
-        const u8 kind = anchor_kind_for_sector(sec);
+        const u8 primary = anchor_primary_for_sector(sec);
+        const u8 secondary = anchor_secondary_for_sector(sec);
         const u32 filler_n = 3u + (density * 6u) / 255u;   // 3..9
 
         if (n + 4u + filler_n > PLACE_ANCHOR_MAX) break;
-        slots[n++] = AnchorSlot{center, PLACE_HERO_R, PROP_ANCHOR_CLUSTER,
-                                PROP_TIER_HERO, static_cast<u8>(sec)};
+        // Hero: центр композиции.
+        if (anchor_frame(PROP_ANCHOR_CLUSTER, space, center, tan, af)) {
+            slots[n++] = AnchorSlot{af.p, tan, PLACE_HERO_R, PROP_ANCHOR_CLUSTER,
+                                    PROP_TIER_HERO, static_cast<u8>(sec)};
+        }
+        // Supporting: первичный, вторичный и пол.
+        const u8 sup[3] = {primary, secondary, static_cast<u8>(PROP_ANCHOR_FLOOR)};
         for (u32 k = 0; k < 3; ++k) {
-            slots[n++] = AnchorSlot{center, PLACE_SUPPORT_R,
-                                    (k == 0) ? kind : static_cast<u8>(PROP_ANCHOR_CLUSTER),
+            if (!anchor_frame(sup[k], space, center, tan, af)) continue;
+            slots[n++] = AnchorSlot{af.p, tan, PLACE_SUPPORT_R, sup[k],
                                     PROP_TIER_SUPPORTING, static_cast<u8>(sec)};
         }
+        // Filler: чередование первичного анкера и сетки.
         for (u32 k = 0; k < filler_n; ++k) {
-            slots[n++] = AnchorSlot{center, PLACE_FILLER_R,
-                                    (k & 1u) ? static_cast<u8>(PROP_ANCHOR_GRID) : kind,
+            const u8 kind = (k & 1u) ? static_cast<u8>(PROP_ANCHOR_GRID) : primary;
+            if (!anchor_frame(kind, space, center, tan, af)) continue;
+            slots[n++] = AnchorSlot{af.p, tan, PLACE_FILLER_R, kind,
                                     PROP_TIER_FILLER, static_cast<u8>(sec)};
+        }
+    }
+
+    // Композиции на кромке арены: wall/corner/platform. В indoor-мирах
+    // сюда же попадут stand/ceiling (флаги SpaceBounds).
+    for (u32 k = 0; k < PLACE_BOUNDARY_GROUPS; ++k) {
+        const f32 a = STRUCT_TWO_PI * (static_cast<f32>(k) + 0.5f) /
+                      static_cast<f32>(PLACE_BOUNDARY_GROUPS);
+        f32 sa, ca;
+        det_sincos(a, sa, ca);
+        const Vec3 seed = {ca * space.wall_radius * 0.92f,
+                           sa * space.wall_radius * 0.92f,
+                           space.floor_z + 2.0f};
+        const Vec3 tang = {-sa, ca, 0.0f};
+        u8 kind = PROP_ANCHOR_WALL;
+        if (k % 3u == 1u) kind = PROP_ANCHOR_CORNER;
+        else if (k % 3u == 2u) kind = PROP_ANCHOR_PLATFORM;
+        if (!anchor_frame(kind, space, seed, tang, af)) continue;
+        if (n + 4u > PLACE_ANCHOR_MAX) break;
+        const u8 sec = static_cast<u8>(sector_at(track, af.p.x, af.p.y));
+        slots[n++] = AnchorSlot{af.p, tang, PLACE_SUPPORT_R, kind,
+                                PROP_TIER_SUPPORTING, sec};
+        for (u32 j = 0; j < 3; ++j) {
+            slots[n++] = AnchorSlot{af.p, tang, PLACE_FILLER_R, kind,
+                                    PROP_TIER_FILLER, sec};
         }
     }
     return n;
 }
 
+// Посадка объекта по поверхности анкера: потолок (свисает), стена
+// (прижимается изнутри, нормаль внутрь), ярус трибуны. Пол/площадка уже
+// посажены make_obstacle на world_height_at.
+void seat_on_anchor(u8 anchor, const AnchorFrame& af, const SpaceBounds& sp,
+                    Obstacle& o) {
+    switch (anchor_spec(anchor).surface) {
+        case ANCHOR_SURFACE_CEILING:
+            o.p.z = sp.ceiling_z - o.half.z;
+            break;
+        case ANCHOR_SURFACE_WALL: {
+            const f32 r = std::sqrt(o.p.x * o.p.x + o.p.y * o.p.y);
+            if (r > 1e-5f) {
+                const f32 ground_old = world_height_at(o.p.x, o.p.y);
+                const f32 ca = o.p.x / r, sa = o.p.y / r;
+                const f32 inside = sp.wall_radius - o.half.y;
+                o.p.x = ca * inside;
+                o.p.y = sa * inside;
+                o.q = yaw_quat(det_atan2(sa, ca) + STRUCT_PI * 0.5f);
+                // Объект остаётся посаженным на рельеф после сдвига к стене.
+                o.p.z += world_height_at(o.p.x, o.p.y) - ground_old;
+            }
+        } break;
+        case ANCHOR_SURFACE_FLOOR:
+        default:
+            if (anchor == PROP_ANCHOR_STAND) o.p.z = af.p.z + o.half.z;
+            break;
+    }
+    if (o.p.z - o.half.z < sp.floor_z) o.p.z = sp.floor_z + o.half.z;
+    if (o.p.z + o.half.z > sp.ceiling_z) o.p.z = sp.ceiling_z - o.half.z;
+}
+
 // Один слот: до PLACE_CANDIDATES позиций внутри радиуса якоря; первая,
-// прошедшая все маски, становится объектом.
+// прошедшая реестр анкеров и все маски, становится объектом.
 bool try_place_slot(WorldBuilder& b, Track& track, const PlaceCtx& pc,
-                    const AnchorSlot& slot, u32 slot_id) {
+                    const SpaceBounds& space, const AnchorSlot& slot, u32 slot_id) {
     if (track.obs_count >= OBSTACLE_COUNT) return false;
     const f32 arena = (track.arena_radius > 1.0f) ? track.arena_radius : 70.0f;
     const f32 lim = arena + 6.0f;
+    const AnchorSpec& as = anchor_spec(slot.kind);
     Rng32 local(world_mix_u32(track.seed ^ (slot_id * 0x9E3779B9u + 0x85EBCA6Bu)));
 
     // Hero-слоты пробуют больше кандидатов: композиция без hero читается хуже.
@@ -1175,8 +1270,16 @@ bool try_place_slot(WorldBuilder& b, Track& track, const PlaceCtx& pc,
         const f32 r = std::sqrt(local.next_f32()) * slot.radius;
         f32 sa, ca;
         det_sincos(ang, sa, ca);
-        const f32 x = slot.p.x + ca * r;
-        const f32 y = slot.p.y + sa * r;
+        const Vec3 seed = {slot.p.x + ca * r, slot.p.y + sa * r, slot.p.z};
+
+        // Реестр анкеров: геометрия поверхности и маска допустимой области.
+        AnchorFrame af;
+        if (!anchor_frame(slot.kind, space, seed, slot.tangent, af) ||
+            !anchor_allowed(slot.kind, space, af.p)) {
+            ++g_pstats.rejected_mask;
+            continue;
+        }
+        const f32 x = af.p.x, y = af.p.y;
 
         // Маска арены и запретная зона стартовой площадки.
         if (x * x + y * y > lim * lim) { ++g_pstats.rejected_arena; continue; }
@@ -1186,14 +1289,37 @@ bool try_place_slot(WorldBuilder& b, Track& track, const PlaceCtx& pc,
             continue;
         }
 
-        // Маска коридора трассы.
+        // Маска коридора трассы; якорь track живёт в полосе у трассы.
         Vec3 nearest;
         f32 d_track = dist_to_track_xy(pc, x, y, &nearest);
-        if (d_track < STRUCT_TRACK_CLEAR) { ++g_pstats.rejected_corridor; continue; }
+        if (slot.kind == PROP_ANCHOR_TRACK) {
+            if (d_track < STRUCT_TRACK_CLEAR ||
+                d_track > STRUCT_TRACK_CLEAR + as.radius + 6.0f) {
+                ++g_pstats.rejected_corridor;
+                continue;
+            }
+        } else if (d_track < STRUCT_TRACK_CLEAR) {
+            ++g_pstats.rejected_corridor;
+            continue;
+        }
 
         // Маска проёма/подхода ворот.
         const f32 ground = world_height_at(x, y);
-        if (!gate_clear(track, Vec3{x, y, ground})) { ++g_pstats.rejected_gate; continue; }
+        if (!gate_clear(track, Vec3{x, y, ground})) {
+            ++g_pstats.rejected_gate;
+            continue;
+        }
+
+        // Платформа требует ровной площадки; хребет — не низины.
+        const f32 slope = world_slope_at(x, y);
+        if (slot.kind == PROP_ANCHOR_PLATFORM && slope > 0.35f) {
+            ++g_pstats.rejected_slope;
+            continue;
+        }
+        if (slot.kind == PROP_ANCHOR_RIDGE && ground < space.floor_z + 1.0f) {
+            ++g_pstats.rejected_mask;
+            continue;
+        }
 
         // Правило уровня → архетип; посадка на террейн и склон внутри.
         const u16 arch = rule_archetype(local, slot.tier, slot.kind, slot.sector);
@@ -1203,6 +1329,14 @@ bool try_place_slot(WorldBuilder& b, Track& track, const PlaceCtx& pc,
             ++g_pstats.rejected_slope;
             continue;
         }
+        // Посадка по поверхности анкера (потолок/стена/ярус).
+        seat_on_anchor(slot.kind, af, space, o);
+        if (o.p.z - o.half.z < space.floor_z - 0.05f ||
+            o.p.z + o.half.z > space.ceiling_z + 0.05f) {
+            ++g_pstats.rejected_mask;
+            continue;
+        }
+
         // Уточнённый коридор: габарит объекта тоже не заходит в коридор.
         d_track = dist_to_track_xy(pc, o.p.x, o.p.y, nullptr);
         if (d_track - obs_radius(o) < STRUCT_TRACK_CLEAR) {
@@ -1214,7 +1348,11 @@ bool try_place_slot(WorldBuilder& b, Track& track, const PlaceCtx& pc,
             ++g_pstats.rejected_gate;
             continue;
         }
-        if (!poisson_ok(track, o)) { ++g_pstats.rejected_poisson; continue; }
+        // Poisson внутри маски: clearance анкера + SAT OBB.
+        if (!poisson_ok(track, o, as.clearance)) {
+            ++g_pstats.rejected_poisson;
+            continue;
+        }
         if (b.capacity - b.count < obstacle_vert_cost(arch)) {
             ++g_pstats.rejected_budget;
             continue;
@@ -1226,7 +1364,7 @@ bool try_place_slot(WorldBuilder& b, Track& track, const PlaceCtx& pc,
         ++g_pstats.placed_tier[slot.tier];
         ++g_pstats.placed_anchor[slot.kind];
         g_pstats.hash = world_mix_u32(g_pstats.hash ^
-            (static_cast<u32>(o.type) + 0x100u * (slot.kind + 4u * slot.tier)));
+            (static_cast<u32>(o.type) + 0x100u * (slot.kind + 16u * slot.tier)));
 
         const Palette pal = palette_at(slot.sector);
         Rng32 visual = local_rng(track.seed, o.id);
@@ -1247,19 +1385,20 @@ void place_obstacles(WorldBuilder& b, Rng32& rng, Track& track) {
     PlaceCtx pc;
     track_points_init(pc);
 
+    const SpaceBounds space = space_bounds_from_track(track);
     static AnchorSlot slots[PLACE_ANCHOR_MAX];
-    const u32 n = build_anchor_slots(track, slots);
+    const u32 n = build_anchor_slots(track, space, slots);
     g_pstats.anchors = n;
-    g_pstats.clusters = PLACE_CLUSTERS;
+    g_pstats.clusters = PLACE_CLUSTERS + PLACE_BOUNDARY_GROUPS;
 
     for (u32 tier = 0; tier < PROP_TIER_COUNT && track.obs_count < OBSTACLE_COUNT; ++tier) {
         for (u32 i = 0; i < n && track.obs_count < OBSTACLE_COUNT; ++i) {
             if (slots[i].tier != tier) continue;
-            try_place_slot(b, track, pc, slots[i], i);
+            try_place_slot(b, track, pc, space, slots[i], i);
         }
     }
 
-    // Добор: jittered grid по арене, но всё ещё правило filler + якорь grid.
+    // Добор: jittered grid по арене, но всё ещё правило filler + якорь floor.
     const f32 arena = (track.arena_radius > 1.0f) ? track.arena_radius : 70.0f;
     const f32 lim = arena + 6.0f;
     const u32 cells = static_cast<u32>((2.0f * lim) / STRUCT_GRID_STEP) + 1;
@@ -1271,10 +1410,25 @@ void place_obstacles(WorldBuilder& b, Rng32& rng, Track& track) {
             const f32 y = -lim + (static_cast<f32>(gj) + 0.5f) * STRUCT_GRID_STEP +
                           rng.range(-STRUCT_GRID_JITTER, STRUCT_GRID_JITTER);
             const u32 sec = sector_at(track, x, y);
-            AnchorSlot s = {Vec3{x, y, 0.0f}, 0.0f, PROP_ANCHOR_GRID,
-                            PROP_TIER_FILLER, static_cast<u8>(sec)};
-            try_place_slot(b, track, pc, s, slot_id++);
+            AnchorSlot s = {Vec3{x, y, 0.0f}, Vec3{1.0f, 0.0f, 0.0f}, 0.0f,
+                            PROP_ANCHOR_FLOOR, PROP_TIER_FILLER, static_cast<u8>(sec)};
+            try_place_slot(b, track, pc, space, s, slot_id++);
         }
+    }
+
+    // Последний добор: детерминированные «дротики» по арене (тот же анкер
+    // floor и правило filler). Нужен, чтобы дискретная сетка не оставляла
+    // бюджет Track недозаполненным в узких местах между масками.
+    for (u32 attempt = 0; attempt < PLACE_DARTS && track.obs_count < OBSTACLE_COUNT;
+         ++attempt) {
+        const f32 a = rng.range(0.0f, STRUCT_TWO_PI);
+        const f32 rr = std::sqrt(rng.next_f32()) * lim;
+        f32 sa, ca;
+        det_sincos(a, sa, ca);
+        const u32 sec = sector_at(track, ca * rr, sa * rr);
+        AnchorSlot s = {Vec3{ca * rr, sa * rr, 0.0f}, Vec3{1.0f, 0.0f, 0.0f}, 0.0f,
+                        PROP_ANCHOR_ZONE, PROP_TIER_FILLER, static_cast<u8>(sec)};
+        try_place_slot(b, track, pc, space, s, slot_id++);
     }
 }
 
@@ -1704,12 +1858,179 @@ GateSpec gate_archetype_spec(u16 type) {
 
 const char* prop_anchor_name(u8 anchor) {
     switch (anchor) {
-        case PROP_ANCHOR_ZONE:    return "zone";
-        case PROP_ANCHOR_GRID:    return "grid";
-        case PROP_ANCHOR_BAY:     return "bay";
-        case PROP_ANCHOR_RIDGE:   return "ridge";
-        case PROP_ANCHOR_CLUSTER: return "cluster";
-        default:                 return "?";
+        case PROP_ANCHOR_ZONE:     return "zone";
+        case PROP_ANCHOR_GRID:     return "grid";
+        case PROP_ANCHOR_BAY:      return "bay";
+        case PROP_ANCHOR_RIDGE:    return "ridge";
+        case PROP_ANCHOR_CLUSTER:  return "cluster";
+        case PROP_ANCHOR_FLOOR:    return "floor";
+        case PROP_ANCHOR_CEILING:  return "ceiling";
+        case PROP_ANCHOR_WALL:     return "wall";
+        case PROP_ANCHOR_CORNER:   return "corner";
+        case PROP_ANCHOR_STAND:    return "stand";
+        case PROP_ANCHOR_TRACK:    return "track";
+        case PROP_ANCHOR_PLATFORM: return "platform";
+        default:                  return "?";
+    }
+}
+
+// Реестр анкеров (A3-38): имя, поверхность, clearance, радиус пятна.
+const AnchorSpec& anchor_spec(u8 anchor) {
+    static const AnchorSpec kSpecs[PROP_ANCHOR_COUNT] = {
+        {"zone",     ANCHOR_SURFACE_FLOOR,   2.5f, 8.0f},
+        {"grid",     ANCHOR_SURFACE_FLOOR,   1.2f, 8.0f},
+        {"bay",      ANCHOR_SURFACE_FLOOR,   1.0f, 5.5f},
+        {"ridge",    ANCHOR_SURFACE_FLOOR,   3.0f, 7.0f},
+        {"cluster",  ANCHOR_SURFACE_FLOOR,   3.0f, 9.0f},
+        {"floor",    ANCHOR_SURFACE_FLOOR,   2.5f, 6.0f},
+        {"ceiling",  ANCHOR_SURFACE_CEILING, 1.0f, 4.0f},
+        {"wall",     ANCHOR_SURFACE_WALL,    1.5f, 5.0f},
+        {"corner",   ANCHOR_SURFACE_FLOOR,   3.0f, 6.0f},
+        {"stand",    ANCHOR_SURFACE_FLOOR,   1.5f, 4.0f},
+        {"track",    ANCHOR_SURFACE_FLOOR,   2.0f, 3.0f},
+        {"platform", ANCHOR_SURFACE_FLOOR,   2.5f, 6.0f},
+    };
+    return kSpecs[anchor < PROP_ANCHOR_COUNT ? anchor : 0];
+}
+
+// Границы открытого мира: пол = рельеф, стена = кромка арены. Потолок и
+// трибуны появятся с архетипами garage/stadium (A3-44/A3-48).
+SpaceBounds space_bounds_from_track(const Track& track) {
+    SpaceBounds sp;
+    sp.floor_z = 0.0f;
+    sp.ceiling_z = 30.0f;   // open-дефолт схемы локаций
+    sp.wall_radius = (track.arena_radius > 1.0f) ? track.arena_radius : 70.0f;
+    sp.stand_r0 = sp.wall_radius * 0.75f;
+    sp.stand_r1 = sp.wall_radius;
+    sp.stand_h = 6.0f;
+    sp.flags = SPACE_HAS_WALLS;
+    return sp;
+}
+
+// Геометрия анкера: точка + нормаль поверхности + касательная. seed задаёт
+// желаемое место, функция детерминированно «привязывает» его к поверхности.
+bool anchor_frame(u8 anchor, const SpaceBounds& space, Vec3 seed, Vec3 track_t,
+                  AnchorFrame& out) {
+    if (space.ceiling_z <= space.floor_z) return false;
+    Vec3 t = {track_t.x, track_t.y, 0.0f};
+    if (v3_len2(t) < 1e-8f) t = Vec3{1.0f, 0.0f, 0.0f};
+    out.p = seed;
+    out.normal = Vec3{0.0f, 0.0f, 1.0f};
+    out.tangent = v3_norm(t);
+    out.surface = ANCHOR_SURFACE_FLOOR;
+
+    switch (anchor) {
+        case PROP_ANCHOR_FLOOR:
+        case PROP_ANCHOR_PLATFORM:
+        case PROP_ANCHOR_ZONE:
+        case PROP_ANCHOR_CLUSTER:
+        case PROP_ANCHOR_RIDGE:
+        case PROP_ANCHOR_TRACK:
+            out.p.z = space.floor_z;
+            break;
+        case PROP_ANCHOR_CEILING:
+            if (!(space.flags & SPACE_HAS_CEILING)) return false;
+            out.p.z = space.ceiling_z;
+            out.normal = Vec3{0.0f, 0.0f, -1.0f};
+            out.surface = ANCHOR_SURFACE_CEILING;
+            break;
+        case PROP_ANCHOR_WALL: {
+            if (!(space.flags & SPACE_HAS_WALLS) || space.wall_radius <= 0.0f) return false;
+            const f32 a = det_atan2(seed.y, seed.x);
+            f32 sa, ca;
+            det_sincos(a, sa, ca);
+            out.p = Vec3{space.wall_radius * ca, space.wall_radius * sa,
+                         clampf(seed.z, space.floor_z + 0.5f, space.ceiling_z - 0.5f)};
+            out.normal = Vec3{-ca, -sa, 0.0f};
+            out.surface = ANCHOR_SURFACE_WALL;
+        } break;
+        case PROP_ANCHOR_GRID:
+            out.p = Vec3{std::floor(seed.x / PLACE_GRID_STEP + 0.5f) * PLACE_GRID_STEP,
+                         std::floor(seed.y / PLACE_GRID_STEP + 0.5f) * PLACE_GRID_STEP,
+                         space.floor_z};
+            break;
+        case PROP_ANCHOR_BAY:
+            out.p = Vec3{std::floor(seed.x / PLACE_BAY_W + 0.5f) * PLACE_BAY_W,
+                         std::floor(seed.y / PLACE_BAY_D + 0.5f) * PLACE_BAY_D,
+                         space.floor_z};
+            break;
+        case PROP_ANCHOR_CORNER: {
+            if (!(space.flags & SPACE_HAS_WALLS) || space.wall_radius <= 0.0f) return false;
+            const f32 a = det_atan2(seed.y, seed.x);
+            const f32 quarter = STRUCT_PI * 0.5f;
+            const f32 snapped = std::floor(a / quarter + 0.5f) * quarter;
+            f32 sa, ca;
+            det_sincos(snapped, sa, ca);
+            const f32 r = space.wall_radius * 0.7f;
+            out.p = Vec3{r * ca, r * sa, space.floor_z};
+            out.normal = v3_norm(Vec3{-ca, -sa, 0.6f});
+        } break;
+        case PROP_ANCHOR_STAND: {
+            if (!(space.flags & SPACE_HAS_STANDS) || space.stand_r1 <= space.stand_r0)
+                return false;
+            const f32 a = det_atan2(seed.y, seed.x);
+            f32 sa, ca;
+            det_sincos(a, sa, ca);
+            const f32 r0 = std::sqrt(seed.x * seed.x + seed.y * seed.y);
+            const f32 r = clampf(r0, space.stand_r0, space.stand_r1);
+            const f32 tier = std::floor((r - space.stand_r0) / PLACE_STAND_TIER_W);
+            out.p = Vec3{r * ca, r * sa, space.floor_z + (tier + 1.0f) * space.stand_h};
+            out.normal = v3_norm(Vec3{-ca, -sa, 0.5f});
+        } break;
+        default:
+            return false;
+    }
+    return true;
+}
+
+// Маска допустимой области анкера (точка принадлежит поверхности/пятну).
+bool anchor_allowed(u8 anchor, const SpaceBounds& space, Vec3 p) {
+    if (!(std::isfinite(p.x) && std::isfinite(p.y) && std::isfinite(p.z))) return false;
+    if (anchor >= PROP_ANCHOR_COUNT) return false;
+    if (p.z < space.floor_z - 0.5f || p.z > space.ceiling_z + 0.5f) return false;
+    const f32 r = std::sqrt(p.x * p.x + p.y * p.y);
+    const bool walls = (space.flags & SPACE_HAS_WALLS) && space.wall_radius > 0.0f;
+    if (walls && anchor != PROP_ANCHOR_WALL && r > space.wall_radius + 0.5f) return false;
+
+    switch (anchor) {
+        case PROP_ANCHOR_FLOOR:
+        case PROP_ANCHOR_ZONE:
+        case PROP_ANCHOR_CLUSTER:
+        case PROP_ANCHOR_RIDGE:
+        case PROP_ANCHOR_TRACK:
+        case PROP_ANCHOR_PLATFORM:
+            return true;
+        case PROP_ANCHOR_CEILING:
+            return (space.flags & SPACE_HAS_CEILING) &&
+                   std::fabs(p.z - space.ceiling_z) <= 0.75f;
+        case PROP_ANCHOR_WALL:
+            return walls && r <= space.wall_radius + 0.5f &&
+                   r >= space.wall_radius * 0.5f;
+        case PROP_ANCHOR_CORNER: {
+            if (!walls) return false;
+            const f32 a = det_atan2(p.y, p.x);
+            const f32 quarter = STRUCT_PI * 0.5f;
+            const f32 rel = a - std::floor(a / quarter + 0.5f) * quarter;
+            return std::fabs(rel) <= 0.30f && r >= space.wall_radius * 0.4f &&
+                   r <= space.wall_radius;
+        }
+        case PROP_ANCHOR_STAND:
+            return (space.flags & SPACE_HAS_STANDS) &&
+                   r >= space.stand_r0 - 0.5f && r <= space.stand_r1 + 0.5f &&
+                   p.z >= space.floor_z;
+        case PROP_ANCHOR_GRID: {
+            const f32 g = PLACE_GRID_STEP;
+            const f32 dx = p.x - std::floor(p.x / g + 0.5f) * g;
+            const f32 dy = p.y - std::floor(p.y / g + 0.5f) * g;
+            return std::fabs(dx) <= 1.0f && std::fabs(dy) <= 1.0f;
+        }
+        case PROP_ANCHOR_BAY: {
+            const f32 dx = p.x - std::floor(p.x / PLACE_BAY_W + 0.5f) * PLACE_BAY_W;
+            const f32 dy = p.y - std::floor(p.y / PLACE_BAY_D + 0.5f) * PLACE_BAY_D;
+            return std::fabs(dx) <= 0.75f && std::fabs(dy) <= 0.75f;
+        }
+        default:
+            return false;
     }
 }
 

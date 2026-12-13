@@ -61,15 +61,15 @@ static void test_world_golden() {
                 baked.obstacles_skipped, baked.gates_skipped);
 
     // Golden-значения отчёта 3f (A3-21): native == WASM, один seed = один мир.
-    // A3-32/A3-33 (3b, 2026-12-13): значения пересчитаны после осознанной
-    // смены контента мира — таксономии ворот v2 и rule-engine размещения
-    // препятствий. A3-34 (3e): merged-хэш обновлён после добавления
-    // LED-полос ворот (эмиссия, 3 бокса × 36 вершин на ворота); коллизия
-    // не изменилась (LED не участвует в collision soup). Структурные
-    // проверки ниже не менялись; детерминизм (два вызова world_generate
-    // с одним seed) проверяет test_world.
-    CHECK(baked.hash == 0x270e43dce77492e1ULL);
-    CHECK(baked.collision_hash == 0xf2fff977u);
+    // A3-32/A3-33 (3b): значения пересчитаны после осознанной смены контента
+    // мира — таксономии ворот v2 и rule-engine размещения препятствий.
+    // A3-38 (3b): повторный пересчёт после расширения реестра анкеров
+    // (floor/ceiling/wall/corner/stand/track/platform) и посадки по поверхности
+    // анкера. A3-34 (3e, merge): merged-хэш учитывает LED-полосы ворот, коллизия
+    // не изменилась. Структурные проверки ниже не менялись; детерминизм
+    // (два вызова world_generate с одним seed) проверяет test_world.
+    CHECK(baked.hash == 0xa02e9f4f07d88b8fULL);
+    CHECK(baked.collision_hash == 0x8fa0f4abu);
     CHECK(baked.collision_tris == 37968u);
 
     // Бюджеты: 32768 террейн (полная 2-м сетка) + 4800 препятствия + 400 ворота.
