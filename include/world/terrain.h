@@ -27,6 +27,9 @@ constexpr f32 TERRAIN_START_R = 10.0f;    // м: радиус плоской с�
 constexpr u32 TERRAIN_SECTORS = 4;        // сектора = квадранты кольца ворот
 
 // Материал земли. ID тайла атласа уточняет 3e (0 = ground по умолчанию).
+// A3-40: слой [2] различает траву/камень/обрыв/трассу подмножеством
+// WorldMaterial из world/texture_gen.h (ID 0..15): GROUND, GROUND_ROCK,
+// ROCK, TRACK. terrain_material_at отдаёт фактический ID клетки.
 constexpr u16 TERRAIN_MATERIAL_GROUND = 0;
 
 // Строит сетку высот по трассе: fbm + domain warp + ridge + box 5×5.
@@ -50,6 +53,21 @@ TerrainSectorSample terrain_sector_sample(u32 sector);
 // A3-16c: сетка для диагностики/тестов и FNV-1a хэш по битам высот.
 const f32* terrain_heights();
 u32 terrain_hash();
+
+// ── A3-40: площадки-мезы (Open Space) ─────────────────────────────────
+// Плоская читаемая вершина над крутым обрывом: якорь для dive-ворот (3a/3b)
+// и hero-лендмарк сектора. Коридор трассы меза не перекрывает по построению.
+struct TerrainPlatform {
+    Vec3 center;      // x, y и абсолютная высота плоской вершины z
+    f32 top_radius;   // гарантированно плоский радиус вершины
+    f32 base_radius;  // внешний радиус подошвы обрыва
+};
+u32 terrain_platform_count();
+bool terrain_platform(u32 index, TerrainPlatform& out);
+
+// Материал земли в точке: ID тайла атласа (WorldMaterial, 0..15).
+// Вне сетки — край, как у world_height_at; до генерации — TERRAIN_MATERIAL_GROUND.
+u16 terrain_material_at(f32 x, f32 y);
 
 // A3-16d: треугольники земли для запекания в коллизии ([6], 3f).
 // A3-21: шаг 1 клетка (2 м) — коллизионная сетка совпадает с визуальным
