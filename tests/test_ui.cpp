@@ -1,5 +1,6 @@
 // A5-08: тест логики immediate-mode UI без рендера (hit-test, клик, слайдер, toggle).
 #include "ui/ui.h"
+#include "ui/radio.h"
 #include "core/constants.h"
 #include "fc/fc_config.h"
 #include <cstdio>
@@ -43,7 +44,14 @@ static bool toggle_frame(UiInput in, bool* value) {
 // A5-14: контекст экранов-каркасов для тестов без FC/рендера.
 static UiContext screen_ctx() {
     static FCConfig cfg;
-    static i16 ch[8] = {1500, 1500, 1000, 1500, 1500, 1500, 1500, 1500};
+    static StickSample sample{};
+    static bool sample_init = false;
+    if (!sample_init) {
+        sample.ch[0] = sample.ch[1] = sample.ch[3] = 1500;
+        sample.ch[2] = 1000;
+        for (u32 i = 4; i < 8; ++i) sample.ch[i] = 1500;
+        sample_init = true;
+    }
     std::memset(&cfg, 0, sizeof(cfg));
     cfg.p[0] = cfg.p[1] = cfg.p[2] = 40.0f;
     cfg.i[0] = cfg.i[1] = cfg.i[2] = 40.0f;
@@ -56,7 +64,8 @@ static UiContext screen_ctx() {
     cfg.dterm_lpf_hz = 110.0f;
     UiContext c{};
     c.fc = &cfg;
-    c.ch = ch;
+    c.stick = &sample;
+    c.radio_name = "TEST RADIO";
     c.radio_connected = true;
     c.armed = false;
     c.vbat = 16.8f;
@@ -374,9 +383,140 @@ static void test_pid_tuning() {
     ui_clear_screens();
 }
 
+// --- A5-25: экран Radio, мастер калибровки и гейт ввода ----------------------
+
+static StickSample radio_sample(i16 roll, i16 pitch, i16 thr, i16 yaw) {
+    StickSample s{};
+    s.ch[CAL_ROLL] = roll;
+    s.ch[CAL_PITCH] = pitch;
+    s.ch[CAL_THROTTLE] = thr;
+    s.ch[CAL_YAW] = yaw;
+    for (u32 i = CAL_AXES; i < 8; ++i) s.ch[i] = 1500;
+    return s;
+}
+
+static StickSample radio_center() { return radio_sample(1500, 1500, 1000, 1500); }
+
+// Кадр экрана Radio с живым семплом пульта.
+static void radio_frame(const StickSample* s, u8 key = UI_KEY_NONE) {
+    UiInput in{};
+    in.key = key;
+    ui_begin(in, 512, 256);
+    UiContext c{};
+    c.stick = s;
+    c.radio_name = "TEST RADIO";
+    c.radio_connected = true;
+    ui_draw_screens(c);
+    ui_end();
+}
+
+// Довести фокус до виджета target стрелками DOWN (с защитой от цикла).
+static void radio_focus_to(i32 target, const StickSample* s) {
+    for (i32 guard = 0; guard < 24 && ui_focus() != target; ++guard)
+        radio_frame(s, UI_KEY_DOWN);
+}
+
+static void test_radio_calibration() {
+    radio_cal_set_file("test_radio_cal.bin");
+    std::remove("test_radio_cal.bin");
+    radio_cal_clear();
+    CHECK(!radio_cal_is_calibrated());
+
+    // Без калибровки сигналы пульта игнорируются: нейтраль Mode 2.
+    StickSample s = radio_sample(2000, 1000, 2000, 1000);
+    radio_input_gate(s);
+    CHECK(s.ch[CAL_ROLL] == 1500 && s.ch[CAL_PITCH] == 1500);
+    CHECK(s.ch[CAL_THROTTLE] == 1000 && s.ch[CAL_YAW] == 1500);
+
+    ui_clear_screens();
+    ui_push_screen(UI_SCREEN_RADIO);
+    const StickSample center = radio_center();
+    radio_frame(&center);                 // раскладка: фокус на CALIBRATE
+    radio_frame(&center, UI_KEY_ENTER);    // старт мастера
+    CHECK(radio_cal_step() == RADIO_CAL_CENTER);
+
+    // Шаг 1 CENTER: 64 центрированных семпла -> RANGE.
+    for (u32 i = 0; i < 64; ++i) radio_frame(&center);
+    CHECK(radio_cal_step() == RADIO_CAL_RANGE);
+
+    // Шаг 2 RANGE: 256 семплов полного размаха по всем осям -> REVIEW.
+    for (u32 i = 0; i < 256; ++i) {
+        const i32 t = static_cast<i32>(i % 64);
+        const i16 up = static_cast<i16>(1000 + t * 1000 / 63);
+        const i16 dn = static_cast<i16>(2000 - t * 1000 / 63);
+        const StickSample sweep = radio_sample(up, dn, up, dn);
+        radio_frame(&sweep);
+    }
+    CHECK(radio_cal_step() == RADIO_CAL_REVIEW);
+    CHECK(radio_cal_draft().min[CAL_ROLL] > 950);
+    CHECK(radio_cal_draft().max[CAL_ROLL] < 2050);
+    CHECK(radio_cal_draft().max[CAL_ROLL] - radio_cal_draft().min[CAL_ROLL] > 500);
+
+    // REVIEW: фокус 0 = INV ROL. Инверсия + deadband, затем SAVE (фокус 5).
+    radio_frame(&center, UI_KEY_ENTER);              // INV ROL
+    CHECK(radio_cal_inverted(CAL_ROLL));
+    radio_focus_to(4, &center);                      // deadband-слайдер
+    for (i32 i = 0; i < 4; ++i) radio_frame(&center, UI_KEY_RIGHT);
+    CHECK(radio_cal_deadband() > 0.0f);
+    radio_focus_to(5, &center);                      // SAVE
+    radio_frame(&center, UI_KEY_ENTER);
+    CHECK(radio_cal_step() == RADIO_CAL_IDLE);
+    CHECK(radio_cal_is_calibrated());
+    CHECK(radio_cal_current().reverse_mask == 1u);
+    CHECK(radio_cal_current().deadband[CAL_ROLL] > 0);
+
+    // Калибровка применена: центр в мёртвой зоне, инверсия меняет знак.
+    f32 out[CAL_AXES];
+    cal_apply(radio_cal_current(), radio_sample(1500, 1500, 1500, 1500), out);
+    CHECK(std::fabs(out[CAL_ROLL]) < 1e-3f);
+    cal_apply(radio_cal_current(), radio_sample(1900, 1500, 1500, 1500), out);
+    CHECK(out[CAL_ROLL] < -0.2f);
+
+    // Гейт открыт: стик вправо (с инверсией) -> канал ниже 1500.
+    StickSample g = radio_sample(1900, 1500, 1500, 1500);
+    radio_input_gate(g);
+    CHECK(g.ch[CAL_ROLL] < 1500);
+    CHECK(g.ch[CAL_THROTTLE] > 1400 && g.ch[CAL_THROTTLE] < 1600);
+    StickSample gc = radio_sample(1500, 1500, 1000, 1500);
+    radio_input_gate(gc);
+    CHECK(gc.ch[CAL_ROLL] == 1500);
+    CHECK(gc.ch[CAL_THROTTLE] == 1000);
+
+    // Персистентность: blob переживает clear/load.
+    CHECK(radio_cal_save_file(radio_cal_file()));
+    const u8 mask = radio_cal_current().reverse_mask;
+    radio_cal_clear();
+    CHECK(!radio_cal_is_calibrated());
+    CHECK(radio_cal_load_file(radio_cal_file()));
+    CHECK(radio_cal_is_calibrated());
+    CHECK(radio_cal_current().reverse_mask == mask);
+
+    // Отмена мастера не трогает сохранённую калибровку.
+    radio_focus_to(0, &center);                      // CALIBRATE
+    radio_frame(&center, UI_KEY_ENTER);
+    CHECK(radio_cal_step() == RADIO_CAL_CENTER);
+    radio_frame(&center);                           // один семпл захвата
+    radio_frame(&center, UI_KEY_ENTER);              // CANCEL (фокус 0)
+    CHECK(radio_cal_step() == RADIO_CAL_IDLE);
+    CHECK(radio_cal_is_calibrated());
+    CHECK(radio_cal_current().reverse_mask == mask);
+
+    // Reset закрывает гейт и возвращает пресет.
+    radio_focus_to(2, &center);                      // RESET
+    radio_frame(&center, UI_KEY_ENTER);
+    CHECK(!radio_cal_is_calibrated());
+    CHECK(radio_cal_current().min[CAL_ROLL] == CAL_RAW_MIN);
+    StickSample r = radio_sample(2000, 1000, 2000, 1000);
+    radio_input_gate(r);
+    CHECK(r.ch[CAL_ROLL] == 1500 && r.ch[CAL_THROTTLE] == 1000);
+
+    std::remove(radio_cal_file());
+    radio_cal_set_file(nullptr);
+    ui_clear_screens();
+}
+
 // A5-14: масштабирование координат мыши окно -> UI-пространство.
-static void test_scale_input() {
-    UiInput in = input(640, 360, false, false);
+static void test_scale_input() {    UiInput in = input(640, 360, false, false);
     ui_scale_input(in, 1280, 720, 512, 256);
     CHECK(std::fabs(in.mx - 256.0f) < 1e-4f);
     CHECK(std::fabs(in.my - 128.0f) < 1e-4f);
@@ -398,6 +538,7 @@ int main() {
     test_screen_mouse_click();
     test_disabled();
     test_pid_tuning();
+    test_radio_calibration();
     test_scale_input();
     if (failures) {
         std::printf("test_ui: FAILED (%d)\n", failures);
