@@ -85,7 +85,10 @@ return x*center + movement*expof;
 **README/HANDOFF:** строка README «70°/с в центре → 670°/с на полном стике» остаётся верной
 (края не изменились) — не правил. A6: в `HANDOFF.md` §1 можно добавить уточнение, что при
 expo=0 кривая Actual квадратичная (BF), а не линейная; `IMPLEMENTATION_LOG.md` предложение:
-`| A2-13 (rates parity BF 4.5.1 Actual) | <commit> | 27/27 | не трогался | #<PR> |`.
+`| A2-13 (rates parity BF 4.5.1 Actual) | b3fa9d3 | 27/27 | не трогался | #32 |`.
+
+**PR:** [#32](https://github.com/kotik-1337/fpv_sim/pull/32) — `A2-13: fc: verify rates against Betaflight`.
+Ветка: `agent/agent2-physics-fc/A2-13-rates-parity`. Мерж в `main` — решение оркестратора.
 
 ## A2-09: инерция roll/pitch после возврата стика в центр (A9-01 / P0)
 
