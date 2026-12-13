@@ -228,10 +228,11 @@ WIP-лимит: ≤ 4 строк одновременно.
 | A1-01 | A1 | FEAT | P0-MVP | NEXT | P2 | A1 | SIMD-математика (SSE2/WASM SIMD) с fallback; результаты = scalar | — | — |
 | A1-02 | A1 | FEAT | P0-MVP | NEXT | P2 | A1 | вершины 16 байт; RAM < 200 МБ, картинка та же | — | TASK-11 |
 | A1-03 | A1 | FEAT | P0-MVP | NEXT | P2 | A1 | `constants.h` single source; grep дублей = 0 | — | — |
-| A1-04 | A1 | FEAT | P0-MVP | NEXT | P3 | A1 | `FS_LOG` level filtering + `--log=` |
-| A1-05 | A1 | FEAT | P0-MVP | NEXT | P3 | A1 | FixedStepper: журнал дропов + `dropped_steps`; тест с лагом 200 мс |
-| A1-06 | A1 | FEAT | P0-MVP | NEXT | P2 | A1 | `FS_ASSERT` policy + NaN quarantine; тест |
-| A1-07 | A1 | FEAT | P0-MVP | NEXT | P3 | A1 | CMake target `check` (build + ctest + WASM smoke) |
+| A1-04 | A1 | FEAT | P0-MVP | NEXT | P3 | A1 | `FS_LOG` level filtering + `--log=debug\|info\|warn` | — | — |
+| A1-05 | A1 | FEAT | P0-MVP | NEXT | P3 | A1 | FixedStepper: журнал дропов + `dropped_steps`; тест с лагом 200 мс | BUG-12 (DONE) | — |
+| A1-06 | A1 | FEAT | P0-MVP | NEXT | P2 | A1 | `FS_ASSERT` policy + NaN quarantine; тест | BUG-03 (DONE) | — |
+| A1-07 | A1 | FEAT | P0-MVP | NEXT | P3 | A1 | CMake target `check` (build + ctest + WASM smoke) | — | — |
+| A1-08 | A7 | FEAT | P0-MVP | NEXT | P2 | A1 | CMake: fallback поиска системного SDL2 (`find_package(Q)`) для Linux; README без ограничения | A7-122 | — |
 
 #### Рендер / мир (остальное)
 
@@ -266,14 +267,14 @@ WIP-лимит: ≤ 4 строк одновременно.
 
 | ID | Parent | Type | Phase | Status | Prio | Owner | DoD | Evidence | Blocked by |
 |---|---|---|---|---|---|---|---|---|---|
-| A7-01 | A7 | FEAT | P9-postMVP | NEXT | P1 | A7 | STATIC SWEEP `-Wall -Wextra -Werror` native+WASM |
-| A7-02 | A7 | FEAT | P9-postMVP | NEXT | P2 | A7 | DYNAMIC AUDIT: повторить 20 тестов на текущем коде |
-| A7-03 | A7 | FEAT | P9-postMVP | NEXT | P1 | A7 | SPEC COMPLIANCE: «требование / факт / статус» (1 кГц, rates, draw calls, HID) |
-| A7-04 | A7 | FEAT | P9-postMVP | NEXT | P2 | A7 | RESOURCE AUDIT: VBO/текстуры, аллокации |
-| A7-05 | A7 | FEAT | P9-postMVP | NEXT | P2 | A7 | PHYSICS SANITY: ховер, τ, OCV, yaw-момент; > 10% = finding |
-| A7-06 | A7 | FEAT | P9-postMVP | NEXT | P2 | A7 | LOW-HARDWARE RISK: 8600 GT fill rate, WebGL1 |
-| A7-07 | A7 | FEAT | P9-postMVP | NEXT | P2 | A7 | POST-MORTEM BUG-01..06 и FF-отскока |
-| A7-08 | A7 | FEAT | P9-postMVP | NEXT | P2 | A7 | PUBLIC REPORT `audit/<ts>/report.md` P0–P3 |
+| A7-01 | A7 | FEAT | P9-postMVP | NEXT | P1 | A7 | STATIC SWEEP `-Wall -Wextra -Werror` native+WASM | — | — |
+| A7-02 | A7 | FEAT | P9-postMVP | NEXT | P2 | A7 | DYNAMIC AUDIT: повторить 20 тестов на текущем коде | — | — |
+| A7-03 | A7 | FEAT | P9-postMVP | NEXT | P1 | A7 | SPEC COMPLIANCE: «требование / факт / статус» (1 кГц, rates, draw calls, HID) | — | A9-03 |
+| A7-04 | A7 | FEAT | P9-postMVP | NEXT | P2 | A7 | RESOURCE AUDIT: VBO/текстуры, аллокации | BUG-04 (DONE) | — |
+| A7-05 | A7 | FEAT | P9-postMVP | NEXT | P2 | A7 | PHYSICS SANITY: ховер, τ, OCV, yaw-момент; > 10% = finding | — | A2-09 |
+| A7-06 | A7 | FEAT | P9-postMVP | NEXT | P2 | A7 | LOW-HARDWARE RISK: 8600 GT fill rate, WebGL1 | — | — |
+| A7-07 | A7 | FEAT | P9-postMVP | NEXT | P2 | A7 | POST-MORTEM BUG-01..06 и FF-отскока | BUG-01..06 (DONE) | — |
+| A7-08 | A7 | FEAT | P9-postMVP | NEXT | P2 | A7 | PUBLIC REPORT `audit/<ts>/report.md` P0–P3 | — | A7-01..07 |
 | A7-09 | A9-01 | FEAT | P9-postMVP | NEXT | P0 | A7 | независимый прогон yaw + почему `test_dynamic` не ловил (мерил motor delta) | — | A2-08 |
 
 #### Features
