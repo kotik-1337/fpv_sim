@@ -1,5 +1,7 @@
 # ACE FPV Simulator — Technical Audit Report
 
+> ИСТОРИЧЕСКИЙ СНИМОК на 2026-12-13 01:18. Часть находок уже исправлена. Актуальные статусы: `FEATURE_BACKLOG.md`.
+
 **Audit ID:** `audit/2026-12-13_01-18-10/`
 **Audit date:** 2026-12-13
 **Repository:** `C:\Users\Kot\Documents\fpv_sim`
