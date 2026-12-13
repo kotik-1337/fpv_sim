@@ -1,5 +1,109 @@
 # Agent 6 (QA) — отчёт
 
+## A6-20: golden-тесты DSL локаций
+
+Ветка: `agent/agent6-qa/A6-20-dsl-golden` (worktree `agent3d`, от `origin/main` `e64deab`).
+
+### [PLAN]
+- Новый `tests/test_loc_golden.cpp` (CMake подхватывает `tests/test_*.cpp`); авторские
+  `test_loc_dsl`/`test_loc_cli` не трогать.
+- Golden-хэши всех `locations/*.loc` константами: два прогона → одинаково, изменение
+  файла → падение с явным сообщением; чувствительность к правке доказать вставкой `pin`.
+- Каталог ошибок: по одному входу на каждый `LocErrorCode` (IO, SYNTAX, UNEXPECTED,
+  UNKNOWN_KEY, DUPLICATE, RANGE, ENUM, REQUIRED, SCHEMA, TRUNCATED, CAPACITY, SEMANTIC)
+  с проверкой кода и номера строки.
+- Границы: 100/101 ворот; зоны/правила/якоря/пины/секторы на лимите и на 1 больше;
+  seed 2^24+1, u32, > u32, hex > 32 бит; heading ±360; palette -1.
+- Канонический порядок: `zone`/`anchor`/`pin` не зависят от порядка, `rule`/`gate` зависят.
+- Lint всех примеров, устойчивость к мусору/обрезкам/фаззингу; round-trip экспорта A4-13.
+
+### [PROGRESS]
+
+Golden-таблица (эталон снят на `e64deab`; печатается тестом при каждом прогоне):
+
+| файл | `loc_hash` | lint |
+|---|---|---|
+| `locations/minimal.loc` | `0x77D5FE8CEE8C91B2` | 1 WARN («в route нет ворот» — минимальный пример, задумано) |
+| `locations/open_dune.loc` | `0x17784D515109029C` | 1 INFO (зона не используется правилами) |
+| `locations/parking.loc` | `0xD67CDFF8C07D2531` | 1 INFO (зона не используется правилами) |
+| `locations/stadium.loc` | `0x5E84251A49C9916A` | 1 INFO (зона не используется правилами) |
+
+Два прогона каждого файла дают равный хэш; вставка `pin golden_probe (1, 2, 3)` перед
+финальной `}` меняет хэш (golden не слеп); расхождение с константой печатает файл,
+фактический и эталонный хэш и подсказку «обновлять только после ревью мира».
+
+Каталог ошибок (код → вход → строка; всё достигнуто, 12/12):
+
+| Код | Вход | Строка |
+|---|---|---|
+| IO | `loc_parse_file("loc_golden_no_such_file.loc")`; `nullptr` | 0 |
+| SYNTAX | `@` | 1 |
+| UNEXPECTED | лишний текст после `}` локации | 4 |
+| UNKNOWN_KEY | `bogus 1` в location | 3 |
+| DUPLICATE | `schema 1` дважды | 3 |
+| RANGE | `palette { fog 1.5 }` | 3 |
+| ENUM | `terrain { mode swamp }` | 3 |
+| REQUIRED | `zone z { floor 0 }` без формы | 3 |
+| SCHEMA | `schema 2` | 2 |
+| TRUNCATED | незакрытый `location` | 3 |
+| CAPACITY | 17-й `pin` | 19 |
+| SEMANTIC | `sector "a" { from 0.5 to 0.5 }` | 4 |
+
+Границы (все прошли): зоны 16 OK / 17 → CAPACITY (строка 19); правила 24/25; якоря 16/17;
+пины 16/17; секторы 8 (покрывают [0,1]) / 9; ворота 100 OK / 101 → CAPACITY; seed
+`16777217` сохраняется точно (f32 округлил бы), `4294967295`/`0xFFFFFFFF` OK,
+`4294967296` и `0x1FFFFFFFF` → RANGE; heading `±360` OK, `±360.5` → RANGE; palette
+`-1` и `3` OK, `4` → RANGE.
+
+Канонический хэш: перестановка `zone`/`anchor`/`pin` хэш не меняет, перестановка
+`rule` и `gate` (оба порядка валидны: `min_gate_spacing 0`, одинаковый `at`) — меняет;
+смена значения `pin` меняет хэш.
+
+Устойчивость: пустой ввод, `@@@`, незакрытая строка, 2 KiB мусора, **каждый префикс**
+`open_dune.loc` (1945 обрезок: полный текст валиден, любой отказ несёт код) и 200
+детерминированных фазз-строк из алфавита DSL — без падений.
+
+### Находки
+
+- **A6-20-1 (BUG, P2; владелец Agent 4, A4-13 `loc_cli`, формат согласовать с Agent 3c).**
+  `--loc-export` пишет нормализованный дамп, который `loc_parse` не принимает, поэтому
+  round-trip «экспорт → парс → тот же hash» невозможен. Repro:
+  `ace --loc-export=locations/open_dune.loc --loc-export-out=loc_export_evidence.txt`
+  → парс выгруженного текста → `<loc>:3: ожидалось '{' после имени локации`.
+  Причины (по фактическому экспорту):
+  1. `location "Dune Basin"` без `{`/`}` — парсер ждёт блок;
+  2. `zone basin { circle 0 0 70 0 floor … }` — 4 числа у circle (парсер читает 3 и
+     ждёт следующий ключ);
+  3. `material -`, `anchor -`, `zone -` для пустых значений — `-` не идентификатор
+     (лексер: «некорректное число»);
+  4. пустой `style ` у сектора забирает следующий токен как стиль;
+  5. `constraints` без `track_length` (`open_dune` 420) — даже после парсинга хэш
+     заведомо другой;
+  6. финальная строка `hash 0x…` — неизвестное объявление верхнего уровня.
+  Красное доказательство (строгий вариант теста до XFAIL):
+  ```
+  round-trip minimal.loc       : экспорт не парсится: <loc>:3: ожидалось '{' после имени локации
+  round-trip open_dune.loc     : экспорт не парсится: <loc>:3: ожидалось '{' после имени локации
+  round-trip parking.loc      : экспорт не парсится: <loc>:3: ожидалось '{' после имени локации
+  round-trip stadium.loc      : экспорт не парсится: <loc>:3: ожидалось '{' после имени локации
+  FAIL tests/test_loc_golden.cpp:594: parsed
+  test_loc_golden: FAILED (5)
+  ```
+  (5-й FAIL той итерации — неполная маска каталога, добавлен CAPACITY; к находке
+  относятся 4 round-trip. В закоммиченном тесте кейс помечен XFAIL: печатается
+  `XFAIL round-trip … (finding A6-20-1)`, ctest зелёный; после фикса экспорта он
+  автоматически станет строгим и проверит равенство хэшей.)
+  Поле `hash` в экспорте уже сейчас сверяется с `loc_hash(desc)` строго.
+
+### [DONE]
+- Изменённые файлы: `tests/test_loc_golden.cpp` (новый), `agents/reports/agent6-qa.md`.
+- Сборка: `.\scripts\build_native.ps1` → exit 0; ctest **39/39 passed**
+  (`test_loc_golden` 0.09 с). Обязательные регрессии `test_bounce`, `test_dynamic`,
+  `test_integration`, `test_physics` зелёные.
+- Ветка: `agent/agent6-qa/A6-20-dsl-golden`; коммит
+  `A6-20: qa: DSL golden and error catalog tests`.
+- PR: создаётся через `C:\Program Files\GitHub CLI\gh.exe` (не мержить).
+
 ## A6-21: независимые QA-тесты радиоканала (hot plug, гейт, калибровка, персистентность)
 
 Ветка: `agent/agent6-qa/A6-21-radio-tests` (worktree `agent3e`, от `origin/main` `e23fb89`).
