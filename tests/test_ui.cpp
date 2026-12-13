@@ -225,7 +225,7 @@ static void test_screen_navigation() {
     screen_frame(UI_KEY_UP);
     CHECK(ui_focus() == 0);
     screen_frame(UI_KEY_UP);              // wrap вверх -> QUIT
-    CHECK(ui_focus() == 4);
+    CHECK(ui_focus() == 5);
     screen_frame(UI_KEY_DOWN);            // wrap вниз -> CONTINUE
     CHECK(ui_focus() == 0);
 
@@ -251,8 +251,8 @@ static void test_quit_item_and_title() {
     }
     CHECK(has_title);
 
-    for (i32 i = 0; i < 4; ++i) screen_frame(UI_KEY_DOWN);   // фокус на QUIT
-    CHECK(ui_focus() == 4);
+    for (i32 i = 0; i < 5; ++i) screen_frame(UI_KEY_DOWN);   // фокус на QUIT
+    CHECK(ui_focus() == 5);
     screen_frame(UI_KEY_ENTER);
     CHECK(ui_quit_requested());
     CHECK(ui_has_screen());   // QUIT не закрывает экран сам
