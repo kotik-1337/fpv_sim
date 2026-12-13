@@ -306,3 +306,24 @@ WASM: `.\scripts\build_wasm.ps1` → exit 0 (`web/index.html`, `ace.wasm` 493.9 
 - Ветка: `agent/agent3-render-world/A3-14-camera-fov-tilt`.
 - Коммит: `A3-14: render: camera FOV, tilt and aspect`.
 - PR: создан через `gh.exe`.
+
+## A3-20 (P0): первая картинка нового мира — интеграция [1]..[6] в рендер
+
+Ветка: `agent/agent3-render-world/A3-20-world-integration` (от `main` `1e1d2c2`).
+
+### [PLAN]
+1. `sim_run()`: статический буфер `WorldVertex[MAX_VERTS]` + `WorldBuilder` →
+   `world_generate(DEFAULT_SEED, g_track, builder)`; при `false` — fallback на
+   старые `track_generate` + `track_collision` (работоспособность не теряем).
+2. Коллизии: `phys_init(&world_bake_collision())`; спавн дрона из `Track.spawn`
+   (+ подстройка высоты над террейном, замечание 3f о 2.5 м).
+3. `scene.cpp`: merged VBO [6] + атлас [5] базовым уровнем через
+   `gfx_texture_rgba`; UV в метрах → тайл атласа по материалу секции
+   (`world_atlas_uv`); статика одним draw call. Blob shadow, дрон, HUD,
+   post-pass сохраняются; старый путь остаётся fallback'ом.
+4. Native: `build_native.ps1` → exit 0, ctest зелёный; запуск `build\ace.exe`
+   и скриншот окна (`agents/verification/capture_window.ps1 -UseScreen`).
+5. WASM: `build_wasm.ps1` → exit 0, браузер `http://127.0.0.1:8765/index.html`
+   (консоль, скриншот).
+6. Метрики FPS снять из заголовка окна/бенча, записать в отчёт; отметить
+   замечания 3f (сетка коллизий террейна, погружённые препятствия, спавн).

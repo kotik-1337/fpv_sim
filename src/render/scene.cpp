@@ -2,6 +2,9 @@
 #include "render/gfx.h"
 #include "render/camera.h"
 #include "world/texture_gen.h"
+#include "world/world_gen.h"
+#include "world/world_bake.h"
+#include "world/terrain.h"
 #include "core/constants.h"
 #include "core/math.h"
 #include "physics/params.h"
@@ -16,7 +19,7 @@ struct Vertex {
 
 Vertex g_verts[MAX_VERTS];
 u32 g_count = 0;
-u32 g_static_vbo = 0, g_drone_vbo = 0, g_tex = 0;
+u32 g_static_vbo = 0, g_drone_vbo = 0, g_tex = 0, g_drone_tex = 0;
 u32 g_shadow_vbo = 0, g_shadow_tex = 0;
 u32 g_static_count = 0, g_drone_count = 0;
 Mat4 g_static_model = mat4_identity();
@@ -90,39 +93,81 @@ f32 clamp_or(f32 v, f32 lo, f32 hi, f32 def) {
 
 bool render_init(const Track& track) {
     g_count = 0;
-    // Земля: сетка 24×24
-    const f32 R = track.arena_radius;
-    const u32 N = 24;
-    for (u32 y = 0; y < N; ++y)
-        for (u32 x = 0; x < N; ++x) {
-            const f32 x0 = -R + 2.0f*R*x/N, x1 = -R + 2.0f*R*(x+1)/N;
-            const f32 y0 = -R + 2.0f*R*y/N, y1 = -R + 2.0f*R*(y+1)/N;
-            push({x0,y0,0},{0,0,1}, x0/8.0f, y0/8.0f, {1,1,1});
-            push({x1,y0,0},{0,0,1}, x1/8.0f, y0/8.0f, {1,1,1});
-            push({x1,y1,0},{0,0,1}, x1/8.0f, y1/8.0f, {1,1,1});
-            push({x0,y0,0},{0,0,1}, x0/8.0f, y0/8.0f, {1,1,1});
-            push({x1,y1,0},{0,0,1}, x1/8.0f, y1/8.0f, {1,1,1});
-            push({x0,y1,0},{0,0,1}, x0/8.0f, y1/8.0f, {1,1,1});
+    const WorldBaked& baked = world_bake_result();
+    // A3-20: мир [1]..[6] уже сгенерирован в sim_run. Признак мира: слой [1]
+    // заполнил секторы Track и [6] отдал merged static mesh. Иначе — старый
+    // путь (fallback), который остаётся полностью рабочим.
+    const bool use_world = track.sector_count == SECTOR_COUNT &&
+                           baked.verts != nullptr && baked.vert_count > 0;
+    if (use_world) {
+        // Один VBO на весь мир: все 16 материалов живут в одном атласе [5],
+        // поэтому статика рисуется одним draw call (§6.7.7).
+        static_assert(sizeof(Vertex) == sizeof(WorldVertex),
+                      "Vertex должен совпадать с WorldVertex (GFX_STRIDE = 44)");
+        for (u32 i = 0; i < baked.vert_count; ++i) {
+            const WorldVertex& w = baked.verts[i];
+            Vertex& o = g_verts[i];
+            o.p[0] = w.pos.x; o.p[1] = w.pos.y; o.p[2] = w.pos.z;
+            o.n[0] = w.normal.x; o.n[1] = w.normal.y; o.n[2] = w.normal.z;
+            o.uv[0] = w.u; o.uv[1] = w.v;
+            o.c[0] = w.color.x; o.c[1] = w.color.y; o.c[2] = w.color.z;
+        }
+        // Builder и [6] хранят UV в метрах мира; тайл атласа выбирается по
+        // материалу секции (3e: world_atlas_uv). Секции merged VBO непрерывны.
+        for (u32 s = 0; s < baked.section_count; ++s) {
+            const WorldSection& sec = baked.sections[s];
+            const u32 end = sec.first + sec.count;
+            for (u32 i = sec.first; i < end; ++i) {
+                f32 au = 0.0f, av = 0.0f;
+                world_atlas_uv(sec.material, g_verts[i].uv[0], g_verts[i].uv[1], au, av);
+                g_verts[i].uv[0] = au;
+                g_verts[i].uv[1] = av;
+            }
+        }
+        g_static_count = baked.vert_count;
+        g_static_vbo = gfx_vbo(g_verts, g_static_count * sizeof(Vertex));
+        // Базовый уровень атласа: мипмапы требуют gfx_texture_rgba_mips (gfx.h
+        // заморожен, отдельный major change).
+        g_tex = gfx_texture_rgba(world_atlas_rgba(), world_atlas_size(), world_atlas_size());
+        g_static_model = mat4_identity();
+    } else {
+        // Земля: сетка 24×24
+        const f32 R = track.arena_radius;
+        const u32 N = 24;
+        for (u32 y = 0; y < N; ++y)
+            for (u32 x = 0; x < N; ++x) {
+                const f32 x0 = -R + 2.0f*R*x/N, x1 = -R + 2.0f*R*(x+1)/N;
+                const f32 y0 = -R + 2.0f*R*y/N, y1 = -R + 2.0f*R*(y+1)/N;
+                push({x0,y0,0},{0,0,1}, x0/8.0f, y0/8.0f, {1,1,1});
+                push({x1,y0,0},{0,0,1}, x1/8.0f, y0/8.0f, {1,1,1});
+                push({x1,y1,0},{0,0,1}, x1/8.0f, y1/8.0f, {1,1,1});
+                push({x0,y0,0},{0,0,1}, x0/8.0f, y0/8.0f, {1,1,1});
+                push({x1,y1,0},{0,0,1}, x1/8.0f, y1/8.0f, {1,1,1});
+                push({x0,y1,0},{0,0,1}, x0/8.0f, y1/8.0f, {1,1,1});
+            }
+
+        // Препятствия
+        for (u32 i = 0; i < track.obs_count; ++i) {
+            const Obstacle& o = track.obs[i];
+            push_box(o.p, o.q, o.half, palette[o.type & 3]);
         }
 
-    // Препятствия
-    for (u32 i = 0; i < track.obs_count; ++i) {
-        const Obstacle& o = track.obs[i];
-        push_box(o.p, o.q, o.half, palette[o.type & 3]);
+        // Гейты: две стойки + верхняя перекладина
+        for (u32 i = 0; i < track.gate_count; ++i) {
+            const Gate& g = track.gate[i];
+            const Vec3 col = palette[g.type & 3];
+            push_box(v3_add(g.p, q_rotate(g.q, Vec3{-2.5f,0,0})), g.q, {0.10f,0.10f,2.2f}, col);
+            push_box(v3_add(g.p, q_rotate(g.q, Vec3{ 2.5f,0,0})), g.q, {0.10f,0.10f,2.2f}, col);
+            push_box(v3_add(g.p, q_rotate(g.q, Vec3{ 0,0,2.2f})), g.q, {2.6f,0.10f,0.10f}, col);
+        }
+        g_static_count = g_count;
+        g_static_vbo = gfx_vbo(g_verts, g_count * sizeof(Vertex));
+        g_tex = gfx_texture_rgba(texture_ground(), TEX_SIZE, TEX_SIZE);
+        g_static_model = mat4_identity();
     }
 
-    // Гейты: две стойки + верхняя перекладина
-    for (u32 i = 0; i < track.gate_count; ++i) {
-        const Gate& g = track.gate[i];
-        const Vec3 col = palette[g.type & 3];
-        push_box(v3_add(g.p, q_rotate(g.q, Vec3{-2.5f,0,0})), g.q, {0.10f,0.10f,2.2f}, col);
-        push_box(v3_add(g.p, q_rotate(g.q, Vec3{ 2.5f,0,0})), g.q, {0.10f,0.10f,2.2f}, col);
-        push_box(v3_add(g.p, q_rotate(g.q, Vec3{ 0,0,2.2f})), g.q, {2.6f,0.10f,0.10f}, col);
-    }
-    g_static_count = g_count;
-    g_static_vbo = gfx_vbo(g_verts, g_count * sizeof(Vertex));
-    g_tex = gfx_texture_rgba(texture_ground(), TEX_SIZE, TEX_SIZE);
-    g_static_model = mat4_identity();
+    // Дрон не входит в атлас мира: ему остаётся отдельный тайл земли.
+    g_drone_tex = gfx_texture_rgba(texture_ground(), TEX_SIZE, TEX_SIZE);
 
     // TASK-12: blob shadow — radial alpha texture + quad в плоскости XZ
     {
@@ -161,7 +206,7 @@ bool render_init(const Track& track) {
     }
     g_drone_count = g_count;
     g_drone_vbo = gfx_vbo(g_verts, g_count * sizeof(Vertex));
-    return g_static_vbo && g_drone_vbo && g_tex;
+    return g_static_vbo && g_drone_vbo && g_tex && g_drone_tex;
 }
 
 // A3-14: дефолты камеры (FOV 95°, без наклона, смещение как было в render_draw).
@@ -246,19 +291,19 @@ void render_draw(const BodyState& s) {
 
     gfx_draw(g_static_vbo, g_tex, g_static_count, mat4_mul(vp, g_static_model));
 
-    // Blob shadow под дроном
+    // Blob shadow под дроном (на высоте террейна, если мир сгенерирован)
     if (g_shadow_vbo) {
         Mat4 sm = mat4_identity();
         const f32 size = 0.8f + s.p.z * 0.18f;
         sm.m[0] = size; sm.m[5] = size; sm.m[10] = 1.0f;
-        sm.m[12] = s.p.x; sm.m[13] = s.p.y; sm.m[14] = 0.02f;
+        sm.m[12] = s.p.x; sm.m[13] = s.p.y; sm.m[14] = world_height_at(s.p.x, s.p.y) + 0.02f;
         gfx_blend(true);
         gfx_set_alpha(clampf(1.0f - s.p.z / 4.0f, 0.15f, 0.7f));
         gfx_draw(g_shadow_vbo, g_shadow_tex, 6, mat4_mul(vp, sm));
         gfx_blend(false);
     }
     const Mat4 model = q_to_mat4(s.q, s.p, 1.0f);
-    gfx_draw(g_drone_vbo, g_tex, g_drone_count, mat4_mul(vp, model));
+    gfx_draw(g_drone_vbo, g_drone_tex, g_drone_count, mat4_mul(vp, model));
 }
 
 u32 render_vertex_count() { return g_static_count + g_drone_count; }
