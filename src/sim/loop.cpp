@@ -24,6 +24,8 @@
 #include "ui/ui.h"
 #include "sim/autotune.h"
 #include "config/drone_profile.h"
+#include "config/radio_calibration.h"
+#include "ui/calibration.h"
 #include "audio/synth.h"
 #include <SDL.h>
 #include <SDL_opengl.h>
@@ -108,10 +110,25 @@ FCInput make_fc_input(const BodyState& s, u32 tick) {
         in.gyro[a] = (a == 0) ? s.w.x : ((a == 1) ? s.w.y : s.w.z);
     }
     // CRSF/EdgeTX classic: CH1=Roll, CH2=Pitch, CH3=Throttle, CH4=Yaw (Mode 2).
-    in.rc[0] = static_cast<f32>(g_sample.ch[2] - 1000) / 1000.0f;  // throttle
-    in.rc[1] = static_cast<f32>(g_sample.ch[0] - 1500) / 500.0f;  // roll
-    in.rc[2] = static_cast<f32>(g_sample.ch[1] - 1500) / 500.0f;  // pitch
-    in.rc[3] = static_cast<f32>(g_sample.ch[3] - 1500) / 500.0f;  // yaw
+    // A2-15: к реальному пульту применяется сохранённая калибровка; без неё
+    // пульт не управляет (гейт; экран калибровки — A5-25). Клавиатурный
+    // эмулятор уже отдаёт нормированные 1000..2000 — его не калибруем.
+    const DroneProfile& prof = drone_profile_current();
+    if (g_radio_connected && !prof.radio_cal_valid && !g_replay_playing) {
+        in.rc[0] = in.rc[1] = in.rc[2] = in.rc[3] = 0.0f;   // нейтраль до калибровки
+    } else if ((g_radio_connected || g_replay_playing) && prof.radio_cal_valid) {
+        f32 rc[CAL_AXES];
+        cal_apply(prof.radio_cal, g_sample, rc);
+        in.rc[0] = rc[CAL_THROTTLE];
+        in.rc[1] = rc[CAL_ROLL];
+        in.rc[2] = rc[CAL_PITCH];
+        in.rc[3] = rc[CAL_YAW];
+    } else {
+        in.rc[0] = static_cast<f32>(g_sample.ch[2] - 1000) / 1000.0f;  // throttle
+        in.rc[1] = static_cast<f32>(g_sample.ch[0] - 1500) / 500.0f;  // roll
+        in.rc[2] = static_cast<f32>(g_sample.ch[1] - 1500) / 500.0f;  // pitch
+        in.rc[3] = static_cast<f32>(g_sample.ch[3] - 1500) / 500.0f;  // yaw
+    }
     in.vbat = s.vbat;
     for (u32 i = 0; i < 4; ++i) in.rpm[i] = s.motor[i].rpm();
     in.armed = g_armed ? 1u : 0u;
@@ -647,7 +664,19 @@ void sim_run() {
     // TASK-12: fullscreen quad в NDC + два FBO для feedback blur
     create_frame_gl();
     hud_init();
-    drone_profile_apply(drone_profile_default());   // загрузка профиля 5" + PID
+    // A2-15: профиль 5" + PID + сохранённая калибровка пульта. Нет калибровки →
+    // реальный пульт не управляет до калибровки (гейт; UI-экран — A5-25).
+    {
+        DroneProfile profile = drone_profile_default();
+        profile.radio_cal_valid = radio_cal_load(profile.radio_cal);
+        drone_profile_apply(profile);
+        if (profile.radio_cal_valid) {
+            std::fprintf(stderr, "[radio] калибровка загружена: %s\n", radio_cal_path());
+        } else {
+            std::fprintf(stderr, "[radio] калибровки нет (%s): пульт не управляет до калибровки\n",
+                         radio_cal_path());
+        }
+    }
     audio_init();                                   // TASK-13 (может упасть без жеста — не фатально)
     phys_reset(g_spawn, g_spawn_q);
     sample_neutral(g_sample);

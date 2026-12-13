@@ -89,7 +89,9 @@ void add_obstacle_obb(const Obstacle& o) {
 // воротах из 100; двусторонний квад по центру стойки достаточен для
 // сферической коллизии дрона и покрывает все ворота.
 u32 add_gate_posts(const Gate& g, u32 gate_index) {
-    const GateSpec s = gate_archetype_spec(g.type & 3u);
+    // A3-54: полный type (архетип + класс v2 + вариант), а не только младшие
+    // 2 бита: стойки коллизии совпадают с визуальной рамой класса.
+    const GateSpec s = gate_archetype_spec(g.type);
     const Vec3 ex = q_rotate(g.q, Vec3{1.0f, 0.0f, 0.0f});
     const f32 half_w = s.half_w + s.thickness;
     const f32 top = g.p.z + s.half_h;
@@ -158,7 +160,7 @@ void verify_collisions(const Track& track) {
     if (track.gate_count > 0 && g_baked.gate_posts > 0) {
         for (u32 i = 0; i < track.gate_count; ++i) {
             const Gate& g = track.gate[i];
-            const GateSpec s = gate_archetype_spec(g.type & 3u);
+            const GateSpec s = gate_archetype_spec(g.type);   // A3-54: полный type
             const Vec3 ex = q_rotate(g.q, Vec3{1.0f, 0.0f, 0.0f});
             const Vec3 ey = q_rotate(g.q, Vec3{0.0f, 1.0f, 0.0f});
             bool hit_gate = false;
@@ -174,6 +176,21 @@ void verify_collisions(const Track& track) {
                 }
             }
             if (!hit_gate) ++g_baked.collision_failures;
+
+            // A3-54: проём не заперт: свип сферы дрона по нормали ворот
+            // (локальная Y) через центр не должен задевать собственные
+            // стойки. Хит-зона в коллизии не участвует, но и рама не имеет
+            // права перекрывать её.
+            bool blocked = false;
+            for (u32 side = 0; side < 2 && !blocked; ++side) {
+                const f32 sgn = side ? 1.0f : -1.0f;
+                const Vec3 from = v3_add(g.p, v3_scale(ey, sgn * 2.0f));
+                if (g_collision.sphere_sweep(from, g.p, DRONE_SPHERE_R, hit) &&
+                    hit.user_id == WORLD_COL_ID_GATE + i) {
+                    blocked = true;
+                }
+            }
+            if (blocked) ++g_baked.collision_failures;
         }
     }
 }
