@@ -51,4 +51,5 @@
 
 - Изменённые файлы: `FEATURE_BACKLOG.md`, `docs/features/camera-fov.md` (новый), `agents/reports/agent8-features.md`.
 - Добавленные ID: A9-06 (эпик), A3-14, A5-17, A2-12, A4-11, A6-14, A9-06a; A8-12 — эта задача.
-- Ветка: `agent/agent8-features/A8-12-camera-fov`; PR: см. ниже.
+- Ветка: `agent/agent8-features/A8-12-camera-fov` (запушена).
+- PR: #8 — https://github.com/kotik-1337/fpv_sim/pull/8 (OPEN, не мержится мной).
