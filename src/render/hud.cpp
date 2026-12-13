@@ -2,6 +2,7 @@
 #include "render/gfx.h"
 #include "render/dynres.h"
 #include "world/lap.h"
+#include "world/gate_pass.h"
 #include "ui/ui.h"
 #include "core/constants.h"
 #include "core/math.h"
@@ -244,6 +245,29 @@ void hud_draw(const BodyState& s, const StickSample& in, bool armed) {
         else
             std::snprintf(buf, sizeof(buf), "LAP %5.1f S  BEST --.- S", lap.current_s);
         text(300, 6, buf, 255, 220, 120);
+    }
+
+    // A3-37: следующий ворот, направление и состояние FSM.
+    if (lap.enabled) {
+        const u32 next = lap.next_gate;
+        const GateIndicator gi = lap_gate_indicator(next);
+        std::snprintf(buf, sizeof(buf), "GATE %u/%u %s %s",
+                      next + 1u, lap_gate_count(), gate_state_name(gi.state),
+                      gi.approach ? "FWD" : "BACK");
+        text(300, 30, buf, gi.r, gi.g, gi.b);
+        if (lap.has_delta) {
+            const bool faster = lap.delta_s <= 0.0f;
+            std::snprintf(buf, sizeof(buf), "D %+.2f S", lap.delta_s);
+            text(300, 42, buf, faster ? (u8)120 : (u8)255,
+                 faster ? (u8)230 : (u8)80, faster ? (u8)140 : (u8)60);
+        }
+        if (lap.split_count > 0) {
+            const u32 k = lap.split_count - 1;
+            std::snprintf(buf, sizeof(buf), "SPLIT %u %5.1f S", k + 1, lap.split_s[k]);
+            text(300, 54, buf, 150, 200, 240);
+        }
+        if (lap_flash() > 0.0f && lap_flash_kind() == GATE_PASS_BACKWARD)
+            text(300, 66, "WRONG WAY", 255, 60, 50);
     }
 
     // A3-03: фактический масштаб сцены (динамическое разрешение).
