@@ -60,6 +60,9 @@
 `test_integration`, `test_calibration`). WASM: `.\scripts\build_wasm.ps1` → exit 0
 (`ace.wasm` ≈ 672 КБ; новый `src/config/radio_calibration.cpp` компилируется и в web-таргете).
 
+**PR:** [#52](https://github.com/kotik-1337/fpv_sim/pull/52) — `A2-15: config: persist radio calibration in profile`.
+Ветка: `agent/agent2-physics-fc/A2-15-calibration-persist`. Мерж в `main` — решение оркестратора.
+
 ## A2-13: parity рейтов с Betaflight 4.5 (Actual)
 
 Ветка: `agent/agent2-physics-fc/A2-13-rates-parity` (от `origin/main` `a236b4c`).
