@@ -65,8 +65,11 @@ static void test_world_golden() {
     // смены контента мира — таксономии ворот v2 и rule-engine размещения
     // препятствий. Структурные проверки ниже не менялись; детерминизм
     // (два вызова world_generate с одним seed) проверяет test_world.
+    // A3-54 (3f): collision_hash пересчитан — стойки ворот в коллизии теперь
+    // строятся по полному v2-type (gate_archetype_spec(g.type)), а не по
+    // легаси-архетипу g.type & 3. Merged VBO и число треугольников не изменились.
     CHECK(baked.hash == 0x5f522ea42ded2086ULL);
-    CHECK(baked.collision_hash == 0xf2fff977u);
+    CHECK(baked.collision_hash == 0x2d87aa31u);
     CHECK(baked.collision_tris == 37968u);
 
     // Бюджеты: 32768 террейн (полная 2-м сетка) + 4800 препятствия + 400 ворота.
