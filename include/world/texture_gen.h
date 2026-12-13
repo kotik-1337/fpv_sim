@@ -83,6 +83,11 @@ constexpr f32 GATE_EMISSIVE_LIGHT_FLOOR = 0.35f;
 
 // Номинальный цвет состояния (таблица выше, значения в [0,1]).
 Vec3 gate_state_color(GateState s);
+// Общая эмиссия (A3-43): номинал → вершинный цвет и цвет при косинусе
+// освещения light_dot. Используется LED ворот, огнями стартовой арки и
+// эмиссивными маркерами: формула одна, меняются только номиналы.
+Vec3 emissive_vertex_color(Vec3 nominal);
+Vec3 emissive_shade(Vec3 nominal, f32 light_dot);
 // Вершинный цвет LED = номинал / GATE_EMISSIVE_LIGHT_FLOOR. Может быть > 1
 // (как glow lite-ворот): LDR-выход насыщается, но hue сохраняется, пока
 // старший канал не упрётся в 1.
@@ -97,10 +102,18 @@ MaterialId gate_state_material(GateState s);
 // true = тайл светится: непрозрачная полная яркость, затенение не применять.
 bool material_is_emissive(MaterialId id);
 
-// ── Палитра секторов (A3-18b) ─────────────────────────────────────────
+// ── Палитра секторов (A3-18b · A3-43) ────────────────────────────────
 // 4 темы секторов трассы (3a) для согласования цветов материалов,
 // структур и декораций (3b). Цвета абсолютные; tint — множитель ≈1
 // для вершинного тинта WorldVertex.color.
+//
+// A3-43: для Open Space темы задают единый цветовой сценарий:
+//   0 sandstone_day  тёплый песчаник, день (старт, бассейн)
+//   1 golden_ridge   золотой хребет, высокое солнце
+//   2 shadow_canyon  холодный каньон в тени
+//   3 sunset_finish  закат, старт/финиш
+// Value-контраст: обрыв темнее мезы, меза темнее скалы, акцент/glow —
+// самые яркие (проверяется world_sector_palette_contrast_ok).
 struct SectorPalette {
     Vec3 ground;    // основной грунт сектора
     Vec3 rock;      // скалы/камень
@@ -110,6 +123,13 @@ struct SectorPalette {
     Vec3 wood;      // дерево/мачты
     Vec3 tint;      // множитель для вершинного тинта (≈1)
     f32 brightness; // общая яркость сектора
+    // A3-43: окружение Open Space. Поля в конце структуры: агрегатные
+    // инициализаторы и читатели прежних полей (3b) не меняются.
+    Vec3 sky;       // небо у горизонта
+    Vec3 fog;       // туман по дистанции
+    Vec3 glow;      // эмиссивные акценты (огни старта, LED)
+    Vec3 mesa;      // меза/плато
+    Vec3 cliff;     // обрыв/теневая круча
 };
 
 constexpr u32 SECTOR_THEME_COUNT = 4;  // == SECTOR_COUNT (§2.6)
@@ -118,6 +138,60 @@ constexpr u32 SECTOR_THEME_COUNT = 4;  // == SECTOR_COUNT (§2.6)
 const SectorPalette& world_sector_palette(u32 sector);
 // tint × brightness: готовый множитель для WorldVertex.color.
 Vec3 world_sector_tint(u32 sector);
+// A3-43: машинное имя темы ("sandstone_day", …) для CLI/отчётов/линта.
+const char* world_sector_palette_name(u32 sector);
+// Перцептивная яркость Rec.709 (0..1): grayscale-проверка читаемости.
+f32 world_luminance(Vec3 c);
+// Цвет неба сектора на высоте up ∈ [0,1]: 0 = горизонт, 1 = зенит.
+// Горизонт = sky палитры, зенит темнее и сдвинут к синему.
+Vec3 world_sector_sky(u32 sector, f32 up);
+// Инварианты value-контраста палитры (акцент ярче грунта и всех
+// поверхностей, glow не тусклее акцента, обрыв < меза < скала, трасса
+// отличима от грунта). true = палитра читается в grayscale.
+bool world_sector_palette_contrast_ok(u32 sector);
+
+// ── A3-43: материалы контента Open Space ──────────────────────────────
+// Архетипы кита open_rocks_v1. Соглашение с 3b (structures.cpp):
+// primary идёт в WorldBuilder::push_quad, secondary (если не NONE) —
+// панель/баннер/листва поверх; эмиссивная часть (огни старта, LED)
+// рисуется материалом start_light_material()/gate_state_material().
+enum OpenPropKind : u16 {
+    OPEN_PROP_GROUND = 0,   // земля: трава/песок
+    OPEN_PROP_GROUND_ROCK,  // каменистый грунт/осыпь
+    OPEN_PROP_ROCK,         // скала
+    OPEN_PROP_MESA,         // меза/плато
+    OPEN_PROP_CLIFF,        // обрыв
+    OPEN_PROP_BOULDER,      // камень-валун
+    OPEN_PROP_SHRUB,        // куст
+    OPEN_PROP_TREE,         // дерево-гигант
+    OPEN_PROP_MARKER,       // столбик-маркер
+    OPEN_PROP_START_ARCH,   // стартовая арка
+    OPEN_PROP_FLAG,         // флаг
+    OPEN_PROP_COUNT
+};
+
+// Сентинел «вторичного материала нет» (не пересекается с тайлами 0..15).
+constexpr MaterialId WORLD_MAT_NONE = 0xFFFFu;
+
+MaterialId world_open_prop_material(u32 kind);   // основной тайл
+MaterialId world_open_prop_secondary(u32 kind);  // доп. тайл или WORLD_MAT_NONE
+
+// ── A3-43: огни стартовой арки ────────────────────────────────────────
+// Светофор старта: красный → жёлтый → зелёный; белый — подсветка арки.
+// Цвета эмиссивные: вершинный цвет предкомпенсирован ambient-полом
+// шейдера, как у LED ворот (gate_state_vertex_color).
+enum StartLight : u8 {
+    START_LIGHT_RED = 0,
+    START_LIGHT_AMBER,
+    START_LIGHT_GREEN,
+    START_LIGHT_WHITE,
+    START_LIGHT_COUNT
+};
+Vec3 start_light_color(StartLight s);
+Vec3 start_light_vertex_color(StartLight s);
+Vec3 start_light_shade(StartLight s, f32 light_dot);
+MaterialId start_light_material(StartLight s);   // эмиссивный LED-тайл
+
 
 // ── Слой [5] пайплайна (§6.7) ─────────────────────────────────────────
 // Декларация контракта живёт в world/world_gen.h; здесь реализация

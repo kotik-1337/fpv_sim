@@ -71,7 +71,10 @@ static void test_world_golden() {
     // A3-54 (3f): collision_hash пересчитан — стойки ворот в коллизии теперь
     // строятся по полному v2-type (gate_archetype_spec(g.type)), а не по
     // легаси-архетипу g.type & 3. Merged VBO не изменился (LED/анкеры уже в main).
-    CHECK(baked.hash == 0xa02e9f4f07d88b8fULL);
+    // A3-43 (3e): merged-хэш пересчитан после осознанной смены палитр секторов
+    // Open Space (вершинный тинт структур). Геометрия, vert_count и коллизия
+    // не менялись: collision_hash/collision_tris ниже прежние.
+    CHECK(baked.hash == 0xc5a1394d87d8ec8fULL);
     CHECK(baked.collision_hash == 0xd327bee5u);
     CHECK(baked.collision_tris == 37968u);
 
