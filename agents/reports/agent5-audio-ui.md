@@ -117,4 +117,5 @@
 - `A5-25: tests: radio calibration wizard, gate and persistence`
 - `A5-25: ui: verify radio screen in WASM, report`
 
-PR: создан после пуша (см. ниже).
+PR: https://github.com/kotik-1337/fpv_sim/pull/53
+(не мержить: решение за оркестратором).
