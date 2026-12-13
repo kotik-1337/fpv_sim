@@ -47,4 +47,5 @@ EXIT=1
   падает только новый `test_yaw_inertia` (ожидаемо, красный до фикса A2-08).
 - Регрессии `test_bounce`, `test_dynamic`, `test_integration`, `test_physics` зелёные.
 - Ветка: `agent/agent6-qa/A6-09-yaw-inertia-test` (запушена).
-- PR: см. статус `gh` ниже (заполняется после push).
+- PR: не создан — `gh` не установлен в системе. Ветка запушена:
+  `agent/agent6-qa/A6-09-yaw-inertia-test` (commit `e8257cc`). Решение о PR принимает оркестратор.
