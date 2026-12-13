@@ -1,268 +1,315 @@
 # FEATURE_BACKLOG.md
 
 **Проект:** ACE FPV Simulator · **Дата:** 2026-12-13 · **Владелец:** Agent 8 (Features)
-**Источники:** `FPV_SIM_TECH_SPEC.md`, `IMPLEMENTATION_LOG.md`, `HANDOFF.md`, `audit/2026-12-13_01-18-10/report.md`, `agents/ASSIGNMENTS.md`, пулы задач `agents/agent1..8_*.md`, git-история.
+**Живой реестр статусов, приоритетов и гейтов.** Иерархия источников: код + тесты → этот файл → `FPV_SIM_TECH_SPEC.md` → `HANDOFF.md` → `agents/reports/*` / `audit/*`.
 
-## Легенда
+## Стадия проекта (на 2026-12-13, main `85916a6`)
 
-- **Статусы:** `DONE` — DoD выполнен; `PARTIAL` — база работает, есть остаток; `IN PROGRESS` — в работе сейчас; `NEXT` — следующая очередь; `LATER` — после MVP/гейта; `BLOCKED` — внешняя блокировка.
-- **Ценность:** ★★★ — критично для MVP/полёта, ★★ — важно, ★ — полировка.
-- **Риск:** H/M/L — риск реализации/регрессии.
-- **Приоритет:** P0 (блокирует всё), P1, P2, P3.
-- Правило: в код идёт только строка с DoD, владельцем и приоритетом. P0 блокирует остальные фичи, пока `test_yaw_inertia` не зелёный.
-- Правило L-17: TASK-17…20 не начинаются без явного подтверждения MVP пользователем.
+**Поздний PHASE 0 (MVP формально не принят) + параллельно разрешённые пользователем пост-MVP эпики A9-xx; гейт L-17 остаётся для TASK-17…20 и требует явного подтверждения пользователя.**
 
-## Сводка на 2026-12-13
+- Тесты: **21/21 ctest** (native, 2026-12-13). WASM собирается, артефакты не в git.
+- Отклонения от L-17 (одобрены): `TASK-14a` (`DroneProfile`), `A9-04`/`A9-05`/`A9-06` (настройки до MVP), `A9-07` (новая генерация мира).
 
-| Категория | Состояние |
+---
+
+## 0. Как читать реестр
+
+**Схема строки:**
+
+`| ID | Parent | Type | Phase | Status | Prio | Owner | DoD | Evidence | Blocked by |`
+
+| Поле | Значения |
 |---|---|
-| Готово | TASK-00…11a, TASK-13, TASK-14a, HUD/телеметрия, autotune F4, P0/P1 аудита (кроме BUG-11) |
-| Частично | TASK-12 (тени/MB/пост), TASK-15 (replay/PID-tune), TASK-16 (§8.3), BUG-11, A3-01/02, A5-04/07 |
-| В работе | A9-01 yaw inertia (P0) |
-| Следующее | A9-02 UI+мышь → A9-05 полноценный UI + калибровка пульта → A9-06 камера FOV/tilt → A9-03 реальный пульт → A9-04 PID/rates UI; ground effect; тесты аудита |
-| Позже / гейт | TASK-17…20 (профили, payload/CG, редактор, blackbox) |
-| Тесты | 16/17 `ctest` (native): `tests/test_yaw_inertia.cpp` (A6-09) КРАСНЫЙ до фикса A2-08, остальные 16 зелёные; WASM ~435 КБ |
+| `ID` | неизменяемый; выдаёт только Agent 8 (см. правило ID) |
+| `Parent` | ID зонтика (`TASK-14`, `A9-07`, …) или `—` |
+| `Type` | `TASK` (задача DAG ТЗ) · `EPIC` (зонтик) · `FEAT` (фича/подзадача) · `BUG` · `TEST` · `DOC` · `GATE` |
+| `Phase` | `P0-MVP` (PHASE 0/1) · `P9-postMVP` (эпики `A9-xx`) · `P2-config` (TASK-17+, гейт L-17) |
+| `Status` | `DONE` · `PARTIAL` · `IN PROGRESS` · `NEXT` · `LATER` · `BLOCKED` · `DROPPED` |
+| `Prio` | `P0` (блокирует всё) · `P1` · `P2` · `P3` |
+| `Owner` | агент-владелец (A1…A9) |
+| `DoD` | проверяемый критерий готовности (без счётчиков «15+») |
+| `Evidence` | commit/PR, имя теста, файл или метрика; для `PARTIAL` — ссылка на остаток |
+| `Blocked by` | ID или внешняя причина |
+
+**Регистры, которые обязательны для каждой новой строки:** `DoD`, `Owner`, `Prio`. Без них в работу не берётся.
+
+**Правило ID (A7-124):** ID неизменяем и **никогда не переиспользуется**. Переименование = новая строка + старая строка `DROPPED (alias → NEW)`. Один deliverable = один ID. Дубли ID запрещены (проверяется grep по репозиторию).
+
+**Правило DoD без счётчиков:** «новый тест `test_<name>` зелёный» + «все зарегистрированные тесты зелёные» вместо «15+ тестов»; для прикладных фич — метрика из `docs/features/*`.
+
+**Правило P0-гейта:** P0-гейт `A9-01` по yaw **снят 2026-12-13** (`test_yaw_inertia` зелёный, A2-08/PR #2). Следующий гейт: `A2-09` (roll/pitch) до объявления MVP-приёмки.
 
 ---
 
-# 1. DONE
+## 1. Реестр гейтов
 
-| ID | Название | Ценность | Риск | Owner-агент | DoD (выполнен) | Приоритет/статус |
-|---|---|---|---|---|---|---|
-| TASK-00 | Каркас репозитория, CMake, лог-файлы | ★★ | L | A1 | configure+build пустого `main.cpp` | — / DONE |
-| TASK-01 | Core: типы, математика, PRNG, ringbuf, arena, log | ★★★ | L | A1 | `test_core`, golden-вектора PCG32 | — / DONE |
-| TASK-02 | Главный цикл, таймеры, SDL2-окно | ★★★ | L | A1/A4 | 10000 тиков ±2; 60 FPS vsync | — / DONE |
-| TASK-02b | WASM-сборка и тестовая страница | ★★★ | M | A4 | браузер: 60 FPS, 0 ошибок консоли | — / DONE |
-| TASK-03 | Rigid body + semi-implicit Euler | ★★★ | M | A2 | free fall ≤ 1 см за 1 с (отклонение от ±1 мм зафиксировано в логе) | — / DONE |
-| TASK-04 | Мотор + батарея (Thevenin) | ★★★ | M | A2 | `motor_tau`, SOC 0.8718, hover 0.40 | — / DONE |
-| TASK-05 | Аэродинамика BEMT-lite, propwash, VRS | ★★★ | M | A2 | hover, Ct(J), VRS, drag | — / DONE |
-| TASK-06 | Коллизии: swept sphere + spatial hash | ★★★ | H | A2 | `no_tunnel`, 4 удара без NaN | — / DONE |
-| TASK-07 | FC: PID, фильтры, миксер, RC-кривые | ★★★ | H | A2 | `test_fc` 7/7, C ABI `fc_api.h` | — / DONE |
-| TASK-07a | Ресерч BF 4.5: Actual rates, stock PID, RPM notch, ARM/idle | ★★★ | H | A2 | 11/11; closed-loop roll 5.86 против 6.46 рад/с | — / DONE |
-| TASK-07b | I-term relax + autotune F4 | ★★★ | M | A2 | `test_autotune` ok=1; P40/I40/D30, bounce 0 | — / DONE |
-| TASK-08 | Интеграция FC + физики | ★★★ | H | A1/A2 | determinism-хэш 10000 тиков | — / DONE |
-| TASK-08a | Клавиатурный эмулятор пульта (Mode 2) | ★★★ | L | A4 | `test_input`; дрон управляется | — / DONE |
-| TASK-09 | Процедурная трасса | ★★★ | M | A3 | `test_track`; 100 ворот, 400 препятствий | — / DONE |
-| TASK-10 | Процедурные текстуры (MVP: один тайл 256²) | ★★ | M | A3 | текстура генерируется < 100 мс; atlas — A3-07 | — / DONE (MVP) |
-| TASK-11 | Рендер: GL 2.1, батчинг, FPV-камера | ★★★ | H | A3 | сцена рисуется, 2 draw call'а | — / DONE |
-| TASK-11a | Отладочный HUD | ★★★ | M | A3/A5 | HUD F1, стики, телеметрия, углы | — / DONE |
-| TASK-13 | Синтез звука моторов (wavetable, wind, impact) | ★★ | M | A5 | `test_audio`; 0 аудио-файлов | — / DONE (WebAudio/CPU → A5-04/05) |
-| A5-01, A5-02, A5-03 | Wavetable по RPM, turbulence/wind/prop chop, impact ADSR | ★★ | M | A5 | звук зависит от RPM и скорости; `test_audio` | — / DONE (в составе TASK-13) |
-| TASK-14a | Профиль дрона `5in-race-4S` + `physics_params()` | ★★★ | M | A2 | `drone_profile_apply()`; база для whoop/7"/15" | — / DONE (раньше гейта L-17, отклонение зафиксировано) |
-| AUDIT-P0/P1 | BUG-01…10, 12…14, 17, 18 (commit `6b1ffc7`) | ★★★ | H | A1/A2/A3 | HANDOFF §5; сборка и тесты зелёные | — / DONE |
-| BUG-16 | Нет `audio/` — закрыт TASK-13 | ★ | L | A5 | `src/audio/*` существует | — / DONE |
-| A8-01 | Завести `FEATURE_BACKLOG.md` | ★★★ | L | A8 | этот документ | P1 / DONE (ветка `orchestration/docs-backlog`) |
-| A8-02 | Спека TASK-12 | ★★ | L | A8 | `docs/features/render-polish.md` | P2 / DONE |
-| A8-03 | Спека TASK-13 | ★★ | L | A8 | `docs/features/audio.md` | P2 / DONE |
-| A8-04 | Спека TASK-14 | ★★★ | L | A8 | `docs/features/real-radio.md` | P2 / DONE |
-| A8-05 | Спека TASK-17+ | ★★ | L | A8 | `docs/features/drone-profiles.md` | P3 / DONE |
-| A8-08 | Триаж P0/P1 аудита | ★★★ | L | A8 | раздел 5 этого документа | P1 / DONE |
-| A8-09 | Занести A9-01 в бэклог как P0 | ★★★ | L | A8 | строка A9-01 с DoD и владельцем | P0 / DONE |
-| A8-11 | Занести A9-05 (полноценный UI + калибровка пульта) в бэклог | ★★★ | L | A8 | раздел 4.12 с DoD и владельцами | P1 / DONE (PR #7) |
-| A8-12 | Спека камеры: эпик A9-06 (FOV/tilt) с подзадачами | ★★ | L | A8 | `docs/features/camera-fov.md` + раздел 4.13 | P2 / DONE |
+| Gate | Condition | Status | Evidence |
+|---|---|---|---|
+| `G-MVP` | все чекбоксы §8.3 ТЗ закрыты | OPEN | TASK-16a; остатки TASK-12/14/15 |
+| `G-L17` | явное подтверждение MVP пользователем для TASK-17…20 | OPEN | TASK-17…20 = BLOCKED |
+| `G-A9-01-yaw` | `test_yaw_inertia` зелёный | **PASSED** (2026-12-13) | A2-08, PR #2; `w.z=+0.021` на +0.3 с |
+| `G-A2-09-rp` | roll/pitch без «доедания» | OPEN | A2-09 |
+| `G-DroneProfile` | `DroneProfile` существует раньше L-17 по одобренному отклонению | **APPROVED** (2026-12-13) | TASK-14a, см. ТЗ §5.13 |
+| `G-WORLD-GEN` | A9-07 принят: `test_track`, скриншоты native+WASM, FPS ≥ 60 | OPEN | A9-07a |
 
 ---
 
-# 2. PARTIAL (база сделана, остаток в NEXT)
+## 2. Реестр статусов
 
-| ID | Название | Ценность | Риск | Owner-агент | DoD / остаток | Приоритет/статус |
-|---|---|---|---|---|---|---|
-| TASK-12 | Тени, motion blur, пост, динамическое разрешение | ★★ | M | A3 | Сделано (`fad0b3d`): blob shadow, feedback motion blur, fullscreen post-pass. Осталось: projected decals + baked AO (A3-01), radial taps + vignette/CA (A3-02), динамическое разрешение (A3-03) | P2 / PARTIAL |
-| TASK-15 | HUD / телеметрия / replay | ★★★ | M | A1/A5/A6 | Сделано: HUD, телеметрия Vbat/SOC/RPM/скорость/углы. Осталось: replay (`TASK-15r`), live PID-tune через UI (A5-12), lap timer (A3-06) | P2 / PARTIAL |
-| TASK-16 | WASM-сборка и финальная оптимизация | ★★★ | H | A6/A8 | WASM собирается и работает. Осталось: все чекбоксы §8.3 (`TASK-16a`) → зависит от TASK-12/14/15 | P1 / PARTIAL |
-| BUG-11 | Resize-aware projection aspect | ★★ | M | A3 | `glViewport` уже динамический; projection и HUD-ortho жёстко 1280×720 | P1 / PARTIAL → A3-04 (aspect-часть войдёт в A3-14) |
+### 2.1. DONE
+
+| ID | Parent | Type | Phase | Status | Prio | Owner | DoD | Evidence | Blocked by |
+|---|---|---|---|---|---|---|---|---|---|
+| TASK-00 | — | TASK | P0-MVP | DONE | P0 | A1 | configure+build пустого `main.cpp` | IMPLEMENTATION_LOG TASK-00 | — |
+| TASK-01 | — | TASK | P0-MVP | DONE | P0 | A1 | `test_core`; golden-вектора PCG32 | `tests/vectors.h`, IMPLEMENTATION_LOG | TASK-00 |
+| TASK-02 | — | TASK | P0-MVP | DONE | P0 | A1/A4 | 10000 тиков ±2; 60 FPS vsync | IMPLEMENTATION_LOG TASK-02/02a | TASK-01 |
+| TASK-02b | — | TASK | P0-MVP | DONE | P0 | A4 | WASM-страница в браузере, 0 ошибок консоли | IMPLEMENTATION_LOG TASK-02b | TASK-02 |
+| TASK-03 | — | TASK | P0-MVP | DONE | P0 | A2 | free fall ±1 см за 1 с (отклонение от ±1 мм зафиксировано) | IMPLEMENTATION_LOG | TASK-02 |
+| TASK-04 | — | TASK | P0-MVP | DONE | P0 | A2 | `motor_tau`, SOC 0.8718, hover 0.40 | `test_battery_motor` | TASK-03 |
+| TASK-05 | — | TASK | P0-MVP | DONE | P0 | A2 | hover, Ct(J), VRS, drag | `test_aero` | TASK-04 |
+| TASK-06 | — | TASK | P0-MVP | DONE | P0 | A2 | `no_tunnel`, 4 удара без NaN | `test_collision` | TASK-03, TASK-05 |
+| TASK-07 | — | TASK | P0-MVP | DONE | P0 | A2 | `test_fc` 7/7, C ABI `fc_api.h` | IMPLEMENTATION_LOG | TASK-01, TASK-04 |
+| TASK-07a | — | TASK | P0-MVP | DONE | P0 | A2 | BF 4.5: Actual rates 70→670, stock PID, RPM notch, ARM/idle; 11/11 | `b51867a`, IMPLEMENTATION_LOG | TASK-07 |
+| TASK-07b | — | TASK | P0-MVP | DONE | P0 | A2 | `test_autotune` ok=1; P40/I40/D30, bounce 0 | `1849158`, `test_autotune` | TASK-07a |
+| TASK-08 | — | TASK | P0-MVP | DONE | P0 | A1/A2 | determinism-хэш 10000 тиков | `test_integration` | TASK-05, TASK-06, TASK-07 |
+| TASK-08a | — | TASK | P0-MVP | DONE | P0 | A4 | `test_input`; дрон управляется с клавиатуры | `test_input` | TASK-08 |
+| TASK-09 | — | TASK | P0-MVP | DONE | P0 | A3 | `test_track`; 100 ворот, 400 препятствий | `test_track` | TASK-06 |
+| TASK-10 | TASK-10 | TASK | P0-MVP | DONE | P2 | A3 | MVP: один тайл 256², < 100 мс; atlas/мипмапы → A3-18/A3-07 | IMPLEMENTATION_LOG TASK-09/10/11 | TASK-09 |
+| TASK-11 | — | TASK | P0-MVP | DONE | P0 | A3 | GL 2.1 Gouraud, 2 draw call'а; вершина 44 байта → A1-02/A3-05 | `1041ccc` | TASK-09, TASK-10 |
+| TASK-11a | TASK-11 | TASK | P0-MVP | DONE | P0 | A3/A5 | HUD F1, стики, телеметрия, углы | IMPLEMENTATION_LOG TASK-11a | TASK-11 |
+| TASK-13 | TASK-13 | TASK | P0-MVP | DONE | P2 | A5 | `test_audio`; 0 аудио-файлов; WebAudio/CPU → A5-04/05 | `af0435a` | TASK-08 |
+| A5-01 | TASK-13 | FEAT | P0-MVP | DONE | P2 | A5 | wavetable по RPM | `af0435a`, `test_audio` | TASK-13 |
+| A5-02 | TASK-13 | FEAT | P0-MVP | DONE | P2 | A5 | turbulence/wind/prop chop | `af0435a`, `test_audio` | TASK-13 |
+| A5-03 | TASK-13 | FEAT | P0-MVP | DONE | P2 | A5 | impact ADSR | `af0435a`, `test_audio` | TASK-13 |
+| TASK-14a | G-DroneProfile | TASK | P9-postMVP | DONE | P1 | A2 | `drone_profile_apply()`; база для whoop/7"/15" | `1849158`, `include/config/drone_profile.h` | TASK-04 |
+| BUG-01…10, 12…14, 17…18 | G-MVP | BUG | P0-MVP | DONE | P0/P2 | A1/A2/A3 | исправлены, сборка и тесты зелёные | `6b1ffc7`, §3 | — |
+| BUG-16 | G-MVP | BUG | P0-MVP | DONE | P3 | A5 | `src/audio/*` существует | TASK-13 (`af0435a`) | TASK-13 |
+| A2-01 | A9-01 | FEAT | P9-postMVP | DONE | P1 | A2 | `test_ground_effect`: curve, thrust order, no oscillation, roll symmetry | PR #11, `06c5078` | A9-01 |
+| A2-08 | A9-01 | FEAT | P9-postMVP | DONE | P0 | A2 | `w.z` ≤ 0.1 рад/с через 0.3 с после центра (факт +0.021) | PR #2, `4d1c5b8`; ctest 17/17 | A6-09 |
+| A2-11 | G-MVP | FEAT | P9-postMVP | DONE | P0 | A2 | `test_ground_penetration` PASS; однокадровый скачок 29.3 → 4.3 мм | PR #9, `85a4c38`; ctest 20/20 | — |
+| A3-09 | G-MVP | FEAT | P9-postMVP | DONE | P0 | A3 | WASM запускается: GL-proc сигнатуры исправлены | PR #3, `afeb149`; WASM 490.3 КБ | — |
+| A3-10 | G-MVP | FEAT | P9-postMVP | DONE | P0 | A3 | native post-pass depth state, HUD без наслоения | PR #4, `7cb172b`; WASM 490.8 КБ | A3-09 |
+| A3-11 | G-MVP | FEAT | P9-postMVP | DONE | P1 | A3 | мерцание: первопричина A2-11; плавный ramp MB | PR #10, `03bb8e3`; ctest 19/19 | A2-11 |
+| A3-13 | A9-02 | FEAT | P9-postMVP | DONE | P2 | A3 | MB по реальному движению камеры, нормированные taps; +0.073 мс | PR #12, `85916a6` | A3-11 |
+| A4-08 | A9-02 | FEAT | P9-postMVP | DONE | P1 | A4 | `platform_mouse_poll()` + edge-флаги | PR #6, `5698b6b` | — |
+| A5-08 | A9-02 | FEAT | P9-postMVP | DONE | P1 | A5 | ядро UI + draw list + `test_ui` | PR #5, `6eee7cd`; ctest 18/18 | — |
+| A6-09 | A9-01 | TEST | P9-postMVP | DONE | P0 | A6 | `test_yaw_inertia` красный до фикса (0.212 на +0.3 с), зелёный после | `e8257cc`; `tests/test_yaw_inertia.cpp` | — |
+| A8-01 | A8 | DOC | P9-postMVP | DONE | P1 | A8 | этот документ | PR #1, `4a04b29` | — |
+| A8-02 | A8 | DOC | P9-postMVP | DONE | P2 | A8 | `docs/features/render-polish.md` | PR #1 | — |
+| A8-03 | A8 | DOC | P9-postMVP | DONE | P2 | A8 | `docs/features/audio.md` | PR #1 | — |
+| A8-04 | A8 | DOC | P9-postMVP | DONE | P2 | A8 | `docs/features/real-radio.md` | PR #1 | — |
+| A8-05 | A8 | DOC | P9-postMVP | DONE | P3 | A8 | `docs/features/drone-profiles.md` | PR #1 | — |
+| A8-08 | A8 | DOC | P9-postMVP | DONE | P1 | A8 | триаж P0/P1 аудита → §3 | PR #1 | — |
+| A8-09 | A9-01 | DOC | P9-postMVP | DONE | P0 | A8 | строка A9-01 с DoD и владельцем | PR #1 | — |
+| A8-11 | A9-05 | DOC | P9-postMVP | DONE | P1 | A8 | эпик A9-05 в бэклоге с DoD и владельцами | PR #7, `d4111c8` | — |
+| A8-12 | A9-06 | DOC | P9-postMVP | DONE | P2 | A8 | `docs/features/camera-fov.md` + подзадачи A9-06 | PR #8, `682607a` | — |
+| A7-10 | A7 | DOC | P9-postMVP | DONE | P2 | A7 | документационный аудит опубликован (40 находок A7-100+) | `audit/2026-12-13_13-41-21/report.md`, ветка `agent/agent7-auditor/A7-docs-deep-audit`; в main не влит | — |
+
+> **A7-10 — alias-строка (A7-124):** документационный аудит ранее упоминался под ID `A7-09`, который занят yaw-аудитом. `A7-09` остаётся за yaw-аудитом (см. §2.4), docs-аудит ведётся как `A7-10`.
+
+### 2.2. PARTIAL
+
+| ID | Parent | Type | Phase | Status | Prio | Owner | DoD / остаток | Evidence | Blocked by |
+|---|---|---|---|---|---|---|---|---|---|
+| TASK-12 | TASK-12 | TASK | P0-MVP | PARTIAL | P2 | A3 | Сделано: blob shadow, feedback MB, post-pass. Остаток: A3-01 decals/AO, A3-02 radial/vignette/CA, A3-03 dynamic resolution | `fad0b3d`, `docs/features/render-polish.md` | TASK-11 |
+| TASK-14 | A9-03 | TASK | P0-MVP | PARTIAL | P2 | A4 | Сделано: Windows HID/CRSF/fallback/queue (A4-09/A4-10). Остаток: Linux (A4-02), WebHID (A4-03), интеграция очереди (A4-05), калибровка (A5-10/11) | PR #6, `5698b6b` | TASK-02 |
+| TASK-15 | TASK-15 | TASK | P0-MVP | PARTIAL | P2 | A1/A5/A6 | Сделано: HUD и телеметрия. Остаток: replay (TASK-15r), live PID-tune (A5-12), lap timer (A3-06) | TASK-11a | TASK-08, TASK-13, TASK-14 |
+| TASK-16 | TASK-16 | TASK | P0-MVP | PARTIAL | P1 | A6/A8 | WASM работает. Остаток: все чекбоксы §8.3 → TASK-16a | §8.3 ТЗ | TASK-12/14/15 |
+| BUG-11 | G-MVP | BUG | P0-MVP | PARTIAL | P1 | A3 | `glViewport` динамический; projection/HUD-ortho жёстко 1280×720 → A3-04/A3-14 | `src/render/scene.cpp` | TASK-11 |
+| A4-09 | TASK-14 | FEAT | P9-postMVP | PARTIAL | P2 | A4 | Windows Win32 HID + CRSF + fallback готовы; Linux/WebHID → A4-02/A4-03 | PR #6, `tests/test_hid.cpp` | TASK-14 |
+| A4-10 | TASK-14 | FEAT | P9-postMVP | PARTIAL | P2 | A4 | `InputQueue` + `test_hid` готовы; интеграция в `sim/loop.cpp` → A4-05 | PR #6 | TASK-14 |
+| A9-01 | A9 | EPIC | P9-postMVP | PARTIAL | P0 | A2 | yaw DONE (A2-08); roll/pitch (A2-09) и независимый аудит (A7-09) NEXT | PR #2; `test_yaw_inertia` зелёный | A6-09 |
+
+### 2.3. IN PROGRESS
+
+| ID | Parent | Type | Phase | Status | Prio | Owner | DoD | Evidence | Blocked by |
+|---|---|---|---|---|---|---|---|---|---|
+| A8-13 | A8 | DOC | P9-postMVP | IN PROGRESS | P1 | A8 | Docs-overhaul: A7 P0/P1 закрыты, бэклог реструктурирован, A9-07 вписан в ТЗ | ветка `agent/agent8-features/A8-13-docs-overhaul` | — |
+
+WIP-лимит: ≤ 4 строк одновременно.
+
+### 2.4. NEXT
+
+#### A9-02 (P1) — UI с мышью, основа остальных экранов
+
+| ID | Parent | Type | Phase | Status | Prio | Owner | DoD | Evidence | Blocked by |
+|---|---|---|---|---|---|---|---|---|---|
+| A5-09 | A9-02 | FEAT | P9-postMVP | NEXT | P1 | A5 | клики ARM/DISARM, HUD on/off, autotune = Space/F1/F4 | — | A5-08 |
+| A3-08 | A9-02 | FEAT | P9-postMVP | NEXT | P1 | A3 | виджеты в HUD-текстуре, 0 доп. draw call | — | A5-08 |
+| A6-10 | A9-02 | TEST | P9-postMVP | NEXT | P1 | A6 | hit-test слайдера, clamp (часть уже в `test_ui`) | `tests/test_ui.cpp` | A5-08 |
+
+#### A9-03 (P2) — реальная аппаратура и калибровка
+
+| ID | Parent | Type | Phase | Status | Prio | Owner | DoD | Evidence | Blocked by |
+|---|---|---|---|---|---|---|---|---|---|
+| A4-01 | TASK-14 | FEAT | P9-postMVP | NEXT | P2 | A4 | raw HID Windows (входит в A4-09) | — | A4-09 |
+| A4-02 | TASK-14 | FEAT | P9-postMVP | NEXT | P3 | A4 | Linux `/dev/hidraw` + `EVIOCGRAB`, udev rule в README | — | A4-09 |
+| A4-03 | TASK-14 | FEAT | P9-postMVP | NEXT | P2 | A4 | WebHID + кнопка «Подключить пульт» + Gamepad fallback; Chrome, 0 ошибок | — | A4-09 |
+| A4-04 | TASK-14 | FEAT | P9-postMVP | NEXT | P2 | A4 | заменить эмулятор реальным HID без изменений `FCInput` | — | A4-03, A4-05 |
+| A4-05 | TASK-14 | FEAT | P9-postMVP | NEXT | P2 | A4 | SPSC `popNearest` в `loop.cpp`; тест порядка/потерь | — | A4-10 |
+| A4-06 | TASK-14 | FEAT | P9-postMVP | NEXT | P3 | A4 | input lag в HUD (`FrameStats.input_lag_us`) | — | A4-05 |
+| A4-07 | TASK-14 | FEAT | P9-postMVP | NEXT | P2 | A4 | CI: `build_all.ps1` + WASM smoke, проверка exit code | — | — |
+| A5-10 | A9-03 | FEAT | P9-postMVP | NEXT | P2 | A5 | UI «Radio»: Connect, устройства, live-бары, endpoints/trim, калибровка, реверс | — | A5-14, A4-09 |
+| A5-11 | A9-03 | FEAT | P9-postMVP | NEXT | P2 | A5 | калибровка в профиль `include/config/drone_profile.h` | — | A5-10 |
+| A6-11 | A9-03 | TEST | P9-postMVP | NEXT | P2 | A6 | `test_hid_latency` p99 ≤ 3 мс задокументирован; WebHID fallback | — | A4-05 |
+
+#### A9-04 (P3) — рейты и PID через UI
+
+| ID | Parent | Type | Phase | Status | Prio | Owner | DoD | Evidence | Blocked by |
+|---|---|---|---|---|---|---|---|---|---|
+| A5-12 | A9-04 | FEAT | P9-postMVP | NEXT | P3 | A5 | UI «PID Tuning» P/I/D/FF R/P/Y, Apply/Reset/Autotune; применяется на лету | — | A5-14 |
+| A5-13 | A9-04 | FEAT | P9-postMVP | NEXT | P3 | A5 | UI «Rates»: type, center/max °/с, expo, transition; кривая перестраивается | — | A5-14 |
+| A2-10 | A9-04 | FEAT | P9-postMVP | NEXT | P3 | A2 | плавное применение конфига без разрыва continuous state | — | A5-12 |
+| A6-12 | A9-04 | TEST | P9-postMVP | NEXT | P3 | A6 | регрессия `test_bounce`/`test_dynamic`/`test_yaw_inertia` после Apply | — | A2-10 |
+| A8-10 | A9-04 | DOC | P9-postMVP | NEXT | P3 | A8 | default values и acceptable ranges в бэклоге | — | A5-12 |
+
+#### A9-05 (P1/P2) — полноценный UI и калибровка пульта
+
+| ID | Parent | Type | Phase | Status | Prio | Owner | DoD | Evidence | Blocked by |
+|---|---|---|---|---|---|---|---|---|---|
+| A5-14 | A9-05 | FEAT | P9-postMVP | NEXT | P1 | A5 | оболочка UI: стек экранов, фокус, мышь+клавиатура, масштабирование | — | A5-08 |
+| A5-15 | A9-05 | FEAT | P9-postMVP | NEXT | P2 | A5 | экран «Radio Calibration»: min/max/center, deadband, trim, endpoints, reverse, Reset | — | A5-14, A4-09 |
+| A5-16 | A9-05 | FEAT | P9-postMVP | NEXT | P2 | A5 | полировка UI: единицы, tooltips, disabled, Apply, горячие клавиши | — | A5-14 |
+| A3-12 | A9-05 | FEAT | P9-postMVP | NEXT | P1 | A3 | отрисовка UI draw list в HUD-текстуре, FPS не падает | — | A3-08 |
+| A6-13 | A9-05 | TEST | P9-postMVP | NEXT | P2 | A6 | тесты навигации и калибровки без рендера | — | A5-15 |
+
+#### A9-06 (P2; aspect-часть P1) — камера: FOV и tilt
+
+| ID | Parent | Type | Phase | Status | Prio | Owner | DoD | Evidence | Blocked by |
+|---|---|---|---|---|---|---|---|---|---|
+| A3-14 | A9-06 | FEAT | P9-postMVP | NEXT | P1 | A3 | FOV 60…120° (95°), aspect = окно, tilt 0…45°, near/far; закрывает BUG-11 | — | — |
+| A5-17 | A9-06 | FEAT | P9-postMVP | NEXT | P2 | A5 | экран «Camera»: слайдеры, пресеты, Reset, live-предпросмотр | — | A5-14, A3-14 |
+| A2-12 | A9-06 | FEAT | P9-postMVP | NEXT | P2 | A2 | хранение/валидация FOV/tilt/offset, переживает перезапуск | — | A5-11 |
+| A4-11 | A9-06 | FEAT | P9-postMVP | NEXT | P3 | A4 | горячие клавиши FOV/tilt + колесо в экране «Camera» | — | A5-17 |
+| A6-14 | A9-06 | TEST | P9-postMVP | NEXT | P2 | A6 | проекция, clamp, round-trip, нет регрессии `test_track`/`test_integration` | — | A3-14, A2-12 |
+| A9-06a | A9-06 | TEST | P9-postMVP | NEXT | P2 | A9 | ручная приёмка скриншотами native+WASM (FOV/tilt/resize) | — | A3-14, A5-17, A2-12 |
+
+#### A9-07 (P2) — процедурная генерация мира `.kkrieger`-style
+
+> **Спека эпика:** `docs/features/world-generation.md`. **Требования:** ТЗ §6.7. Все ID свободны (проверено grep 2026-12-13).
+> Владелец: A3 (world/render). Со-владельцы: A1 (упаковка/бюджеты), A6 (тесты), A9 (приёмка), A8 (DoD).
+
+| ID | Parent | Type | Phase | Status | Prio | Owner | DoD | Evidence | Blocked by |
+|---|---|---|---|---|---|---|---|---|---|
+| A9-07 | A9 | EPIC | P9-postMVP | NEXT | P2 | A3 | мир целиком из кода+seed; пайплайн §6.7; бюджеты и приёмка A9-07a | `docs/features/world-generation.md` | A8-13 (спека) |
+| A3-16 | A9-07 | FEAT | P9-postMVP | NEXT | P2 | A3 | [1]+[2]: макро-грамматика трассы (сплайн, 4 сектора) и heightfield (fbm + domain warp + сглаживание); `world_height_at`; детерминизм по seed | `test_track` (хэш двух вызовов), лог времени | A9-07 |
+| A3-17 | A9-07 | FEAT | P9-postMVP | NEXT | P2 | A3 | [3]+[4]: архетипы ворот (4) и препятствий (8) по правилам, Poisson 2.5 м, посадка на террейн, декорации по палитре сектора | `test_track` (gate_count/obs_count), скриншоты | A3-16 |
+| A3-18 | A9-07 | FEAT | P9-postMVP | NEXT | P2 | A3 | [5]: atlas 1024², 16 тайлов-материалов, палитра секторов, мипмапы, < 100 мс, без bleeding | лог времени, визуальная приёмка | A3-16 |
+| A3-19 | A9-07 | FEAT | P9-postMVP | NEXT | P2 | A3/A1 | [6]: merged static VBO ≤ 40 draw calls; collision bake террейна и структур; профилирование | `test_track` (коллизии), профайлер | A3-16, A3-17 |
+| A6-15 | A9-07 | TEST | P9-postMVP | NEXT | P2 | A6 | обновить `test_track`: детерминизм, число ворот, коллизии, нет NaN/Inf; тест `world_height_at` | зелёные ctest | A3-16…A3-19 |
+| A9-07a | A9-07 | TEST | P9-postMVP | NEXT | P2 | A9 | приёмка: скриншоты native+WASM, FPS ≥ 60 (scale 0.75), отчёт в IMPLEMENTATION_LOG | приложено к PR | A3-16…A3-19, A6-15 |
+
+#### Остатки TASK-12/15/16, BUG-11 и звука
+
+| ID | Parent | Type | Phase | Status | Prio | Owner | DoD | Evidence | Blocked by |
+|---|---|---|---|---|---|---|---|---|---|
+| A3-01 | TASK-12 | FEAT | P0-MVP | NEXT | P2 | A3 | projected decals + baked AO; ≤ 3 draw call'а, FPS не падает | — | TASK-12 |
+| A3-02 | TASK-12 | FEAT | P0-MVP | NEXT | P2 | A3 | 8 radial taps + vignette/CA в одном pass; скриншот WASM, 60 FPS | — | TASK-12 |
+| A3-03 | TASK-12 | FEAT | P0-MVP | NEXT | P2 | A3 | dynamic resolution 0.7…1.0 по frame time, floor 0.70 | — | TASK-12 |
+| A3-04 | BUG-11 | FEAT | P0-MVP | NEXT | P1 | A3 | resize-aware projection aspect (войдёт в A3-14) | — | TASK-11 |
+| A5-05 | TASK-13 | FEAT | P9-postMVP | NEXT | P2 | A5 | WebAudio fallback в WASM по user gesture; Chrome без ошибок | — | TASK-13 |
+| A5-04 | TASK-13 | FEAT | P9-postMVP | NEXT | P2 | A5 | CPU аудио < 2%, `audio_underruns()==0`; цифры в IMPLEMENTATION_LOG | — | TASK-13 |
+| TASK-15r | TASK-15 | FEAT | P0-MVP | NEXT | P2 | A1/A6 | replay: `seed + timeline` → детерминированный прогон, хэш = оригинал | — | TASK-15 |
+| TASK-16a | TASK-16 | TEST | P0-MVP | NEXT | P1 | A6/A8 | приёмка §8.3: FPS 60, RAM < 80 МБ, WASM gzip < 3 МБ, p99 ≤ 3 мс, ctest 100% | — | TASK-12/14/15 |
+
+#### Физика и FC
+
+| ID | Parent | Type | Phase | Status | Prio | Owner | DoD | Evidence | Blocked by |
+|---|---|---|---|---|---|---|---|---|---|
+| A2-09 | A9-01 | FEAT | P9-postMVP | NEXT | P0 | A2 | повторить `test_yaw_inertia` для roll/pitch; все три оси зелёные | — | A2-08 |
+| A2-02 | A9-01 | FEAT | P9-postMVP | NEXT | P2 | A2 | TPA + anti-gravity как в BF 4.5; `test_dynamic` gas 0.9, overshoot ≤ 15% | — | A2-08 |
+| A2-03 | A9-01 | FEAT | P9-postMVP | NEXT | P2 | A2 | I-term rotation; тест FUNNEL-маневра | — | A2-08 |
+| A2-04 | A9-01 | FEAT | P9-postMVP | NEXT | P2 | A2 | RPM-телеметрия: фильтр/валидация + fallback; контур по RPM | — | A2-08 |
+
+#### Core / инфраструктура
+
+| ID | Parent | Type | Phase | Status | Prio | Owner | DoD | Evidence | Blocked by |
+|---|---|---|---|---|---|---|---|---|---|
+| A1-01 | A1 | FEAT | P0-MVP | NEXT | P2 | A1 | SIMD-математика (SSE2/WASM SIMD) с fallback; результаты = scalar | — | — |
+| A1-02 | A1 | FEAT | P0-MVP | NEXT | P2 | A1 | вершины 16 байт; RAM < 200 МБ, картинка та же | — | TASK-11 |
+| A1-03 | A1 | FEAT | P0-MVP | NEXT | P2 | A1 | `constants.h` single source; grep дублей = 0 | — | — |
+| A1-04 | A1 | FEAT | P0-MVP | NEXT | P3 | A1 | `FS_LOG` level filtering + `--log=` |
+| A1-05 | A1 | FEAT | P0-MVP | NEXT | P3 | A1 | FixedStepper: журнал дропов + `dropped_steps`; тест с лагом 200 мс |
+| A1-06 | A1 | FEAT | P0-MVP | NEXT | P2 | A1 | `FS_ASSERT` policy + NaN quarantine; тест |
+| A1-07 | A1 | FEAT | P0-MVP | NEXT | P3 | A1 | CMake target `check` (build + ctest + WASM smoke) |
+
+#### Рендер / мир (остальное)
+
+| ID | Parent | Type | Phase | Status | Prio | Owner | DoD | Evidence | Blocked by |
+|---|---|---|---|---|---|---|---|---|---|
+| A3-05 | A3 | FEAT | P0-MVP | NEXT | P2 | A3 | упаковка вершин (с A1-02); картинка бит-в-бит | — | TASK-11 |
+| A3-06 | A3 | FEAT | P0-MVP | NEXT | P3 | A3 | ворота-триггеры lap timer (ground effect визуально уже A2-01); `test_track` | — | TASK-09 |
+| A3-07 | A3 | FEAT | P0-MVP | NEXT | P3 | A3 | atlas 1024² + ручные мипмапы; < 100 мс старт (поглощается A3-18) | — | TASK-10 |
+| A3-15 | A3 | FEAT | P0-MVP | NEXT | P2 | A3 | FPV-камера у земли: near 0.04 срезает землю при тангаже ~10°; clamp eye z / near | — | A3-10 |
+
+#### Аудио / UI (остальное)
+
+| ID | Parent | Type | Phase | Status | Prio | Owner | DoD | Evidence | Blocked by |
+|---|---|---|---|---|---|---|---|---|---|
+| A5-06 | A5 | FEAT | P0-MVP | NEXT | P2 | A5 | OSD-меню: PID, профиль, калибровка (пересекается с A5-10/12) | — | A5-14 |
+| A5-07 | A5 | FEAT | P0-MVP | NEXT | P3 | A5 | autotune-статус в HUD; скриншот | — | TASK-11a |
+
+#### QA / регрессия
+
+| ID | Parent | Type | Phase | Status | Prio | Owner | DoD | Evidence | Blocked by |
+|---|---|---|---|---|---|---|---|---|---|
+| A6-01 | A6 | TEST | P0-MVP | IN PROGRESS | P1 | A6 | все зарегистрированные тесты зелёные (21 на 2026-12-13) + обязательные регрессии `test_bounce`/`test_dynamic`/`test_integration`/`test_physics`/`test_yaw_inertia` | ctest 21/21 | — |
+| A6-02 | A6 | TEST | P0-MVP | NEXT | P1 | A6 | 20 аудит-тестов в регулярный ctest | `audit/2026-12-13_01-18-10/` | A6-01 |
+| A6-03 | A6 | TEST | P0-MVP | NEXT | P2 | A6 | тест NaN/Inf quarantine | — | A1-06 |
+| A6-04 | A6 | TEST | P0-MVP | NEXT | P2 | A6 | тест profile-switch (BUG-01) | — | TASK-14a |
+| A6-05 | A6 | TEST | P0-MVP | NEXT | P2 | A6 | тест displaced impulse (BUG-02) | — | TASK-06 |
+| A6-06 | A6 | TEST | P0-MVP | NEXT | P1 | A6 | FPS и input lag native+WASM; цифры в IMPLEMENTATION_LOG | — | TASK-16 |
+| A6-07 | A6 | TEST | P0-MVP | NEXT | P1 | A6 | `-Werror` + чек-лист exit code в HANDOFF | — | — |
+| A6-08 | A6 | DOC | P0-MVP | IN PROGRESS | P1 | A6 | HANDOFF актуален после крупных задач | этот overhaul | A8-13 |
+
+#### Аудитор
+
+| ID | Parent | Type | Phase | Status | Prio | Owner | DoD | Evidence | Blocked by |
+|---|---|---|---|---|---|---|---|---|---|
+| A7-01 | A7 | FEAT | P9-postMVP | NEXT | P1 | A7 | STATIC SWEEP `-Wall -Wextra -Werror` native+WASM |
+| A7-02 | A7 | FEAT | P9-postMVP | NEXT | P2 | A7 | DYNAMIC AUDIT: повторить 20 тестов на текущем коде |
+| A7-03 | A7 | FEAT | P9-postMVP | NEXT | P1 | A7 | SPEC COMPLIANCE: «требование / факт / статус» (1 кГц, rates, draw calls, HID) |
+| A7-04 | A7 | FEAT | P9-postMVP | NEXT | P2 | A7 | RESOURCE AUDIT: VBO/текстуры, аллокации |
+| A7-05 | A7 | FEAT | P9-postMVP | NEXT | P2 | A7 | PHYSICS SANITY: ховер, τ, OCV, yaw-момент; > 10% = finding |
+| A7-06 | A7 | FEAT | P9-postMVP | NEXT | P2 | A7 | LOW-HARDWARE RISK: 8600 GT fill rate, WebGL1 |
+| A7-07 | A7 | FEAT | P9-postMVP | NEXT | P2 | A7 | POST-MORTEM BUG-01..06 и FF-отскока |
+| A7-08 | A7 | FEAT | P9-postMVP | NEXT | P2 | A7 | PUBLIC REPORT `audit/<ts>/report.md` P0–P3 |
+| A7-09 | A9-01 | FEAT | P9-postMVP | NEXT | P0 | A7 | независимый прогон yaw + почему `test_dynamic` не ловил (мерил motor delta) | — | A2-08 |
+
+#### Features
+
+| ID | Parent | Type | Phase | Status | Prio | Owner | DoD | Evidence | Blocked by |
+|---|---|---|---|---|---|---|---|---|---|
+| A8-06 | A8 | DOC | P9-postMVP | NEXT | P2 | A8 | acceptance-test каждой фичи передан A6 (метрики из `docs/features/*`) | — | A8-13 |
+| A8-07 | A8 | DOC | P9-postMVP | LATER | P3 | A8 | feature freeze: версия, known issues, HANDOFF/ТЗ обновлены | — | G-MVP |
+
+### 2.5. LATER / BLOCKED
+
+| ID | Parent | Type | Phase | Status | Prio | Owner | DoD | Evidence | Blocked by |
+|---|---|---|---|---|---|---|---|---|---|
+| TASK-17 | G-L17 | TASK | P2-config | BLOCKED | P3 | A2 | 8 классов, `validate/derive/hash`; 75-мм вуп и 15" летают; KT ∝ R⁴ | `DroneProfile` база: TASK-14a | G-L17 |
+| TASK-18 | G-L17 | TASK | P2-config | BLOCKED | P3 | A2 | payload/CG; +0.5 кг → ховер-газ +20–35%; нет NaN | — | TASK-17 |
+| TASK-19 | G-L17 | TASK | P2-config | BLOCKED | P3 | A5 | UI-редактор профиля; предупреждения T/W и hover-gas | — | TASK-18 |
+| TASK-20 | G-L17 | TASK | P2-config | BLOCKED | P3 | A2 | blackbox-валидация; расхождение < 10% на класс | — | TASK-19 |
+| A2-05 | TASK-17 | FEAT | P2-config | LATER | P3 | A2 | профили whoop/7"/10" | — | G-L17 |
+| A2-06 | TASK-18 | FEAT | P2-config | LATER | P3 | A2 | payload/CG | — | G-L17 |
+| A2-07 | TASK-20 | FEAT | P2-config | LATER | P3 | A2 | blackbox-валидация | — | G-L17 |
+
+### 2.6. DROPPED
+
+| ID | Alias | Причина |
+|---|---|---|
+| `test_profile::phase0` | → `test_profile::single_profile` | OBSOLETE с TASK-14a: `DroneProfile` существует по одобренному отклонению (ТЗ §5.13) |
 
 ---
 
-# 3. IN PROGRESS
-
-## A9-01 (P0) — инерция по yaw после возврата стика в центр
-
-**Проблема:** после отпускания yaw-стика дрон продолжает «доежать» по рысканью. **Владелец:** A2. **Со-владелец:** A6 (тест). **Консультант:** A7.
-**Файлы:** `src/fc/pid.cpp`, `src/fc/fc_bridge.cpp`, `tests/test_yaw_inertia.cpp`, `HANDOFF.md`.
-
-| Шаг | Задача | Owner | DoD | Статус |
-|---|---|---|---|---|
-| 1 | A6-09: `tests/test_yaw_inertia.cpp` — газ 0.5, yaw 0→0.5→0 (рамп 2.5/с), замер `w.z`/`att_yaw` через 0.2/0.5/1.0/2.0 с | A6 | тест красный до фикса (\|w.z\| = 0.212 на +0.3 с) | DONE (красный тест запушен) |
-| 2 | A2-08: sign yaw, FF-импульс при return-to-center, iterm relax/clamp; yaw FF гасить сильнее R/P (`feedforwardYawHoldLpf`) | A2 | `w.z` ≤ 0.1 рад/с через 0.3 с после центра | IN PROGRESS (ветка `agent/agent2-physics-fc/A2-08-yaw-inertia`) |
-| 3 | A2-09: повторить для roll/pitch | A2 | все три оси зелёные | NEXT |
-| 4 | A7-09: независимый прогон; почему `test_dynamic` не ловил (мерил motor delta, не yaw rate) | A7 | отчёт в `audit/<ts>/report.md` | NEXT |
-| 5 | A8-09: занести в бэклог как P0 | A8 | строка A9-01 | DONE |
-
----
-
-# 4. NEXT
-
-## 4.1. A9-02 (P1) — UI с мышью, основа для остальных
-
-Владелец: A5. Со-владельцы: A3 (виджеты в HUD), A4 (SDL mouse events).
-
-| ID | Название | Ценность | Риск | Owner | DoD | Приоритет/статус |
-|---|---|---|---|---|---|---|
-| A5-08 | Immediate-mode UI: `include/ui/ui.h`, `src/ui/ui.cpp`, клик/ховер/слайдер | ★★★ | M | A5 | ядро + draw list + `test_ui` | P1 / DONE (PR #5; интеграция в HUD → A5-14/A3-12) |
-| A5-09 | Переключатели ARM/DISARM, HUD on/off, autotune — дублируют Space/F1/F4 | ★★ | L | A5 | клики меняют то же состояние, что клавиши | P1 / NEXT |
-| A3-08 | Виджеты рисуются в HUD-текстуре | ★★ | M | A3 | 0 дополнительных draw call'ов | P1 / NEXT |
-| A4-08 | SDL mouse events в `platform_window_poll_quit()`, экранные px | ★★ | L | A4 | `platform_mouse_poll()` + edge-флаги | P1 / DONE (PR #6) |
-| A6-10 | Тест UI-логики без рендера | ★★ | L | A6 | hit-test слайдера, clamp значений | P1 / NEXT |
-
-## 4.2. A9-03 (P2) — реальная аппаратура и калибровка
-
-Владелец: A4. Со-владельцы: A5 (UI), A8 (DoD), A6 (latency). Заменяет эмулятор без изменений `FCInput`.
-
-| ID | Название | Ценность | Риск | Owner | DoD | Приоритет/статус |
-|---|---|---|---|---|---|---|
-| TASK-14 | Raw HID (Win/Linux/WebHID): реальный пульт вместо эмулятора | ★★★ | H | A4 | p99 ≤ 3 мс; fallback работает | P2 / NEXT (зонтик A4-09/A4-10) |
-| A4-09 | Реальный `IHid`: Windows hidapi+QPC, Linux hidraw+EVIOCGRAB, WebHID EM_JS; `1209:4F54`, 64-byte report, Mode 2 CRSF | ★★★ | H | A4 | пульт управляет стиками без SDL Joystick | P2 / PARTIAL (Windows Win32 HID + CRSF + fallback, PR #6; Linux/WebHID → A4-02/A4-03) |
-| A4-10 | SPSC queue `pushNearest`/timestamp (ТЗ §6.1) | ★★★ | M | A4 | задержка p99 ≤ 3 мс | P2 / PARTIAL (`InputQueue` + `test_hid`, PR #6; интеграция в цикл → A4-05) |
-| A5-10 | UI «Radio»: Connect, список устройств, live stick bars, Endpoints/Trim, калибровка min/max/center, реверс оси | ★★ | M | A5 | калибровка мышью | P2 / NEXT (зависит от A9-02) |
-| A5-11 | Сохранение калибровки в профиль (`config/drone_profile.h`) | ★★ | L | A5 | калибровка переживает перезапуск | P2 / NEXT |
-| A6-11 | `test_hid_latency` + smoke с реальным пультом; WebHID fallback Gamepad | ★★★ | M | A6 | p99 ≤ 3 мс задокументирован | P2 / NEXT |
-| A4-01 | TASK-14: raw HID Windows | ★★★ | H | A4 | p99 ≤ 3 мс | P2 / NEXT (входит в A4-09) |
-| A4-02 | TASK-14: Linux `/dev/hidraw` + `EVIOCGRAB` | ★★ | M | A4 | udev rule в README | P3 / NEXT |
-| A4-03 | TASK-14: WebHID + кнопка «Подключить пульт» + Gamepad fallback | ★★★ | H | A4 | Chrome работает, 0 ошибок консоли | P2 / NEXT |
-| A4-04 | Заменить эмулятор реальным HID без изменений `FCInput` | ★★★ | M | A4 | `test_input` зелёный + реальный пульт | P2 / NEXT |
-| A4-05 | SPSC input queue `popNearest` в `loop.cpp` | ★★ | M | A4 | тест на порядок/потерю пакетов | P2 / NEXT |
-| A4-06 | Input lag в HUD/телеметрии (`FrameStats.input_lag_us`) | ★★ | L | A4 | цифра видна в HUD | P3 / NEXT |
-| A4-07 | CI-скрипт: `build_all.ps1` + WASM smoke + артефакты | ★★ | L | A4 | одна команда, проверка exit code | P2 / NEXT |
-
-## 4.3. A9-04 (P3) — рейты и PID через UI
-
-Владелец: A5. Со-владельцы: A2 (`fc_get_config`/`fc_set_pid` уже есть), A8 (acceptance), A6 (регрессия).
-
-| ID | Название | Ценность | Риск | Owner | DoD | Приоритет/статус |
-|---|---|---|---|---|---|---|
-| A5-12 | UI «PID Tuning»: P/I/D/FF для R/P/Y, Apply/Reset/Autotune(F4) | ★★ | M | A5 | значения применяются на лету | P3 / NEXT |
-| A5-13 | UI «Rates»: type (Actual/BF), center/max °/с, expo, transition | ★★ | M | A5 | curve перестраивается | P3 / NEXT |
-| A2-10 | Плавное применение конфига в полёте без разрыва continuous state | ★★ | H | A2 | нет скачка после Apply | P3 / NEXT |
-| A6-12 | Регрессия `test_bounce`/`test_dynamic`/`test_yaw_inertia` после Apply | ★★ | M | A6 | автопрогон в UI-тесте | P3 / NEXT |
-| A8-10 | Default values и acceptable ranges в бэклоге | ★★ | L | A8 | таблица ranges | P3 / NEXT |
-
-## 4.4. Остатки TASK-12/13/15/16 и BUG-11
-
-| ID | Название | Ценность | Риск | Owner | DoD | Приоритет/статус |
-|---|---|---|---|---|---|---|
-| A3-01 | Projected decals + baked AO (blob shadow уже готов) | ★★ | M | A3 | ≤ 3 draw call'а, FPS не падает | P2 / NEXT (PARTIAL) |
-| A3-02 | Radial taps + vignette/CA (feedback MB и post-pass готовы) | ★★ | M | A3 | скриншот WASM, 60 FPS | P2 / NEXT (PARTIAL) |
-| A3-03 | Динамическое разрешение: FBO scale 0.7…1.0 по frame time | ★★ | M | A3 | scale не ниже 0.70; тест на нагрузке | P2 / NEXT |
-| A3-04 | Resize-aware projection aspect (BUG-11) | ★★ | M | A3 | нет растяжения при resize | P1 / NEXT (aspect войдёт в A3-14) |
-| A5-05 | WASM WebAudio fallback (жест пользователя) | ★★ | M | A5 | Chrome без ошибок | P2 / NEXT |
-| A5-04 | Замер CPU аудио < 2% и underruns==0 (SDL audio готов) | ★★ | L | A5 | цифра в `IMPLEMENTATION_LOG.md` | P2 / NEXT (PARTIAL) |
-| TASK-15r | Replay: `seed + timeline` → детерминированный прогон | ★★ | M | A1/A6 | replay-хэш = хэш оригинала | P2 / NEXT |
-| TASK-16a | Приёмка §8.3: FPS 60 на E8400+8600 GT, RAM < 80 МБ, WASM gzip < 3 МБ, p99 ≤ 3 мс, ctest 100% | ★★★ | H | A6/A8 | все чекбоксы §8.3 отмечены | P1 / NEXT (зависит от TASK-12/14/15) |
-
-## 4.5. Физика и FC — качество полёта
-
-| ID | Название | Ценность | Риск | Owner | DoD | Приоритет/статус |
-|---|---|---|---|---|---|---|
-| A2-01 | Ground effect (моментная теория, `h/R < 2`) | ★★★ | M | A2 | тест в `test_physics`, без раскачки | P1 / NEXT |
-| A2-02 | TPA + anti-gravity как в BF 4.5 | ★★ | M | A2 | `test_dynamic` gas 0.9, overshoot ≤ 15% | P2 / NEXT |
-| A2-03 | I-term rotation (поворот I при рыскании) | ★★ | M | A2 | тест FUNNEL-маневра | P2 / NEXT |
-| A2-04 | RPM-телеметрия: фильтр/валидация + fallback | ★★ | M | A2 | контур замкнут по RPM | P2 / NEXT |
-
-> A2-05..07 (профили, payload/CG, blackbox) вынесены в раздел 6 «LATER» — они за гейтом L-17.
-
-## 4.6. Core / инфраструктура
-
-| ID | Название | Ценность | Риск | Owner | DoD | Приоритет/статус |
-|---|---|---|---|---|---|---|
-| A1-01 | SIMD-математика (SSE2 / WASM SIMD) с fallback | ★★ | M | A1 | бенчмарк; результаты = scalar | P2 / NEXT |
-| A1-02 | Упаковка вершин до 16 байт (int16/uint8) | ★★ | M | A1 | RAM < 200 МБ, картинка та же | P2 / NEXT (с A3-05) |
-| A1-03 | `constants.h` как single source, без дублей чисел | ★★ | L | A1 | grep дублей = 0 | P2 / NEXT |
-| A1-04 | `FS_LOG` level filtering + `--log=debug\|info\|warn` | ★ | L | A1 | release без лог-строк | P3 / NEXT |
-| A1-05 | FixedStepper: журнал дропов + `dropped_steps` | ★★ | L | A1 | тест с лагом 200 мс | P3 / NEXT |
-| A1-06 | `FS_ASSERT` policy + NaN quarantine | ★★ | M | A1 | debug abort / release no-op; тест | P2 / NEXT |
-| A1-07 | CMake target `check` (build + ctest + WASM smoke) | ★ | L | A1 | одна команда | P3 / NEXT |
-
-## 4.7. Рендер / мир
-
-| ID | Название | Ценность | Риск | Owner | DoD | Приоритет/статус |
-|---|---|---|---|---|---|---|
-| A3-05 | Упаковка вершин (с A1-02) | ★★ | M | A3 | картинка бит-в-бит | P2 / NEXT |
-| A3-06 | Ground effect визуально + ворота-триггеры lap timer | ★★ | M | A3 | `test_track` | P3 / NEXT |
-| A3-07 | Atlas 1024² + ручные мипмапы | ★ | M | A3 | < 100 мс старт | P3 / NEXT |
-
-## 4.8. Аудио / UI
-
-| ID | Название | Ценность | Риск | Owner | DoD | Приоритет/статус |
-|---|---|---|---|---|---|---|
-| A5-06 | OSD-меню: PID, профиль дрона, калибровка стиков | ★★ | M | A5 | вызовы `fc_set_pid` из UI | P2 / NEXT (пересекается с A5-10/12) |
-| A5-07 | Autotune-статус в HUD (сейчас в заголовке; ARM/sag уже в HUD) | ★ | L | A5 | скриншот HUD | P3 / NEXT (PARTIAL) |
-
-## 4.9. QA / регрессия
-
-| ID | Название | Ценность | Риск | Owner | DoD | Приоритет/статус |
-|---|---|---|---|---|---|---|
-| A6-01 | Держать `test_bounce`/`test_dynamic`/`test_integration`/`test_physics` обязательными | ★★★ | L | A6 | 15+ тестов зелёные | P1 / ONGOING |
-| A6-02 | Перенести 20 аудит-тестов в регулярный ctest | ★★★ | M | A6 | `ctest` 35+ | P1 / NEXT |
-| A6-03 | Тест NaN/Inf quarantine | ★★ | M | A6 | state finite после NaN | P2 / NEXT |
-| A6-04 | Тест profile-switch (BUG-01) | ★★ | M | A6 | зелёный | P2 / NEXT |
-| A6-05 | Тест displaced impulse (BUG-02): смещённый удар меняет `w`, центральный — нет | ★★ | M | A6 | зелёный | P2 / NEXT |
-| A6-06 | Замерить FPS и input lag native+WASM | ★★★ | M | A6 | цифры в `IMPLEMENTATION_LOG.md` | P1 / NEXT |
-| A6-07 | `-Werror` + проверка exit code | ★★★ | L | A6 | чек-лист в HANDOFF | P1 / NEXT |
-| A6-08 | Обновлять HANDOFF после крупных задач | ★★ | L | A6 | актуальный раздел «где находимся» | P1 / ONGOING |
-
-## 4.10. Аудитор
-
-| ID | Название | Ценность | Риск | Owner | DoD | Приоритет/статус |
-|---|---|---|---|---|---|---|
-| A7-01 | STATIC SWEEP `-Wall -Wextra -Werror` native+WASM | ★★ | L | A7 | все warnings собраны | P1 / NEXT |
-| A7-02 | DYNAMIC AUDIT: повторить 20 тестов на текущем коде | ★★ | M | A7 | регрессии зафиксированы | P2 / NEXT |
-| A7-03 | SPEC COMPLIANCE: таблица «требование / факт / статус» | ★★★ | M | A7 | 1 кГц, rates, draw calls, HID ≤ 3 мс | P1 / NEXT |
-| A7-04 | RESOURCE AUDIT: VBO/текстуры, аллокации, размер | ★★ | M | A7 | отчёт без утечек | P2 / NEXT |
-| A7-05 | PHYSICS SANITY: ховер, τ, OCV, yaw-момент vs blackbox | ★★ | M | A7 | расхождения > 10% = finding | P2 / NEXT |
-| A7-06 | LOW-HARDWARE RISK: 8600 GT fill rate, WebGL1 | ★★ | M | A7 | оценка + план | P2 / NEXT |
-| A7-07 | POST-MORTEM по BUG-01..06 и FF-отскоку | ★★ | L | A7 | «корень / почему тест не поймал» | P2 / NEXT |
-| A7-08 | PUBLIC REPORT: новый `audit/<ts>/report.md` P0–P3 | ★★★ | M | A7 | отчёт опубликован | P2 / NEXT |
-
-## 4.11. Features
-
-| ID | Название | Ценность | Риск | Owner | DoD | Приоритет/статус |
-|---|---|---|---|---|---|---|
-| A8-06 | Acceptance-test для каждой фичи передать A6 | ★★ | L | A8 | метрики из `docs/features/*` → тесты A6 | P2 / NEXT |
-| A8-07 | Feature freeze перед релизом | ★★ | L | A8 | версия, known issues, HANDOFF/ТЗ обновлены | P3 / LATER |
-
-## 4.12. A9-05 (P1/P2) — Полноценный UI и меню калибровки пульта
-
-Эпик: довести ядро A5-08 до полноценного интерфейса симулятора и отдельного мастера калибровки пульта.
-Владелец: A5. Со-владельцы: A3 (отрисовка виджетов в HUD-текстуре), A4 (мышь/HID), A6 (тесты), A9 (ручная приёмка).
-A5-15 расширяет существующие A5-10/A5-11, не дублируя их: добавляет deadband, Reset, wizard-поток и приёмку.
-
-| ID | Название | Ценность | Риск | Owner | DoD | Приоритет/статус |
-|---|---|---|---|---|---|---|
-| A5-14 | Оболочка UI: стек экранов, навигация, фокус, ввод мышь+клавиатура, масштабирование под окно | ★★★ | M | A5 | экраны открываются/закрываются, фокус и клик работают, 0 лишних draw call'ов | P1 / NEXT (после A5-08) |
-| A5-15 | Экран «Radio Calibration»: Connect/список устройств, live-бары 8 каналов, capture min/max/center, deadband, trim, endpoints, reverse по оси, Reset | ★★★ | M | A5 | калибровка мышью сохраняется (A5-11) и переживает перезапуск | P2 / NEXT (A5-10/A5-11) |
-| A5-16 | Полировка UI: единицы/значения, tooltips, disabled-состояния, подтверждение Apply, горячие клавиши, скриншот-приёмка | ★★ | L | A5 | Agent 9 подтверждает скриншотами native+WASM | P2 / NEXT |
-| A3-12 | Отрисовка UI draw list в HUD-текстуре (текст + rect, без дополнительных draw call'ов) | ★★ | M | A3 | UI виден в HUD, FPS не падает | P1 / NEXT (A3-08) |
-| A6-13 | Тесты UI-навигации и калибровки без рендера: стек экранов, фокус, min/max/center, deadband | ★★ | M | A6 | зелёные `test_ui`/`test_calibration` | P2 / NEXT |
-
-Зависимости: A5-14 → A5-15/A5-16; A5-15 требует A4-09/A4-10 и A5-11; A3-12 параллельно A5-14; A6-13 после A5-14/A5-15.
-
-## 4.13. A9-06 (P2; aspect-часть P1) — Камера: FOV и угол наклона
-
-Как в Velocidrone/Liftoff/DRL: пользователь настраивает FOV и наклон камеры, значения переживают перезапуск.
-Сейчас `src/render/scene.cpp` жёстко зашивает `mat4_perspective(95°, 1280/720, 0.04, 400)`.
-Владелец: A3 (рендер). Со-владельцы: A5 (UI), A2 (config), A4 (input), A6 (тесты). Приёмка: A9. Спека: `docs/features/camera-fov.md`.
-
-| ID | Название | Ценность | Риск | Owner | DoD | Приоритет/статус |
-|---|---|---|---|---|---|---|
-| A3-14 | FOV как параметр рендера (60…120°, дефолт 95°), aspect = размер окна (объединяет A3-04/BUG-11), tilt 0…45° в view-матрице, near/far | ★★ | M | A3 | скриншоты FOV 60/95/120° и tilt 0/20/40°; нет растяжения при resize; HUD не искажается | P1 / NEXT (aspect-часть = BUG-11) |
-| A5-17 | Экран «Camera» в UI: слайдеры FOV/tilt, пресеты Cinematic/Normal/Racing, Reset, live-предпросмотр значений; встраивается в A5-14 | ★★ | L | A5 | значения меняют картинку сразу; пресеты и Reset работают мышью | P2 / NEXT (после A5-14) |
-| A2-12 | Хранение FOV/tilt/offset камеры в профиле дрона или sim-конфиге, валидация диапазонов, дефолты, сохранение между запусками | ★★ | L | A2 | clamp 60…120° и 0…45°; значения переживают перезапуск (совместно с A5-11) | P2 / NEXT |
-| A4-11 | Горячие клавиши FOV +/- и tilt (PageUp/PageDown, Home/End) + колесо мыши в экране «Camera» | ★ | L | A4 | клавиши меняют значение на шаг 1°; колесо работает в UI | P3 / NEXT |
-| A6-14 | Тесты: FOV→матрица проекции, clamp диапазонов, round-trip сохранения, отсутствие регрессии `test_track`/`test_integration` | ★★ | L | A6 | все тесты зелёные; старые не сломаны | P2 / NEXT |
-| A9-06a | Ручная приёмка native+WASM скриншотами (FOV 60/95/120°, tilt 0/20/40°, resize) | ★★ | L | A9 | скриншоты приложены к PR; расхождений нет | P2 / NEXT |
-
-Зависимости: A5-17 требует A5-14 (UI shell); A2-12 сохраняет совместно с A5-11; A3-14 закрывает aspect-часть BUG-11/A3-04; A6-14 после A3-14/A2-12; A9-06a после A3-14/A5-17/A2-12.
-
----
-
-# 5. Триаж аудита (A8-08)
+## 3. Триаж аудита (A8-08 + A7-10)
 
 | Finding | Приоритет аудита | Статус | Задача бэклога |
 |---|---|---|---|
-| BUG-01 collision runtime params | P0 | DONE (`6b1ffc7`) | тест A6-04 |
-| BUG-02 angular impulse | P0 | DONE (`6b1ffc7`) | тест A6-05 |
-| BUG-03 NaN quarantine | P0 | DONE (`6b1ffc7`) | тест A6-03 |
+| BUG-01 collision runtime params | P0 | DONE (`6b1ffc7`) | A6-04 |
+| BUG-02 angular impulse | P0 | DONE (`6b1ffc7`) | A6-05 |
+| BUG-03 NaN quarantine | P0 | DONE (`6b1ffc7`) | A6-03 |
 | BUG-04 GL leaks | P0 | DONE (`6b1ffc7`) | A7-04 |
 | BUG-05 input per physics step | P0 | DONE (`6b1ffc7`) | A4-05 |
 | BUG-06 parallel notches | P0 (переклассифицирован) | DONE (`6b1ffc7`) | A7-02 |
@@ -270,7 +317,7 @@ A5-15 расширяет существующие A5-10/A5-11, не дублир
 | BUG-08 dt guard | P2 | DONE | A6-03 |
 | BUG-09 exact float в тесте | P2 | DONE | A6-01 |
 | BUG-10 null в `fc_step` | P2 | DONE | A7-01 |
-| BUG-11 resize aspect | P1 | PARTIAL | A3-04 |
+| BUG-11 resize aspect | P1 | PARTIAL | A3-04 → A3-14 |
 | BUG-12 stepper drop log | P2 | DONE | A1-05 |
 | BUG-13 sentinel | P3 | DONE | A7-01 |
 | BUG-14 penetration depth | P3 | DONE | A7-02 |
@@ -279,30 +326,29 @@ A5-15 расширяет существующие A5-10/A5-11, не дублир
 | BUG-17 duplicate include | P3 | DONE | A7-01 |
 | BUG-18 HUD buffer | P3 | DONE | A7-01 |
 | P1 #6 input lag | P1 | DONE (BUG-05) | A4-05 |
-| P1 #7 ground effect | P1 | TODO | A2-01 |
-| P1 #9 glViewport | P1 | PARTIAL | A3-04 |
+| P1 #7 ground effect | P1 | DONE (A2-01, PR #11) | A2-01 |
+| P1 #9 glViewport | P1 | PARTIAL | A3-04 → A3-14 |
+| A7-100…A7-139 (docs audit) | P0…P3 | ЗАКРЫВАЮТСЯ в A8-13 | этот overhaul; см. отчёт |
 
 ---
 
-# 6. LATER / BLOCKED (PHASE 2, гейт L-17)
+## 4. История изменений реестра
 
-| ID | Название | Ценность | Риск | Owner | DoD | Приоритет/статус |
-|---|---|---|---|---|---|---|
-| TASK-17 | DroneProfile: 8 классов, `validate/derive/hash` | ★★★ | H | A2 | 75-мм вуп и 15" heavylift летают; KT ∝ R⁴ | P3 / BLOCKED (MVP gate) |
-| TASK-18 | Payload и CG | ★★★ | H | A2 | +0.5 кг → ховер-газ +20–35%; нет NaN | P3 / BLOCKED (TASK-17) |
-| TASK-19 | UI-редактор профиля и тюнинг | ★★★ | H | A5 | сборка своего дрона; предупреждения T/W и hover-gas | P3 / BLOCKED (TASK-18) |
-| TASK-20 | Валидация классов по blackbox | ★★ | H | A2 | расхождение < 10% на класс | P3 / BLOCKED (TASK-19) |
-| A2-05 | Профили whoop/7"/10" | ★★★ | H | A2 | часть TASK-17 | P3 / LATER |
-| A2-06 | Payload/CG | ★★★ | H | A2 | часть TASK-18 | P3 / LATER |
-| A2-07 | Blackbox-валидация | ★★ | H | A2 | часть TASK-20 | P3 / LATER |
+| Дата | Событие |
+|---|---|
+| 2026-12-13 | Создан реестр (A8-01, PR #1); занесены A9-01, P0/P1 аудита. |
+| 2026-12-13 | A8-11 (PR #7): добавлен эпик A9-05 (полный UI + калибровка). |
+| 2026-12-13 | A8-12 (PR #8): добавлен эпик A9-06 (камера FOV/tilt). |
+| 2026-12-13 | A8-13: реструктуризация по A7-100…A7-135; A2-01/A2-08/A2-11/A3-09…A3-13/A4-08/A5-08/A6-09 → DONE; A9-01 → PARTIAL; добавлен эпик A9-07 (генерация мира). |
 
 ---
 
-# 7. Правила ведения бэклога
+## 5. Правила ведения реестра
 
-1. Любая новая строка: ID, DoD (проверяемый), Owner-агент, приоритет. Без этого в работу не берётся.
-2. DONE ставится только при зелёном тесте/метрике из DoD; PARTIAL — если DoD выполнен частично, остаток обязан быть отдельной строкой.
-3. P0 блокирует остальные фичи, пока `test_yaw_inertia` не зелёный (ASSIGNMENTS).
+1. Любая новая строка: `ID`, `DoD` (проверяемый), `Owner`, `Prio`. Без этого в работу не берётся.
+2. `DONE` ставится только при зелёном тесте/метрике из DoD и заполненном `Evidence`; `PARTIAL` — остаток обязан быть отдельной строкой.
+3. P0-гейт: см. §0 (сейчас снят по yaw; следующий — A2-09).
 4. Findings аудитора получают ID `A7-NN`; P0/P1 превращаются в строки бэклога в течение одного цикла (A8-08).
-5. При конфликте источников: код+тесты > `IMPLEMENTATION_LOG.md` > `HANDOFF.md` > устные заметки. Устаревшие записи HANDOFF исправляет A6 (A6-08).
-6. PHASE 2 (TASK-17+) не начинается без явного подтверждения MVP пользователем (L-17).
+5. При конфликте источников: код+тесты > этот файл > ТЗ > HANDOFF > устные заметки. Устаревшие записи HANDOFF исправляет A6 (A6-08).
+6. `PHASE 2` (TASK-17+) не начинается без явного подтверждения MVP пользователя (L-17). Эпики `A9-xx` разрешены пользователем отдельно (см. стадию проекта).
+7. Счётчики тестов в DoD запрещены; вместо них — имя теста или инвариант.
