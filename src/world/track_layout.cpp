@@ -38,6 +38,13 @@ constexpr u32 LAYOUT_ATTEMPTS = 4;      // попытки с затухание�
 constexpr f32 LAYOUT_CLEARANCE = 5.0f;  // мин. зазор между несоседними участками, м
 constexpr f32 LAYOUT_MIN_SEP = 10.0f;   // «несоседние» по длине дуги, м
 
+// Клиренс спавна над поверхностью, м (A3-16f). Нижняя точка корпуса дрона —
+// центральная сфера DRONE_SPHERE_R = 0.03 м под центром (лучевые сферы
+// ARM_SPHERE_R = 0.022 м, камера 0.018 м на +0.015 м), поэтому 0.5 м дают
+// ≥ 0.47 м посадочного запаса и совпадают с нижней границей зажима высоты
+// спавна в sim/loop.cpp (ground + 0.5 м).
+constexpr f32 LAYOUT_SPAWN_CLEARANCE = 0.5f;
+
 // Роли секторов: порядок совпадает с Track::sector[].
 enum SectorRole { SEC_START = 0, SEC_SWEEPER = 1, SEC_CHICANE = 2, SEC_ELEVATION = 3 };
 
@@ -456,11 +463,14 @@ void world_gen_layout(WorldBuilder& b, Rng32& rng, Track& track) {
     fill_sectors(pb, track, rng);
     fill_gates(track, rng);
 
-    // Старт: начало сплайна, чуть выше гоночной линии; +X дрона вдоль трассы.
+    // Старт: начало гоночной линии (t=0), +X дрона вдоль трассы.
+    // Коридор трассы и стартовая площадка по контракту слоя [2] плоские
+    // (z = 0), поэтому высота спавна = клиренс, а не z сплайна: секторная
+    // волна высоты строится для ворот и рельефа и на землю под стартом не
+    // переносится (A3-16f: спавн 2.49 → 0.5 м).
     Vec3 spawn, tan;
     layout_lookup(0.0f, spawn, tan);
-    track.spawn = spawn;
-    track.spawn.z += 0.5f;
+    track.spawn = Vec3{spawn.x, spawn.y, LAYOUT_SPAWN_CLEARANCE};
     track.spawn_q = spawn_quat(tan);
 
     // Фаза сетки heightfield для [2]: своя у каждого seed.

@@ -24,10 +24,11 @@ static bool near(f32 a, f32 b, f32 eps = 2e-4f) {
 static void test_rc_curves() {
     CHECK(near(fc_rc_command(0.5f, 0.0f, 0.0f, 1.0f), 0.5f));
     CHECK(near(fc_rc_command(0.5f, 1.0f, 0.0f, 1.0f), 0.125f));
-    // Betaflight ACTUAL: 70°/с в центре, 670°/с на полном стике
+    // Betaflight ACTUAL: 70°/с в центре, 670°/с на полном стике;
+    // при expo=0 кривая BF квадратичная: rate = 70x + 600x|x| (A2-13).
     CHECK(near(fc_actual_rate_dps(0.0f, BF_CENTER_RATE_DPS, BF_MAX_RATE_DPS, 0.0f), 0.0f));
     CHECK(near(fc_actual_rate_dps(1.0f, BF_CENTER_RATE_DPS, BF_MAX_RATE_DPS, 0.0f), 670.0f));
-    CHECK(near(fc_actual_rate_dps(0.5f, BF_CENTER_RATE_DPS, BF_MAX_RATE_DPS, 0.0f), 335.0f));
+    CHECK(near(fc_actual_rate_dps(0.5f, BF_CENTER_RATE_DPS, BF_MAX_RATE_DPS, 0.0f), 185.0f));
 }
 
 static void test_mixer() {
