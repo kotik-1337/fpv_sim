@@ -6,6 +6,7 @@
 #include "core/constants.h"
 #include "core/math.h"
 #include "platform/hid.h"
+#include "platform/input_queue.h"
 #include "platform/mouse.h"
 #include "fc/fc_api.h"
 #include "physics/physics.h"
@@ -53,6 +54,12 @@ u32 g_frame_idx = 0;
 u32 g_bench_seconds = 0;
 IHid* g_hid = nullptr;
 StickSample g_sample{};
+// A4-05: HID-выборка с timestamp кладётся в SPSC-очередь, а физический шаг
+// забирает из неё ближайший по времени образец (ТЗ §6.1). Потребитель один —
+// главный цикл, поэтому InputQueue без блокировок.
+constexpr u32 INPUT_QUEUE_CAP = 64;
+constexpr u32 INPUT_POLLS_PER_STEP = 4;   // за шаг 1 кГц — до 4 кГц опроса устройства
+InputPipeline<INPUT_QUEUE_CAP> g_input;
 Track g_track;
 CollisionWorld g_world;
 
@@ -71,6 +78,7 @@ bool g_replay_reset_pending = false;
 WorldVertex g_world_verts[MAX_VERTS];
 WorldBuilder g_world_builder;
 bool g_world_active = false;   // true = мир A9-07, false = старый fallback
+bool g_radio_connected = false;   // A4-04: источник ввода — не клавиатурный эмулятор
 Vec3 g_spawn = {0.0f, 0.0f, 1.0f};
 Quat g_spawn_q = {1.0f, 0.0f, 0.0f, 0.0f};
 
@@ -117,6 +125,45 @@ void replay_report_hash() {
     std::fprintf(stderr, "[replay] final state hash %016llx tick %llu\n",
                  static_cast<unsigned long long>(replay_state_hash()),
                  static_cast<unsigned long long>(phys_state().tick));
+}
+
+// Нейтраль Mode 2 до первого отчёта источника: центр стиков, газ в нуле.
+void sample_neutral(StickSample& s) {
+    s = StickSample{};
+    s.ch[0] = s.ch[1] = s.ch[3] = 1500;
+    s.ch[2] = 1000;
+    for (u32 i = 4; i < 8; ++i) s.ch[i] = 1500;
+}
+
+// A4-04: источник стиков по приоритету: реальный пульт (raw HID) → SDL
+// Gamepad → клавиатурный эмулятор. FCInput не меняется: каждый источник
+// отдаёт StickSample в порядке CRSF Mode 2. radio=true только для не-эмулятора.
+IHid* create_input(bool& radio) {
+    radio = false;
+    IHid* h = nullptr;
+#ifdef __EMSCRIPTEN__
+    h = hid_create_web();   // A4-03: WebHID + внутренний Gamepad/клавиатура
+#else
+    h = hid_create_native();
+#endif
+    if (h && !h->open()) {
+        delete h;
+        h = nullptr;
+    }
+    if (!h) {
+        h = hid_create_fallback();
+        if (h && !h->open()) {
+            delete h;
+            h = nullptr;
+        }
+    }
+    if (h) {
+        radio = true;
+    } else {
+        h = hid_create_emulator();
+        if (h) h->open();
+    }
+    return h;
 }
 }
 
@@ -225,7 +272,7 @@ static void sim_frame() {
         UiContext uctx{};
         uctx.fc = &cfg;
         uctx.ch = g_sample.ch;
-        uctx.radio_connected = (g_hid != nullptr);
+        uctx.radio_connected = g_radio_connected;
         uctx.armed = g_armed;
         uctx.vbat = phys_state().vbat;
         ui_draw_screens(uctx);
@@ -234,14 +281,22 @@ static void sim_frame() {
     if (ui_quit_requested()) g_quit = true;
 
     const u32 steps = g_stepper.advance(delta);
+    const u64 step_dt_us = static_cast<u64>(PHYS_DT * 1e6f);
     for (u32 s = 0; s < steps; ++s) {
         const u32 tick = g_ticks + s;
         bool replay_reset = false;
         if (g_replay_playing) {
             // TASK-15r: вход берётся из таймлайна, HID не опрашивается.
             replay_play_tick(g_replay_pl, tick, g_sample, g_armed, replay_reset);
-        } else if (g_hid) {
-            g_hid->poll(g_sample);   // BUG-05: выборка ввода на каждом шаге
+        } else {
+            // A4-05: шаги догоняют окно [now - steps*dt, now]; время шага s
+            // внутри окна. Опрос HID кладёт образцы в очередь, popNearest
+            // выбирает ближайший к шагу и отбрасывает устаревшие (BUG-05).
+            g_input.pump(g_hid, INPUT_POLLS_PER_STEP);
+            const u64 back = static_cast<u64>(steps - 1 - s) * step_dt_us;
+            const u64 step_t = back < now ? now - back : 0;
+            StickSample nearest;
+            if (g_input.pop(step_t, nearest)) g_sample = nearest;
         }
         if (replay_reset) {
             phys_reset(g_spawn, g_spawn_q);
@@ -407,8 +462,9 @@ void sim_run() {
     drone_profile_apply(drone_profile_default());   // загрузка профиля 5" + PID
     audio_init();                                   // TASK-13 (может упасть без жеста — не фатально)
     phys_reset(g_spawn, g_spawn_q);
-    g_hid = hid_create_emulator();
-    g_hid->open();
+    sample_neutral(g_sample);
+    g_hid = create_input(g_radio_connected);
+    if (g_hid) std::fprintf(stderr, "[sim] input: %s\n", g_hid->name());
 
     g_last = timer_now_us();
     g_hud_start = g_last;

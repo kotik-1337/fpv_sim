@@ -9,6 +9,11 @@
   .wrap { display:flex; flex-direction:column; align-items:center; padding:12px; gap:8px; }
   canvas { background:#000; border:1px solid #24506a; image-rendering:pixelated; max-width:100%; }
   #status { min-height:1.5em; color:#7fd4ff; }
+  #hid-bar { display:flex; align-items:center; gap:8px; }
+  #hid-connect { background:#12324a; color:#bfe9ff; border:1px solid #2a6a92;
+                 padding:4px 12px; font:inherit; cursor:pointer; }
+  #hid-connect:disabled { opacity:.45; cursor:default; }
+  #hid-status { color:#5f8ba3; }
   small { color:#5f8ba3; }
 </style>
 </head>
@@ -16,8 +21,12 @@
 <div class="wrap">
   <h3>ACE FPV Simulator — WebAssembly smoke test</h3>
   <canvas id="canvas" width="1280" height="720" tabindex="0"></canvas>
+  <div id="hid-bar">
+    <button id="hid-connect" type="button">Подключить пульт</button>
+    <span id="hid-status">WebHID: не подключён</span>
+  </div>
   <div id="status">Загрузка…</div>
-  <small>Кликните по канвасу для фокуса. ESC — выход из цикла.</small>
+  <small>Кликните по канвасу для фокуса. ESC — выход из цикла. Без пульта работают Gamepad и клавиатура (WASD/IJKL).</small>
 </div>
 <script>
 var Module = {
@@ -28,6 +37,67 @@ var Module = {
     document.getElementById('status').textContent = text || 'Running (60 Гц, vsync)';
   }
 };
+
+// A4-03: WebHID (ТЗ §6.11). requestDevice вызывается только по жесту кнопки;
+// inputreport копируется в статический буфер wasm и уходит в SPSC-очередь
+// (fs_hid_push). Без WebHID/устройства остаются Gamepad и клавиатура.
+(function () {
+  var btn = document.getElementById('hid-connect');
+  var label = document.getElementById('hid-status');
+  var attached = [];
+
+  function setLabel(text) { label.textContent = text; }
+
+  function onReport(event) {
+    if (typeof Module._fs_hid_push !== 'function' ||
+        typeof Module._fs_hid_buffer !== 'function') return;
+    var len = Math.min(event.data.byteLength, 64);
+    var bytes = new Uint8Array(event.data.buffer, event.data.byteOffset, len);
+    Module.HEAPU8.set(bytes, Module._fs_hid_buffer());
+    Module._fs_hid_push(event.timeStamp * 1000, len);
+  }
+
+  function attach(device) {
+    if (attached.indexOf(device) !== -1) return;
+    attached.push(device);
+    device.addEventListener('inputreport', onReport);
+    device.addEventListener('disconnect', function () {
+      attached = attached.filter(function (d) { return d !== device; });
+      setLabel('WebHID: пульт отключён');
+    });
+    if (device.opened) {
+      setLabel('WebHID: ' + (device.productName || 'пульт') + ' подключён');
+      return;
+    }
+    device.open().then(function () {
+      setLabel('WebHID: ' + (device.productName || 'пульт') + ' подключён');
+    }).catch(function (err) {
+      setLabel('WebHID: не удалось открыть — ' + err.message);
+    });
+  }
+
+  if (!navigator.hid) {
+    btn.disabled = true;
+    setLabel('WebHID недоступен — Gamepad/клавиатура');
+    return;
+  }
+
+  // Ранее разрешённые устройства открываются без жеста.
+  navigator.hid.getDevices().then(function (list) {
+    list.forEach(attach);
+  }).catch(function () {});
+
+  btn.addEventListener('click', function () {
+    navigator.hid.requestDevice({
+      filters: [{ vendorId: 0x1209, productId: 0x4F54 }]
+    }).then(function (list) {
+      if (!list.length) { setLabel('WebHID: пульт не выбран'); return; }
+      list.forEach(attach);
+    }).catch(function (err) {
+      setLabel('WebHID: ' + err.message);
+    });
+  });
+})();
 </script>
 {{{ SCRIPT }}}
 </body>
