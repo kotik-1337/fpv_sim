@@ -241,3 +241,52 @@ Hot reload, проверенный прогоном `--loc=watch.loc --loc-watch
   (GL-ресурсы) должен подтвердить Agent 9 — я проверял работоспособность по логу и отсутствию падения.
 - **Ветка:** `agent/agent4-platform-input/A4-13-loc-preview`.
 - **PR:** #46 — https://github.com/kotik-1337/fpv_sim/pull/46 (не мержить: решение оркестратора).
+
+## A4-15 (P1) / A4-16 (P2) — hot plug и список устройств пульта
+
+Ветка: `agent/agent4-platform-input/A4-15-hotplug-devices` (worktree `agent3d`, от origin/main `77ffda9`).
+Сценарий пользователя: RadioMaster Pocket `1209:4F54` виден только при запуске «на холодную»;
+нужно подхватывать пульт на ходу и показывать список устройств.
+
+### [PLAN]
+
+- **A4-16 (список и выбор).** Аддитивно в `include/platform/hid.h`:
+  `struct HidDeviceInfo { u16 vid, pid; char product[64], manufacturer[32], serial[32]; u8 index; }`,
+  `u32 hid_enumerate(HidDeviceInfo* out, u32 max)`, `bool hid_select_device(u8 index)`.
+  Нейтральный слой `include/platform/hid_hotplug.h` + `src/platform/hid_hotplug.cpp`:
+  `IHidBackend` (enumerate/open/rescan_requested/shutdown), `HidHotplug` (стабильная сортировка
+  по vid/pid/manufacturer/product/serial, index = позиция, выбор устройства, состояние hot plug),
+  глобальный менеджер для API `hid.h`.
+- **Платформенные бэкенды.** Windows `hid_win.cpp`: SetupAPI-перечисление интерфейсов
+  `1209:4F54` (сначала joystick/gamepad usage page 1, иначе любой), строки product/manufacturer/serial
+  через `HidD_Get*String`, дедуп по серийнику, открытие по index. Linux `hid_linux.cpp`: скан
+  `/dev/hidraw*` c `HIDIOCGRAWINFO`/`HIDIOCGRAWNAME`/`HIDIOCGRAWUNIQ`. Web `hid_web.cpp`:
+  таблица устройств из JS (`navigator.hid.getDevices`).
+- **A4-15 (hot plug).** `enum HidEventType { HID_EVT_CONNECTED = 1, HID_EVT_DISCONNECTED = 2 }`
+  (0 зарезервирован под «нет события») и `u32 hid_poll_events(HidDeviceInfo* info)`.
+  Windows: `WM_DEVICECHANGE` (message-only окно HID-слоя, сообщения разбирает SDL-насос) +
+  резервное пересканирование раз в 500 мс. Linux: периодический скан раз в 500 мс.
+  WebHID: `navigator.hid.addEventListener('connect'/'disconnect')` → синхронизация таблицы в C →
+  флаг «пересканировать». Менеджер владеет открытым `IHid` пульта: connect → open,
+  disconnect → close/delete, замена устройства → disconnect+connect.
+- **Интеграция `sim/loop.cpp` (минимальная).** `init_input()`: пульт из менеджера, иначе
+  fallback (SDL Gamepad → клавиатура). `update_input_hotplug()` раз в кадр: disconnect → очистка
+  `InputPipeline`, нейтраль и fallback; connect → открытый пульт. Статус в заголовке окна и
+  `hid_connected()`/`hid_device_name()` для UI. `InputPipeline`/replay не меняются.
+- **Тесты `tests/test_hid.cpp`.** Фейковый бэкенд: enumerate/sort/index, выбор устройства,
+  state machine connect/disconnect/reconnect, 500 мс-гейт и hint «пересканировать»,
+  замена устройства, отсутствие утечек (open/close/live) на 10 циклах.
+- **Проверка.** `.\scripts\build_native.ps1` (exit 0, все ctest), `.\scripts\build_wasm.ps1`
+  (exit 0) + браузерная консоль без JS-ошибок.
+
+### [PROGRESS]
+
+- **A4-16 (commit `A4-16: hid: ...`)**: `hid.h` — `HidDeviceInfo` + `hid_enumerate`/`hid_select_device`;
+  `hid_hotplug.h/.cpp` — `IHidBackend`, `HidHotplug` (стабильная сортировка вставками, index = позиция,
+  выбор устройства), глобальный менеджер. Windows: SetupAPI-перечисление с фильтром по пути
+  `vid_/pid_` (чужие интерфейсы не открываются), приоритет joystick/gamepad, строки через
+  `HidD_Get*String`, дедуп по серийнику, `open_index` для `WinHid(index)`. Linux: скан `/dev/hidraw*`.
+  Web: таблица устройств из JS (`fs_hid_devices_clear/fs_hid_device/fs_hid_rescan/fs_hid_scratch`),
+  `web/shell.html` синхронизирует список после `getDevices`/`requestDevice`/`disconnect`.
+  `tests/test_hid.cpp`: сортировка/index/лимит max, стабильность равных ключей, выбор устройства.
+  `.\scripts\build_native.ps1` → 34/34, `.\scripts\build_wasm.ps1` → exit 0.
