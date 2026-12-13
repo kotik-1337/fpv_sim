@@ -1,74 +1,76 @@
 # Agent 5 (Audio & UI) — отчёт
 
-Ветка: `agent/agent5-audio-ui/A5-14-ui-shell`
-Задача: **A5-14** (P1, эпик A9-05) — оболочка UI: стек экранов, навигация, HUD-интеграция.
+Ветка: `agent/agent5-audio-ui/A5-12-live-pid-tune`
+Задача: **A5-12** (P3, эпик A9-04) — UI «PID Tuning»: P/I/D/FF по R/P/Y слайдерами,
+Apply / Reset / Autotune.
 
 ## [PLAN]
 
-- `include/ui/ui.h` + `src/ui/ui.cpp`:
-  - `UiInput.key` (edge-события UI_KEY_UP/DOWN/LEFT/RIGHT/ENTER/ESC/TAB),
-    стек экранов (`ui_push_screen`/`ui_pop_screen`/`ui_clear_screens`/`ui_top_screen`),
-    фокус-порядок (↑/↓, hover мышью, Enter-активация), disabled-состояния
-    (`ui_button_ex`/`ui_slider_ex`), масштабирование координат окно → UI-пространство
-    (`ui_scale_input`, UI живёт в координатах HUD-canvas 512×256).
-  - Экраны-каркасы: Main (CONTINUE/RADIO/PID TUNING/RATES/QUIT), Radio
-    (статус подключения + live-бары из `g_sample`), PID Tuning (значения из
-    `fc_get_config`, без Apply до A5-12), Rates (заглушка A5-13).
-- Интеграция: `src/sim/loop.cpp` читает `platform_mouse_poll()`, клавиши Esc/Tab/стрелки/
-  Enter, рисует UI между `ui_begin`/`ui_end`; `src/render/hud.cpp` отрисовывает
-  `ui_draw_list()` в существующую HUD-текстуру (без новых draw call'ов).
-  Стрелки при открытом UI не меняют камеру; стики (WASD/IJKL) работают всегда.
-- `tests/test_ui.cpp`: стек, фокус, активация Enter, клик мышью, Esc, disabled, масштаб.
-- Сборка: `.\scripts\build_native.ps1` → exit 0, ctest зелёный; `.\scripts\build_wasm.ps1`
-  + браузер (8765): UI открывается, консоль чистая, screenshot.
+- `src/ui/ui.cpp`, экран PID Tuning:
+  - сетка 3×4 слайдеров (P/I/D/FF × ROL/PIT/YAW), значения в конфигураторских
+    единицах Betaflight; диапазоны A8-10: P/I 0..150, D 0..100, FF 0..200;
+  - состояние правки живёт между кадрами; пока нет правок — слайдеры следуют
+    за `fc_get_config()` (обратная связь после Apply/Autotune/F4);
+  - APPLY пишет изменённые термы через `fc_set_pid()` (в живой конфиг, не в
+    кадровый снимок; без изменений — no-op), RESET грузит дефолты
+    `fc_config_default()` в слайдеры, AUTOTUNE вызывает тот же
+    `autotune_run()`, что и F4;
+  - сессия правки сбрасывается при входе/выходе с экрана (`ui_push_screen`/
+    `ui_pop_screen`/`ui_clear_screens`).
+- Использовать `ui/theme` (`ui_metrics_for`, `UiRect`, `ui_grid_cell`) и
+  `ui/text` (`text_format`); убрать дублирующий локальный `UiRect`.
+- Экран Rates (A5-13) не трогать (заглушка до A5-18).
+- `tests/test_ui.cpp`: правка слайдера мышью и клавиатурой, clamp, Reset,
+  Apply в FC.
+- Сборка: `.\scripts\build_native.ps1` → exit 0, все ctest зелёные;
+  `.\scripts\build_wasm.ps1` → exit 0, браузер (8765) без ошибок консоли,
+  screenshot экрана PID.
 
 ## [PROGRESS]
 
-- Старт: ветка от `origin/main` `17ddd42`, рабочее дерево чистое; baseline
-  `build_native.ps1` → 23/23 ctest зелёные.
-- `include/ui/ui.h`, `src/ui/ui.cpp`: `UiInput.key` (edge-события), стек экранов
-  (`UiScreen`, push/pop/clear/top), фокус-порядок с отложенной навигацией на первом
-  кадре, hover мышью задаёт фокус, Enter/клик активируют, Esc снимает экран,
-  `ui_button_ex`/`ui_slider_ex` с disabled, `ui_scale_input` окно → UI-пространство.
-  Экраны-каркасы Main/Radio/PID/Rates (`ui_draw_screens`).
-- `src/render/hud.cpp`, `include/render/hud.h`: отрисовка `ui_draw_list()` в
-  существующую HUD-текстуру (alpha-blend rect + текст), `HUD_CANVAS_W/H` = 512×256.
-- `src/sim/loop.cpp`: чтение `platform_mouse_poll()`, Esc/Tab/стрелки/Enter,
-  отрисовка UI между `ui_begin`/`ui_end`, передача `fc_get_config()` и `g_sample`
-  в экраны, QUIT завершает цикл; стрелки при открытом UI не трогают камеру.
-- `src/platform/window_sdl.cpp`: Esc больше не закрывает приложение (открывает
-  меню; выход через QUIT/закрытие окна) — координация с Agent 3/4.
-- `tests/test_ui.cpp`: стек, фокус/навигация, Enter, Esc, QUIT, клик мышью,
-  disabled, масштаб координат. `build_native.ps1` → exit 0, **23/23 ctest**.
-- `README.md`: управление меню (Esc/Tab, стрелки/мышь, Enter) и выход через QUIT.
-- Проверка в браузере (WASM): клавиатурный ввод в in-app браузере автоматизировать
-  нельзя (CDP-нажатие слишком короткое для покадрового edge-детекта, синтетические
-  KeyboardEvent до SDL не доходят). Рендер экранов проверен в WASM-сборке со
-  временно открытым меню: Main/Radio/PID/RATES отрисованы в браузере, затем
-  временный код убран и WASM пересобран. Навигацию клавишами проверил на native
-  `ace.exe` через `PostMessage` (меню, фокус, Radio, PID) по скриншотам.
+- Старт: ветка от `origin/main` `57f6943`, дерево чистое.
+- `src/ui/ui.cpp`: экран PID Tuning переписан на реальные слайдеры + Apply/
+  Reset/Autotune, состояние правки, конвертация единиц BF ↔ FCConfig
+  (`BF_*_SCALE` из `core/constants.h`; FF дополнительно `BF_FF_CONFIG_SCALE`
+  = 0.01 из `fc_config.cpp`). `TEXT_LEN` арены увеличен 32 → 64 под строку
+  LIVE. Локальный `UiRect` заменён на `fs::UiRect` из `ui/theme.h`.
+- `tests/test_ui.cpp`: новый `test_pid_tuning` (клавиатура RIGHT/LEFT, протяжка
+  мыши 70% → 105, clamp за границей → 150, Reset не пишет в FC, Apply после
+  Reset возвращает дефолты). `build_native.ps1`: 27/27 ctest зелёные.
+- Замечание A2-10: `fc_set_pid()` → `apply_config()` → `PidAxis::init()` →
+  `reset()` обнуляет I-term и фильтры, поэтому APPLY на лету даёт скачок.
+  Плавное применение без разрыва continuous state — это A2-10 (ещё не готово);
+  UI-часть к нему готова (один вызов `fc_set_pid` с полным конфигом).
 
 ## [DONE]
 
-- Изменённые файлы: `include/ui/ui.h`, `src/ui/ui.cpp`, `include/render/hud.h`,
-  `src/render/hud.cpp`, `src/sim/loop.cpp`, `src/platform/window_sdl.cpp`
-  (Esc больше не закрывает приложение), `tests/test_ui.cpp`, `README.md`,
-  `agents/reports/agent5-audio-ui.md`.
-- Экраны: **Main** (CONTINUE / RADIO / PID TUNING / RATES / QUIT),
-  **Radio** (статус подключения, VBAT/ARMED, live-бары THR/ROL/PIT/YAW из
-  `g_sample`, CONNECT-заглушка, BACK), **PID Tuning** (P/I/D/FF R/P/Y из
-  `fc_get_config`, read-only P-слайдеры до A5-12, RATES, LPF, BACK),
-  **Rates** (заглушка A5-13: RATE/CURVE/CENTER, BACK).
-- Управление: Esc/Tab открывают меню; ↑/↓ или мышь — фокус; Enter или клик —
-  активация; Esc — назад. Клики мыши не влияют на полёт, стики работают всегда;
-  стрелки при открытом UI не меняют камеру.
-- Сборка: `.\scripts\build_native.ps1` → exit 0; `.\scripts\build_wasm.ps1` → OK.
-- Тесты: **23/23 ctest** (включая `test_ui`, `test_bounce`, `test_dynamic`,
-  `test_integration`, `test_yaw_inertia`).
-- WASM-консоль: только штатный stderr-лог запуска (`[world] ...`, `[sim] spawn ...`),
-  реальных ошибок JS/WebGL нет.
-- Координация: `window_sdl.cpp` (зона Agent 3/4) изменён минимально; подсказка в
-  `web/shell.html` («ESC — выход из цикла») устарела — обновить Agent 4.
-- Коммит: `A5-14: ui: screen stack, navigation and HUD integration`.
-- PR: https://github.com/kotik-1337/fpv_sim/pull/35 (не мержить, решение за оркестратором).
-
+- Изменённые файлы: `src/ui/ui.cpp`, `tests/test_ui.cpp`,
+  `agents/verification/A5-12_pid_wasm.jpeg`, `agents/reports/agent5-audio-ui.md`.
+- Экран PID Tuning: сетка 3×4 слайдеров P/I/D/FF × ROL/PIT/YAW в единицах
+  конфигуратора BF (P/I 0..150, D 0..100, FF 0..200), строка LIVE применённых
+  значений, APPLY / RESET / AUTOTUNE, статус и BACK.
+  - APPLY читает живой конфиг `fc_get_config()`, меняет только отличающиеся
+    термы и вызывает `fc_set_pid()`; без изменений — no-op («NO CHANGE»).
+  - RESET грузит дефолты (`fc_config_default()`, P40/I40/D30/FF120) только
+    в слайдеры; в FC пишет APPLY.
+  - AUTOTUNE вызывает тот же `autotune_run()`, что F4 (результат применяется
+    им же, слайдеры перечитываются из FC).
+  - Сессия правки сбрасывается при входе/выходе с экрана.
+- Rates (A5-13) не тронут — заглушка до A5-18.
+- Тесты: `test_ui::test_pid_tuning` — RIGHT/LEFT по фокусу, протяжка мыши
+  70% → 105, clamp за границей → 150, RESET не пишет в FC, APPLY после RESET
+  возвращает дефолты. `build_native.ps1` → exit 0, **27/27 ctest** зелёные
+  (включая `test_bounce`, `test_dynamic`, `test_integration`, `test_rates`).
+- WASM: `build_wasm.ps1` → exit 0; браузер (8765): экран PID открыт
+  клавиатурой (Esc → ↓↓ → Enter), правка P ROL → «EDITED - PRESS APPLY»;
+  консоль без ошибок JS/WebGL (только штатный stderr-лог `[world]`/`[sim]`
+  и предупреждение SDL о deprecated ScriptProcessorNode). Скриншот:
+  `agents/verification/A5-12_pid_wasm.jpeg`. Навигация проверена в WASM
+  канарейкой: PID → BACK (15×↓ + Enter) → Main → QUIT завершает приложение.
+- A2-10: `fc_set_pid()` → `apply_config()` → `PidAxis::init()` → `reset()`,
+  поэтому APPLY обнуляет I-term и фильтры PID — на лету это скачок. UI готов
+  к плавному применению: достаточно, чтобы A2-10 перестал реинициализировать
+  continuous state в `fc_set_pid`. Рекомендация: A5-12 считать принятой
+  вместе с A2-10 (DoD «применяются на лету без скачка»).
+- Коммиты: `A5-12: ui: live PID tuning screen`, `A5-12: ui: verify PID screen in WASM, report`.
+- PR: https://github.com/kotik-1337/fpv_sim/pull/40 (не мержить, решение за оркестратором).

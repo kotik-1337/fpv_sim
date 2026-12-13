@@ -1,5 +1,10 @@
 #include "ui/ui.h"
+#include "ui/text.h"
+#include "ui/theme.h"
+#include "core/constants.h"
 #include "core/math.h"
+#include "fc/fc_config.h"
+#include "sim/autotune.h"
 #include <cstdio>
 #include <cstdarg>
 #include <cstring>
@@ -11,7 +16,7 @@ namespace {
 
 constexpr i32 MAX_ITEMS  = 512; // ёмкость draw list
 constexpr i32 TEXT_SLOTS = 64;  // арена форматированных строк
-constexpr i32 TEXT_LEN   = 32;
+constexpr i32 TEXT_LEN   = 64;  // хватает на длинные строки (LIVE P/I/D/FF)
 constexpr i32 MAX_FOCUS  = 64;  // ёмкость фокус-порядка кадра
 
 constexpr f32 LABEL_H   = 10.0f; // строка подписи слайдера
@@ -41,7 +46,7 @@ constexpr Col COL_ON         = {80, 200, 120, 255};
 constexpr Col COL_OFF        = {55, 65, 75, 255};
 constexpr Col COL_FOCUS      = {255, 210, 60, 255};
 
-struct UiRect { f32 x, y, w, h; };
+// UiRect берём из ui/theme.h (тот же {x, y, w, h}) — без дублирования типа.
 
 struct UiState {
     UiInput in;
@@ -186,6 +191,79 @@ void screen_back_button(const PanelBox& b, u32 id) {
     ui_button_ex(id, "BACK", b.x + 10.0f, b.y + b.h - ROW_H - 8.0f, b.w - 20.0f,
                  ROW_H, true, &pressed);
     if (pressed) ui_pop_screen();
+}
+
+// --- A5-12: состояние экрана PID Tuning --------------------------------------
+// Слайдеры хранят значения в «конфигураторских» единицах Betaflight, а FCConfig
+// внутри FC живёт в своём масштабе BF (BF_*_SCALE в core/constants.h). FF в
+// конфиге уже умножен на BF_FF_CONFIG_SCALE = 0.01 (src/fc/fc_config.cpp),
+// поэтому для него UI-масштаб = BF_FF_SCALE * 0.01.
+constexpr f32 PID_FF_UI_SCALE = BF_FF_SCALE * 0.01f;
+
+constexpr i32 PID_TERMS = 4;  // P, I, D, FF
+constexpr i32 PID_AXES  = 3;  // ROL, PIT, YAW
+
+// A8-10: допустимые диапазоны конфигуратора (P 0..150, I 0..150, D 0..100, FF 0..200).
+constexpr f32 PID_UI_MAX[PID_TERMS] = {150.0f, 150.0f, 100.0f, 200.0f};
+
+// Подписи статические: draw list держит указатели до следующего ui_begin.
+const char* const PID_LABELS[PID_TERMS][PID_AXES] = {
+    {"P ROL", "P PIT", "P YAW"},
+    {"I ROL", "I PIT", "I YAW"},
+    {"D ROL", "D PIT", "D YAW"},
+    {"FF ROL", "FF PIT", "FF YAW"},
+};
+
+f32 pid_ui_scale(i32 term) {
+    switch (term) {
+    case 0:  return BF_PTERM_SCALE;
+    case 1:  return BF_ITERM_SCALE;
+    case 2:  return BF_DTERM_SCALE;
+    default: return PID_FF_UI_SCALE;
+    }
+}
+
+f32 pid_cfg_get(const FCConfig& c, i32 term, i32 axis) {
+    switch (term) {
+    case 0:  return c.p[axis];
+    case 1:  return c.i[axis];
+    case 2:  return c.d[axis];
+    default: return c.f[axis];
+    }
+}
+
+void pid_cfg_set(FCConfig& c, i32 term, i32 axis, f32 raw) {
+    switch (term) {
+    case 0:  c.p[axis] = raw; break;
+    case 1:  c.i[axis] = raw; break;
+    case 2:  c.d[axis] = raw; break;
+    default: c.f[axis] = raw; break;
+    }
+}
+
+// Значение конфига в единицах конфигуратора, округлённое для HUD-строки.
+i32 pid_ui_value(const FCConfig& c, i32 term, i32 axis) {
+    const f32 v = pid_cfg_get(c, term, axis) / pid_ui_scale(term);
+    return static_cast<i32>(v + (v >= 0.0f ? 0.5f : -0.5f));
+}
+
+struct PidEditState {
+    f32 v[PID_TERMS][PID_AXES];  // значения слайдеров, единицы конфигуратора
+    bool dirty;                 // есть неприменённые правки
+    char status[40];            // строка статуса под кнопками
+};
+PidEditState g_pid_edit;
+
+void pid_edit_load(const FCConfig& cfg) {
+    for (i32 t = 0; t < PID_TERMS; ++t)
+        for (i32 a = 0; a < PID_AXES; ++a)
+            g_pid_edit.v[t][a] = pid_cfg_get(cfg, t, a) / pid_ui_scale(t);
+}
+
+// Вход/выход с экрана: следующая отрисовка перечитает значения из FC.
+void pid_edit_session_reset() {
+    g_pid_edit.dirty = false;
+    g_pid_edit.status[0] = '\0';
 }
 
 } // namespace
@@ -367,6 +445,7 @@ void ui_push_screen(UiScreen screen) {
         g_ui.focus = 0;
         g_ui.focus_count = 0;
         g_ui.pending_nav = 0;
+        pid_edit_session_reset();
     }
 }
 
@@ -376,6 +455,7 @@ bool ui_pop_screen() {
     g_ui.focus = 0;
     g_ui.focus_count = 0;
     g_ui.pending_nav = 0;
+    pid_edit_session_reset();
     return true;
 }
 
@@ -385,6 +465,7 @@ void ui_clear_screens() {
     g_ui.focus = 0;
     g_ui.focus_count = 0;
     g_ui.pending_nav = 0;
+    pid_edit_session_reset();
 }
 
 UiScreen ui_top_screen() {
@@ -475,40 +556,87 @@ void screen_radio(const UiContext& ctx) {
 }
 
 void screen_pid(const UiContext& ctx) {
-    const PanelBox b = screen_panel(340.0f, 200.0f, "PID TUNING");
-    FCConfig cfg{};
-    if (ctx.fc) cfg = *ctx.fc;
+    const PanelBox b = screen_panel(480.0f, 216.0f, "PID TUNING");
+    FCConfig cfg = ctx.fc ? *ctx.fc : fc_config_default();
+    // Пока нет неприменённых правок, слайдеры следуют за живым конфигом FC
+    // (обратная связь после Apply/Autotune/F4).
+    if (!g_pid_edit.dirty) pid_edit_load(cfg);
 
-    push_text(b.x + 10.0f, b.row, "         R    P    Y", COL_TEXT_DIM);
-    f32 y = b.row + 10.0f;
-    for (i32 t = 0; t < 4; ++t) {
-        const char* name = t == 0 ? "P " : t == 1 ? "I " : t == 2 ? "D " : "FF";
-        const f32* v = t == 0 ? cfg.p : t == 1 ? cfg.i : t == 2 ? cfg.d : cfg.f;
-        push_text(b.x + 10.0f, y,
-                  fmt_text("%s %3.0f  %3.0f  %3.0f", name,
-                           static_cast<double>(v[0]), static_cast<double>(v[1]),
-                           static_cast<double>(v[2])),
-                  COL_TEXT);
-        y += 9.0f;
+    const UiMetrics m = ui_metrics_for(static_cast<f32>(g_ui.w), static_cast<f32>(g_ui.h));
+
+    // Применённые значения (реально в FC) в единицах конфигуратора.
+    push_text(b.x + 10.0f, b.row,
+              fmt_text("LIVE P%d/%d/%d I%d/%d/%d D%d/%d/%d F%d/%d/%d",
+                       pid_ui_value(cfg, 0, 0), pid_ui_value(cfg, 0, 1), pid_ui_value(cfg, 0, 2),
+                       pid_ui_value(cfg, 1, 0), pid_ui_value(cfg, 1, 1), pid_ui_value(cfg, 1, 2),
+                       pid_ui_value(cfg, 2, 0), pid_ui_value(cfg, 2, 1), pid_ui_value(cfg, 2, 2),
+                       pid_ui_value(cfg, 3, 0), pid_ui_value(cfg, 3, 1), pid_ui_value(cfg, 3, 2)),
+              COL_TEXT_DIM);
+
+    // Сетка 3×4: строки — термы P/I/D/FF, колонки — оси ROL/PIT/YAW.
+    const f32 row_stride = m.slider_h + 10.0f;   // зона слайдера 22 + зазор
+    const UiRect grid{b.x + 10.0f, b.row + 12.0f, b.w - 20.0f, row_stride * 4.0f};
+    for (i32 t = 0; t < PID_TERMS; ++t) {
+        for (i32 a = 0; a < PID_AXES; ++a) {
+            const UiRect cell = ui_grid_cell(grid, t * PID_AXES + a, PID_AXES, PID_TERMS,
+                                             5.0f, 0.0f);
+            if (ui_slider_ex(ui_id(PID_LABELS[t][a]), PID_LABELS[t][a], cell.x, cell.y,
+                             cell.w, &g_pid_edit.v[t][a], 0.0f, PID_UI_MAX[t], 1.0f, true))
+                g_pid_edit.dirty = true;
+        }
     }
 
-    // P-слайдеры read-only: применение (Apply) появится в A5-12.
-    y += 3.0f;
-    static const char* const axes[3] = {"P ROL", "P PIT", "P YAW"};
-    for (i32 a = 0; a < 3; ++a) {
-        f32 v = cfg.p[a];
-        ui_slider_ex(ui_id(axes[a]), axes[a], b.x + 10.0f, y, b.w - 20.0f,
-                     &v, 0.0f, 120.0f, 1.0f, false);
-        y += 20.0f;
+    const f32 btn_w = (b.w - 20.0f - 2.0f * 5.0f) / 3.0f;
+    const f32 by = grid.y + row_stride * 4.0f + 2.0f;
+    bool apply = false, reset = false, tune = false;
+    // APPLY всегда активна: no-op при неизменённых значениях решает diff внутри,
+    // а disabled-состояние ломало бы фокус-порядок на кадр после RESET.
+    ui_button_ex(ui_id("PID APPLY"), "APPLY", b.x + 10.0f, by, btn_w, ROW_H,
+                 true, &apply);
+    ui_button_ex(ui_id("PID RESET"), "RESET", b.x + 10.0f + btn_w + 5.0f, by, btn_w,
+                 ROW_H, true, &reset);
+    ui_button_ex(ui_id("PID AUTOTUNE"), "AUTOTUNE", b.x + 10.0f + 2.0f * (btn_w + 5.0f),
+                 by, btn_w, ROW_H, true, &tune);
+
+    if (apply) {
+        // Применяем к живому конфигу (не к кадровому снимку), чтобы не затереть
+        // изменения FC за кадр. fc_set_pid переинициализирует PID (A2-10 не готов).
+        FCConfig c;
+        fc_get_config(&c);
+        bool diff = false;
+        for (i32 t = 0; t < PID_TERMS; ++t)
+            for (i32 a = 0; a < PID_AXES; ++a) {
+                const f32 raw = g_pid_edit.v[t][a] * pid_ui_scale(t);
+                if (pid_cfg_get(c, t, a) != raw) {
+                    pid_cfg_set(c, t, a, raw);
+                    diff = true;
+                }
+            }
+        if (diff) fc_set_pid(&c);
+        g_pid_edit.dirty = false;
+        text_format(g_pid_edit.status, sizeof(g_pid_edit.status),
+                    diff ? "APPLIED" : "NO CHANGE");
+    }
+    if (reset) {
+        // Только слайдеры: в FC ничего не пишем до APPLY.
+        pid_edit_load(fc_config_default());
+        g_pid_edit.dirty = true;
+        text_format(g_pid_edit.status, sizeof(g_pid_edit.status), "DEFAULTS LOADED");
+    }
+    if (tune) {
+        // То же действие, что F4: twitch-поиск и fc_set_pid внутри.
+        const AutoTuneResult r = autotune_run();
+        g_pid_edit.dirty = false;   // слайдеры перечитают результат из FC
+        text_format(g_pid_edit.status, sizeof(g_pid_edit.status),
+                    r.ok ? "AUTOTUNE OK" : "AUTOTUNE FAIL");
     }
 
-    push_text(b.x + 10.0f, y,
-              fmt_text("RATES %.0f %.0f %.0f", static_cast<double>(cfg.rates[0]),
-                       static_cast<double>(cfg.rates[1]),
-                       static_cast<double>(cfg.rates[2])), COL_TEXT_DIM);
-    push_text(b.x + 10.0f, y + 9.0f,
-              fmt_text("LPF G %.0f D %.0f", static_cast<double>(cfg.gyro_lpf_hz),
-                       static_cast<double>(cfg.dterm_lpf_hz)), COL_TEXT_DIM);
+    const char* status = g_pid_edit.status[0]
+                             ? g_pid_edit.status
+                             : (g_pid_edit.dirty ? "EDITED - PRESS APPLY" : "LIVE VALUES");
+    push_text(b.x + 10.0f, by + ROW_H + 4.0f, status,
+              g_pid_edit.dirty ? COL_KNOB : COL_TEXT_DIM);
+
     screen_back_button(b, ui_id("PID BACK"));
 }
 
