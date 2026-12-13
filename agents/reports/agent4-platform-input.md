@@ -46,3 +46,4 @@
 - **Не сделано (следующая волна):** интеграция `InputQueue`/`hid_create_native` в `sim/loop.cpp`
   (чтобы не конфликтовать с Agent 3/5), `platform_mouse_poll()` в UI (Agent 5), Linux hidraw (A4-02), WebHID (A4-03).
 - **Ветка:** `agent/agent4-platform-input/A4-08-A4-10-hid-mouse`.
+- **PR:** #6 — https://github.com/kotik-1337/fpv_sim/pull/6 (не мержить: решение оркестратора).
