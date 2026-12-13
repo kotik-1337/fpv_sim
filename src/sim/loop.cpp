@@ -21,6 +21,7 @@
 #include "render/gfx.h"
 #include "render/hud.h"
 #include "ui/ui.h"
+#include "ui/radio.h"
 #include "sim/autotune.h"
 #include "config/drone_profile.h"
 #include "audio/synth.h"
@@ -103,11 +104,16 @@ FCInput make_fc_input(const BodyState& s, u32 tick) {
     for (u32 a = 0; a < 3; ++a) {
         in.gyro[a] = (a == 0) ? s.w.x : ((a == 1) ? s.w.y : s.w.z);
     }
+    // A5-25: гейт калибровки пульта. Пока калибровка не сохранена, реальный
+    // пульт игнорируется (нейтраль Mode 2); клавиатурный эмулятор не гейтится
+    // (g_radio_connected == false), replay тоже (в записи готовый вход).
+    StickSample rc = g_sample;
+    if (g_radio_connected && !g_replay_playing) radio_input_gate(rc);
     // CRSF/EdgeTX classic: CH1=Roll, CH2=Pitch, CH3=Throttle, CH4=Yaw (Mode 2).
-    in.rc[0] = static_cast<f32>(g_sample.ch[2] - 1000) / 1000.0f;  // throttle
-    in.rc[1] = static_cast<f32>(g_sample.ch[0] - 1500) / 500.0f;  // roll
-    in.rc[2] = static_cast<f32>(g_sample.ch[1] - 1500) / 500.0f;  // pitch
-    in.rc[3] = static_cast<f32>(g_sample.ch[3] - 1500) / 500.0f;  // yaw
+    in.rc[0] = static_cast<f32>(rc.ch[2] - 1000) / 1000.0f;  // throttle
+    in.rc[1] = static_cast<f32>(rc.ch[0] - 1500) / 500.0f;  // roll
+    in.rc[2] = static_cast<f32>(rc.ch[1] - 1500) / 500.0f;  // pitch
+    in.rc[3] = static_cast<f32>(rc.ch[3] - 1500) / 500.0f;  // yaw
     in.vbat = s.vbat;
     for (u32 i = 0; i < 4; ++i) in.rpm[i] = s.motor[i].rpm();
     in.armed = g_armed ? 1u : 0u;
@@ -394,7 +400,8 @@ static void sim_frame() {
         fc_get_config(&cfg);
         UiContext uctx{};
         uctx.fc = &cfg;
-        uctx.ch = g_sample.ch;
+        uctx.stick = &g_sample;
+        uctx.radio_name = g_hid ? g_hid->name() : nullptr;
         uctx.radio_connected = g_radio_connected;
         uctx.armed = g_armed;
         uctx.vbat = phys_state().vbat;
@@ -600,6 +607,12 @@ void sim_run() {
     sample_neutral(g_sample);
     g_hid = create_input(g_radio_connected);
     if (g_hid) std::fprintf(stderr, "[sim] input: %s\n", g_hid->name());
+    // A5-25: калибровка пульта из временного файла (A2-15 заменит на профиль).
+    if (radio_cal_load_file(radio_cal_file()))
+        std::fprintf(stderr, "[radio] calibration loaded: %s\n", radio_cal_file());
+    else
+        std::fprintf(stderr, "[radio] NOT CALIBRATED: radio input blocked (%s)\n",
+                     radio_cal_file());
 
     g_last = timer_now_us();
     g_hud_start = g_last;
