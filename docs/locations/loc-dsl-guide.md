@@ -812,14 +812,16 @@ ctest --test-dir build -R test_loc_dsl --output-on-failure
 
 `test_loc_dsl` (`tests/test_loc_dsl.cpp`) парсит ровно четыре поставляемых файла из `locations/` (`open_dune`, `parking`, `stadium`, `minimal`) и проверяет ошибки, lint, хэш и интеграцию с `world_generate`. Чтобы проверить **новый** файл, его имя нужно добавить в массив `names[]` теста (зона A6/A3c) либо прогнать временный харнесс через `loc_parse_file`. Ошибка печатается как `файл:строка: причина`.
 
-**После A4-13 (CLI, ещё не реализован):**
+**CLI локаций (A4-13/A4-14):**
 
 ```
-ace --check-location locations/<имя>.loc   # OK hash 0x… | список ошибок
-ace --lint locations/<имя>.loc             # + стиль-предупреждения
-ace --location <имя> --seed 1 --dump-hash  # хэш и время по слоям
-ace --list-locations                      # список встроенных локаций
+ace --loc=locations/<имя>.loc                                    # сводка + валидация
+ace --loc-check=locations                                       # проверить каталог/файл
+ace --loc=locations/<имя>.loc --loc-watch                        # запуск + hot reload
+ace --loc-export=locations/<имя>.loc --loc-export-out=<файл>.loc   # нормализованный дамп
 ```
+
+`--loc-export` пишет полный документ схемы 1: все хэшируемые поля явно, имена в кавычках с экранированием, числа f32 с 9 значащими цифрами. Поэтому повторный разбор выгрузки даёт **тот же `loc_hash`** бит-в-бит (round-trip; хэш в конце файла — только `#`-комментарий). Удобно для форматирования, диффов и проверки «что реально увидел парсер»: `ace --loc-check=<файл>.loc` печатает хэш.
 
 Hot reload (A4-14): правка `.loc` → пересборка < 1 с; ошибка сохраняет старый мир и печатает `файл:строка`.
 

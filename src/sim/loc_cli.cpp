@@ -47,6 +47,26 @@ const char* zone_shape_name(u32 shape) {
     }
 }
 
+// Число f32 в тексте DSL: 9 значащих цифр. Для binary32 этого достаточно,
+// чтобы повторный разбор дал побитово то же значение (и тот же loc_hash).
+void write_num(std::FILE* f, f32 v) {
+    std::fprintf(f, "%.9g", static_cast<double>(v));
+}
+
+// Строка DSL в кавычках. Экранируются только кавычка и обратный слэш:
+// лексер не закрывает строку на \" , а read_ident_text снимает экранирование.
+// Переводы строк в именах невозможны: лексер не пускает '\n' в строку, а
+// escape "\n" читается как пробел.
+void write_str(std::FILE* f, const char* s) {
+    std::fputc('"', f);
+    for (u32 i = 0; s[i]; ++i) {
+        const char c = s[i];
+        if (c == '"' || c == '\\') std::fputc('\\', f);
+        std::fputc(c, f);
+    }
+    std::fputc('"', f);
+}
+
 int check_file(const char* path) {
     static LocationDesc d;
     LocError e;
@@ -267,106 +287,207 @@ bool loc_cli_export_txt(const LocationDesc& d, const char* path) {
     color_hex(d.pal_foliage, c_foliage, sizeof c_foliage);
     color_hex(d.pal_metal, c_metal, sizeof c_metal);
 
-    std::fprintf(f, "# A4-13: нормализованное описание локации (loc_dsl)\n");
-    std::fprintf(f, "location \"%s\"\n", d.name);
-    std::fprintf(f, "schema %u\n", static_cast<unsigned>(d.schema));
-    std::fprintf(f, "seed 0x%08X\n", static_cast<unsigned>(d.seed));
-    std::fprintf(f, "archetype %s\n", loc_archetype_name(d.archetype));
-    std::fprintf(f, "terrain { mode %s cell %g height_max %g base %g "
-                    "corridor_flat_in %g corridor_flat_out %g floor_z %g ceiling_z %g }\n",
-                 loc_terrain_mode_name(d.terrain_mode),
-                 static_cast<double>(d.terrain_cell),
-                 static_cast<double>(d.terrain_height_max),
-                 static_cast<double>(d.terrain_base),
-                 static_cast<double>(d.corridor_flat_in),
-                 static_cast<double>(d.corridor_flat_out),
-                 static_cast<double>(d.floor_z),
-                 static_cast<double>(d.ceiling_z));
-    std::fprintf(f, "palette { ground %s rock %s track %s accent %s glow %s sky %s "
-                    "foliage %s metal %s fog %g }\n",
+    // Формат: полный документ loc_dsl, который loc_parse принимает без
+    // потерь: все хэшируемые поля пишутся явно, имена — в кавычках с
+    // экранированием, числа f32 — с 9 значащими цифрами. Порядок секций
+    // фиксирован, поэтому выгрузка детерминирована.
+    std::fprintf(f, "# A4-18: нормализованное описание локации (loc_dsl).\n");
+    std::fprintf(f, "# Повторный разбор даёт тот же loc_hash (round-trip).\n");
+    std::fprintf(f, "location ");
+    write_str(f, d.name);
+    std::fprintf(f, " {\n");
+    std::fprintf(f, "  schema %u\n", static_cast<unsigned>(d.schema));
+    std::fprintf(f, "  seed 0x%08X\n", static_cast<unsigned>(d.seed));
+    std::fprintf(f, "  archetype %s\n", loc_archetype_name(d.archetype));
+
+    std::fprintf(f, "  terrain { mode %s cell ", loc_terrain_mode_name(d.terrain_mode));
+    write_num(f, d.terrain_cell);
+    std::fprintf(f, " height_max ");
+    write_num(f, d.terrain_height_max);
+    std::fprintf(f, " base ");
+    write_num(f, d.terrain_base);
+    std::fprintf(f, " corridor_flat_in ");
+    write_num(f, d.corridor_flat_in);
+    std::fprintf(f, " corridor_flat_out ");
+    write_num(f, d.corridor_flat_out);
+    std::fprintf(f, " floor_z ");
+    write_num(f, d.floor_z);
+    std::fprintf(f, " ceiling_z ");
+    write_num(f, d.ceiling_z);
+    std::fprintf(f, " }\n");
+
+    std::fprintf(f, "  palette { ground %s rock %s track %s accent %s glow %s "
+                    "sky %s foliage %s metal %s fog ",
                  c_ground, c_rock, c_track, c_accent, c_glow, c_sky,
-                 c_foliage, c_metal, static_cast<double>(d.pal_fog));
-    std::fprintf(f, "lighting { mode %s key_dir %g %g %g key %g ambient %g fog_density %g }\n",
-                 loc_lighting_mode_name(d.light_mode),
-                 static_cast<double>(d.light_key_dir.x),
-                 static_cast<double>(d.light_key_dir.y),
-                 static_cast<double>(d.light_key_dir.z),
-                 static_cast<double>(d.light_key),
-                 static_cast<double>(d.light_ambient),
-                 static_cast<double>(d.light_fog_density));
-    std::fprintf(f, "kit \"%s\"\n", d.kit);
+                 c_foliage, c_metal);
+    write_num(f, d.pal_fog);
+    std::fprintf(f, " }\n");
+
+    std::fprintf(f, "  lighting { mode %s key_dir ", loc_lighting_mode_name(d.light_mode));
+    write_num(f, d.light_key_dir.x);
+    std::fprintf(f, " ");
+    write_num(f, d.light_key_dir.y);
+    std::fprintf(f, " ");
+    write_num(f, d.light_key_dir.z);
+    std::fprintf(f, " key ");
+    write_num(f, d.light_key);
+    std::fprintf(f, " ambient ");
+    write_num(f, d.light_ambient);
+    std::fprintf(f, " fog_density ");
+    write_num(f, d.light_fog_density);
+    std::fprintf(f, " }\n");
+
+    std::fprintf(f, "  kit ");
+    write_str(f, d.kit);
+    std::fprintf(f, "\n");
 
     for (u32 i = 0; i < d.zone_count; ++i) {
         const LocZone& z = d.zones[i];
-        std::fprintf(f, "zone %s { %s %g %g %g %g floor %g ceiling %g overlap %u "
-                        "theme \"%s\" tag \"%s\" }\n",
-                     z.name, zone_shape_name(z.shape),
-                     static_cast<double>(z.p[0]), static_cast<double>(z.p[1]),
-                     static_cast<double>(z.p[2]), static_cast<double>(z.p[3]),
-                     static_cast<double>(z.floor), static_cast<double>(z.ceiling),
-                     static_cast<unsigned>(z.overlap), z.theme, z.tag);
+        std::fprintf(f, "  zone ");
+        write_str(f, z.name);
+        std::fprintf(f, " { %s", zone_shape_name(z.shape));
+        u32 n = 3;
+        if (z.shape == LOC_ZONE_RECT) n = 4;
+        else if (z.shape == LOC_ZONE_RING) n = 2;
+        for (u32 k = 0; k < n; ++k) {
+            std::fprintf(f, " ");
+            write_num(f, z.p[k]);
+        }
+        std::fprintf(f, " floor ");
+        write_num(f, z.floor);
+        std::fprintf(f, " ceiling ");
+        write_num(f, z.ceiling);
+        std::fprintf(f, " overlap %u theme ", static_cast<unsigned>(z.overlap));
+        write_str(f, z.theme);
+        std::fprintf(f, " tag ");
+        write_str(f, z.tag);
+        std::fprintf(f, " }\n");
     }
+
     for (u32 i = 0; i < d.rule_count; ++i) {
         const LocRule& r = d.rules[i];
-        std::fprintf(f, "rule %s { kit %s count %u place %s zone %s grid %g %g "
-                        "jitter %g scale_min %g scale_max %g material %s cluster %g clearance %g }\n",
-                     r.name, r.kit, static_cast<unsigned>(r.count),
-                     loc_place_name(r.place), r.zone[0] ? r.zone : "-",
-                     static_cast<double>(r.grid_dx), static_cast<double>(r.grid_dy),
-                     static_cast<double>(r.jitter),
-                     static_cast<double>(r.scale_min), static_cast<double>(r.scale_max),
-                     r.material[0] ? r.material : "-",
-                     static_cast<double>(r.cluster), static_cast<double>(r.clearance));
+        std::fprintf(f, "  rule ");
+        write_str(f, r.name);
+        std::fprintf(f, " { kit ");
+        write_str(f, r.kit);
+        std::fprintf(f, " count %u place %s zone ", static_cast<unsigned>(r.count),
+                     loc_place_name(r.place));
+        write_str(f, r.zone);
+        std::fprintf(f, " grid ");
+        write_num(f, r.grid_dx);
+        std::fprintf(f, " ");
+        write_num(f, r.grid_dy);
+        std::fprintf(f, " jitter ");
+        write_num(f, r.jitter);
+        std::fprintf(f, " scale_min ");
+        write_num(f, r.scale_min);
+        std::fprintf(f, " scale_max ");
+        write_num(f, r.scale_max);
+        std::fprintf(f, " material ");
+        write_str(f, r.material);
+        std::fprintf(f, " cluster ");
+        write_num(f, r.cluster);
+        std::fprintf(f, " clearance ");
+        write_num(f, r.clearance);
+        std::fprintf(f, " }\n");
     }
+
     for (u32 i = 0; i < d.anchor_count; ++i) {
         const LocAnchor& a = d.anchors[i];
-        std::fprintf(f, "anchor %s { pos %g %g %g normal %g %g %g up %u }\n",
-                     a.name,
-                     static_cast<double>(a.pos.x), static_cast<double>(a.pos.y),
-                     static_cast<double>(a.pos.z),
-                     static_cast<double>(a.normal.x), static_cast<double>(a.normal.y),
-                     static_cast<double>(a.normal.z), static_cast<unsigned>(a.up));
+        std::fprintf(f, "  anchor ");
+        write_str(f, a.name);
+        std::fprintf(f, " { pos ");
+        write_num(f, a.pos.x);
+        std::fprintf(f, " ");
+        write_num(f, a.pos.y);
+        std::fprintf(f, " ");
+        write_num(f, a.pos.z);
+        std::fprintf(f, " normal ");
+        write_num(f, a.normal.x);
+        std::fprintf(f, " ");
+        write_num(f, a.normal.y);
+        std::fprintf(f, " ");
+        write_num(f, a.normal.z);
+        std::fprintf(f, " up %u }\n", static_cast<unsigned>(a.up));
     }
+
     if (d.route_has_start || d.sector_count || d.gate_count) {
-        std::fprintf(f, "route {\n");
-        if (d.route_has_start)
-            std::fprintf(f, "  start (%g, %g, %g) heading %g\n",
-                         static_cast<double>(d.route_start.x),
-                         static_cast<double>(d.route_start.y),
-                         static_cast<double>(d.route_start.z),
-                         static_cast<double>(d.route_heading));
+        std::fprintf(f, "  route {\n");
+        if (d.route_has_start) {
+            std::fprintf(f, "    start (");
+            write_num(f, d.route_start.x);
+            std::fprintf(f, ", ");
+            write_num(f, d.route_start.y);
+            std::fprintf(f, ", ");
+            write_num(f, d.route_start.z);
+            std::fprintf(f, ") heading ");
+            write_num(f, d.route_heading);
+            std::fprintf(f, "\n");
+        }
         for (u32 i = 0; i < d.sector_count; ++i) {
             const LocSector& s = d.sectors[i];
-            std::fprintf(f, "  sector \"%s\" { from %g to %g style %s palette %d }\n",
-                         s.name, static_cast<double>(s.from), static_cast<double>(s.to),
-                         s.style, static_cast<int>(s.palette));
+            std::fprintf(f, "    sector ");
+            write_str(f, s.name);
+            std::fprintf(f, " { from ");
+            write_num(f, s.from);
+            std::fprintf(f, " to ");
+            write_num(f, s.to);
+            std::fprintf(f, " style ");
+            write_str(f, s.style);
+            std::fprintf(f, " palette %d }\n", static_cast<int>(s.palette));
         }
         for (u32 i = 0; i < d.gate_count; ++i) {
             const LocGate& g = d.gates[i];
-            std::fprintf(f, "  gate %s { at %g height %g size %g %g angle %g anchor %s }\n",
-                         g.type, static_cast<double>(g.at),
-                         static_cast<double>(g.height),
-                         static_cast<double>(g.size_w), static_cast<double>(g.size_h),
-                         static_cast<double>(g.angle), g.anchor[0] ? g.anchor : "-");
+            std::fprintf(f, "    gate ");
+            write_str(f, g.type);
+            std::fprintf(f, " { at ");
+            write_num(f, g.at);
+            std::fprintf(f, " height ");
+            write_num(f, g.height);
+            std::fprintf(f, " size ");
+            write_num(f, g.size_w);
+            std::fprintf(f, " ");
+            write_num(f, g.size_h);
+            std::fprintf(f, " angle ");
+            write_num(f, g.angle);
+            std::fprintf(f, " anchor ");
+            write_str(f, g.anchor);
+            std::fprintf(f, " }\n");
         }
-        std::fprintf(f, "}\n");
+        std::fprintf(f, "  }\n");
     }
+
     for (u32 i = 0; i < d.pin_count; ++i) {
         const LocPin& p = d.pins[i];
-        std::fprintf(f, "pin %s (%g, %g, %g)\n", p.name,
-                     static_cast<double>(p.pos.x), static_cast<double>(p.pos.y),
-                     static_cast<double>(p.pos.z));
+        std::fprintf(f, "  pin ");
+        write_str(f, p.name);
+        std::fprintf(f, " (");
+        write_num(f, p.pos.x);
+        std::fprintf(f, ", ");
+        write_num(f, p.pos.y);
+        std::fprintf(f, ", ");
+        write_num(f, p.pos.z);
+        std::fprintf(f, ")\n");
     }
-    std::fprintf(f, "constraints { corridor_clear %g gate_clear %g max_verts %u "
-                    "max_gates %u min_gate_spacing %g max_turn_deg %g climb_max_deg %g }\n",
-                 static_cast<double>(d.corridor_clear),
-                 static_cast<double>(d.gate_clear),
+
+    std::fprintf(f, "  constraints { corridor_clear ");
+    write_num(f, d.corridor_clear);
+    std::fprintf(f, " gate_clear ");
+    write_num(f, d.gate_clear);
+    std::fprintf(f, " max_verts %u max_gates %u min_gate_spacing ",
                  static_cast<unsigned>(d.max_verts),
-                 static_cast<unsigned>(d.max_gates),
-                 static_cast<double>(d.min_gate_spacing),
-                 static_cast<double>(d.max_turn_deg),
-                 static_cast<double>(d.climb_max_deg));
-    std::fprintf(f, "hash 0x%016llX\n",
+                 static_cast<unsigned>(d.max_gates));
+    write_num(f, d.min_gate_spacing);
+    std::fprintf(f, " max_turn_deg ");
+    write_num(f, d.max_turn_deg);
+    std::fprintf(f, " climb_max_deg ");
+    write_num(f, d.climb_max_deg);
+    std::fprintf(f, " track_length ");
+    write_num(f, d.track_length);
+    std::fprintf(f, " }\n");
+    std::fprintf(f, "}\n");
+    // Хэш — только комментарий: 'hash' не ключ схемы, парсер его отверг бы.
+    std::fprintf(f, "# hash 0x%016llX\n",
                  static_cast<unsigned long long>(loc_hash(d)));
     const bool ok = std::fclose(f) == 0;
     if (!ok) std::fprintf(stderr, "%s: ошибка записи\n", path);
