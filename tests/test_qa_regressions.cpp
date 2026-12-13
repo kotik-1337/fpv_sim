@@ -68,8 +68,11 @@ static void test_world_golden() {
     // анкера. A3-34 (3e, merge): merged-хэш учитывает LED-полосы ворот, коллизия
     // не изменилась. Структурные проверки ниже не менялись; детерминизм
     // (два вызова world_generate с одним seed) проверяет test_world.
+    // A3-54 (3f): collision_hash пересчитан — стойки ворот в коллизии теперь
+    // строятся по полному v2-type (gate_archetype_spec(g.type)), а не по
+    // легаси-архетипу g.type & 3. Merged VBO не изменился (LED/анкеры уже в main).
     CHECK(baked.hash == 0xa02e9f4f07d88b8fULL);
-    CHECK(baked.collision_hash == 0x8fa0f4abu);
+    CHECK(baked.collision_hash == 0xd327bee5u);
     CHECK(baked.collision_tris == 37968u);
 
     // Бюджеты: 32768 террейн (полная 2-м сетка) + 4800 препятствия + 400 ворота.
