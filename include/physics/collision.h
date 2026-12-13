@@ -21,7 +21,9 @@ public:
     bool closest_point(Vec3 p, Vec3& out, Vec3& normal, u32& id) const override;
 
     // Импульсный отклик для центра масс дрона (вызывается из phys_step).
-    static void resolve(BodyState& s, Vec3 contact_offset, const Hit& hit);
+    // radius — радиус сферы контакта: A2-11 считает глубину проникновения
+    // для конкретной сферы, а не для центральной.
+    static void resolve(BodyState& s, Vec3 contact_offset, f32 radius, const Hit& hit);
 
     u32 triangle_count() const;
 private:
