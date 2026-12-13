@@ -90,4 +90,4 @@ ace.exe --replay=flight.fsrp     # воспроизвести и выйти на
 (autotune, UI-тюнинг) во время записи в таймлайн не входит. При `--replay`
 клавиши R/Space/F4 отключены для сохранения детерминизма.
 
-**PR:** см. ветку `agent/agent1-core/TASK-15r-replay`.
+**PR:** #38 — https://github.com/kotik-1337/fpv_sim/pull/38 (ветка `agent/agent1-core/TASK-15r-replay`).
