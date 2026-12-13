@@ -102,7 +102,8 @@ Golden-таблица (эталон снят на `e64deab`; печатаетс�
   `test_integration`, `test_physics` зелёные.
 - Ветка: `agent/agent6-qa/A6-20-dsl-golden`; коммит
   `A6-20: qa: DSL golden and error catalog tests`.
-- PR: создаётся через `C:\Program Files\GitHub CLI\gh.exe` (не мержить).
+- PR: [#62](https://github.com/kotik-1337/fpv_sim/pull/62) `A6-20: qa: DSL golden and
+  error catalog tests` (создан через `gh.exe`, не смержен).
 
 ## A6-21: независимые QA-тесты радиоканала (hot plug, гейт, калибровка, персистентность)
 
