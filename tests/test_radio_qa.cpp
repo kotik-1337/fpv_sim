@@ -256,6 +256,10 @@ static void test_hotplug_selected_index_stale() {
     std::printf("  hotplug stale index: selected=%u devices=%u connected=%d last_open=%u\n",
                 static_cast<unsigned>(hp.selected()), static_cast<unsigned>(b.count),
                 hp.connected() ? 1 : 0, static_cast<unsigned>(b.last_open_index));
+    // A6-21-1: selection клампится к заполненному срезу, пульт переоткрыт.
+    CHECK(hp.selected() == 0);
+    CHECK(b.last_open_index == 0);
+    CHECK(hp.connected());
     // Инварианты, верные при любом фиксе: нет утечки и висячего handle.
     CHECK(b.live <= 1);
     CHECK((hp.current() == nullptr) == (b.live == 0));
@@ -291,8 +295,10 @@ static void test_hotplug_device_list_overflow() {
     // index 9 «существует» по счётчику enumerate (12), но открыть его нельзя:
     // бэкенд заполняет максимум HID_DEVICES_MAX записей.
     const bool sel9 = hp.select(9);
-    // Убираем все устройства и возвращаем 12: ensure_open попытается открыть
-    // выбранный index 9, которого нет в заполненном срезе.
+    CHECK(!sel9);   // A6-21-2: выбор вне заполненного среза отклоняется
+    CHECK(hp.selected() == 0);
+    // Убираем все устройства и возвращаем 12: selection остаётся на валидном
+    // index 0, ensure_open не пытается открыть несуществующий index 9.
     b.clear();
     CHECK(hp.poll(600000, &info) == fs::HID_EVT_DISCONNECTED);
     for (u32 i = 0; i < 12; ++i) {
@@ -313,24 +319,30 @@ static void test_hotplug_device_list_overflow() {
     CHECK(b.live == 1);
 }
 
-// Отказ open: событие CONNECTED и последующие повторы не должны течь.
+// Отказ open: CONNECTED не отправляется, пока пульт не открыт; успешный
+// повторный open порождает событие (по нему цикл обновляет состояние).
 static void test_hotplug_open_failure_retry() {
     FakeBackend b;
     fs::HidHotplug hp(&b);
     fs::HidDeviceInfo info{};
     b.add("Pocket", "S1");
     b.fail_open = true;
-    CHECK(hp.poll(0, &info) == fs::HID_EVT_CONNECTED);
-    std::printf("  hotplug open failure: event=CONNECTED connected=%d opens=%u\n",
-                hp.connected() ? 1 : 0, static_cast<unsigned>(b.opens));
+    // A6-21-3: open не удался → ни события, ни открытого handle (контракт
+    // hid.h: при HID_EVT_CONNECTED пульт уже открыт).
+    CHECK(hp.poll(0, &info) == 0);
     CHECK(!hp.connected());
     CHECK(b.live == 0);
 
     b.fail_open = false;
-    CHECK(hp.poll(600000, &info) == 0);   // повтор open без нового события
+    CHECK(hp.poll(600000, &info) == fs::HID_EVT_CONNECTED);   // повтор удался
+    std::printf("  hotplug open failure: retry event=CONNECTED connected=%d opens=%u\n",
+                hp.connected() ? 1 : 0, static_cast<unsigned>(b.opens));
     CHECK(hp.connected());
     CHECK(b.live == 1 && b.opens == 1);
     CHECK(b.open_calls == 2);
+    // Устройство уже открыто: следующий скан не переоткрывает и не шумит.
+    CHECK(hp.poll(1200000, &info) == 0);
+    CHECK(b.opens == 1);
 }
 
 // Кольцо событий (4 слота, ёмкость 3): серия замен не теряет последнее

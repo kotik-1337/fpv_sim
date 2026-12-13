@@ -319,3 +319,56 @@ Hot reload, проверенный прогоном `--loc=watch.loc --loc-watch
   `src/platform/hid_web.cpp`, `src/sim/loop.cpp`, `web/shell.html`, `tests/test_hid.cpp`, этот отчёт.
 - **Ветка:** `agent/agent4-platform-input/A4-15-hotplug-devices`.
 - **PR:** #54 — https://github.com/kotik-1337/fpv_sim/pull/54 (не мержить: решение оркестратора).
+
+## A4-17 (P1) — исправления QA findings A6-21 (hot plug пульта)
+
+Ветка: `agent/agent4-platform-input/A4-17-hotplug-fixes` (worktree `agent3d`, от origin/main `6b9ce49`,
+включает `tests/test_radio_qa.cpp` из A6-21). Источник: findings A6-21-1..4 в отчёте Agent 6.
+
+### [PLAN]
+
+- **A6-21-1 (BUG):** при `rescan()` клампить `selected_` к заполненному срезу (`filled ? filled - 1 : 0`):
+  устаревший index уходил в `backend_->open()`, пульт молча не переоткрывался. Регрессия: в repro
+  `test_hotplug_selected_index_stale` проверять `selected()==0`, `last_open_index==0`, `connected()`.
+- **A6-21-2 (low):** `select()` отклоняет `index >= min(n, HID_DEVICES_MAX)` — открыть можно только
+  index из заполненного среза `enumerate`.
+- **A6-21-3 (low):** `ensure_open()` возвращает bool; `HID_EVT_CONNECTED` порождается только после
+  успешного open, успешный повторный open тоже порождает событие (по нему цикл обновляет
+  `g_radio_connected`).
+- **A6-21-4 (наблюдение):** правка была бы в `src/ui/radio.cpp` (зона Agent 5) — не трогаю,
+  зафиксировать отдельной задачей A5.
+- Проверка: `.\scripts\build_native.ps1` (exit 0, все ctest), `.\scripts\build_wasm.ps1` (input затронут).
+
+### [PROGRESS]
+
+- `HidHotplug::rescan()`: после сортировки `if (selected_ >= filled) selected_ = filled ? filled - 1 : 0;`
+  `info` берётся как `list[selected_]` (кламп уже гарантирует диапазон).
+- `HidHotplug::select()`: `if (index >= n || index >= HID_DEVICES_MAX) return false;` — `selected_`
+  при отказе не меняется.
+- `HidHotplug::ensure_open()` → `bool` (true только когда устройство открыто этим вызовом);
+  защита `selected_ >= HID_DEVICES_MAX` перед `open`. Во всех ветках `rescan()` событие CONNECTED
+  отправляется только при `ensure_open() == true`.
+- `tests/test_radio_qa.cpp` (файл Agent 6, координированная правка по заданию): диагностические repro
+  превращены в регрессионные ассерты: stale index (`selected()==0`, `last_open_index==0`, `connected()`),
+  overflow (`!select(9)`, `selected()==0`), отказ open (события нет; после успешного повтора —
+  CONNECTED; повторный скан без устройства не шумит).
+- В worktree были чужие незакоммиченные изменения (world/terrain от Agent 3d) — не трогал и не коммитил.
+
+### [DONE]
+
+- **A6-21-1** → кламп `selected_` в `rescan()` → `test_hotplug_selected_index_stale`:
+  `selected=0 devices=1 connected=1 last_open=0` (было `selected=1 ... connected=0 last_open=1`).
+- **A6-21-2** → проверка среза в `select()` → `test_hotplug_device_list_overflow`:
+  `select(9)=0 selected=0` (было `select(9)=1 selected=9`).
+- **A6-21-3** → CONNECTED после успешного open + событие на повторный успех →
+  `test_hotplug_open_failure_retry`: при отказе события нет; повтор даёт `CONNECTED connected=1 opens=1`.
+- **A6-21-4** → не моя зона: отдельная задача **A5**: при отключении пульта в середине калибровки
+  `radio_cal_feed()` (в `src/ui/radio.cpp`) продолжает принимать семплы fallback-источника;
+  пользователь может сохранить калибровку с эмулятора, думая, что это пульт. Вариант решения:
+  отменять/приостанавливать мастер по `HID_EVT_DISCONNECTED`.
+- **Сборка:** `.\scripts\build_native.ps1` → exit 0, ctest **36/36 passed** (`test_radio_qa`, `test_hid`
+  зелёные). `.\scripts\build_wasm.ps1` → exit 0 (ace.wasm 684.4 KB).
+- **Файлы:** `include/platform/hid_hotplug.h`, `src/platform/hid_hotplug.cpp`,
+  `tests/test_radio_qa.cpp`, этот отчёт.
+- **Ветка:** `agent/agent4-platform-input/A4-17-hotplug-fixes`; коммит
+  `A4-17: hid: fix stale selection and connected events`.

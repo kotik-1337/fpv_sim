@@ -79,7 +79,9 @@ u32 HidHotplug::enumerate(HidDeviceInfo* out, u32 max) {
 bool HidHotplug::select(u8 index) {
     HidDeviceInfo tmp[HID_DEVICES_MAX];
     const u32 n = enumerate(tmp, HID_DEVICES_MAX);
-    if (index >= n) return false;
+    // A6-21-2: enumerate может вернуть больше HID_DEVICES_MAX, но бэкенд
+    // открывает только index из заполненного среза — такой выбор отклоняем.
+    if (index >= n || index >= HID_DEVICES_MAX) return false;
     selected_ = index;
     // Не закрываем устройство здесь: цикл ещё держит указатель до
     // следующего poll. Следующий poll переоткроет выбранный пульт.
@@ -117,15 +119,21 @@ void HidHotplug::rescan() {
     hid_devices_sort(list, filled);
     count_ = n;
 
+    // A6-21-1: выбранное устройство могло исчезнуть или срез сузился.
+    // Клампим selection к заполненному срезу: иначе ensure_open передавал бы
+    // в open несуществующий index, и пульт молча не переоткрывался бы.
+    if (selected_ >= filled) selected_ = filled ? static_cast<u8>(filled - 1) : 0;
+
     HidDeviceInfo info = HidDeviceInfo{};
-    if (filled) info = list[selected_ < filled ? selected_ : 0];
+    if (filled) info = list[selected_];
     const bool now_present = filled > 0;
 
     if (now_present && !present_) {
         present_ = true;
         last_info_ = info;
-        ensure_open();
-        push_event(HID_EVT_CONNECTED, info);
+        // A6-21-3: CONNECTED только после успешного open (обещание hid.h:
+        // к моменту события пульт уже открыт).
+        if (ensure_open()) push_event(HID_EVT_CONNECTED, info);
     } else if (!now_present && present_) {
         present_ = false;
         push_event(HID_EVT_DISCONNECTED, last_info_);
@@ -136,23 +144,27 @@ void HidHotplug::rescan() {
         push_event(HID_EVT_DISCONNECTED, last_info_);
         close_current();
         last_info_ = info;
-        ensure_open();
-        push_event(HID_EVT_CONNECTED, info);
+        if (ensure_open()) push_event(HID_EVT_CONNECTED, info);
     } else if (now_present) {
         last_info_ = info;
-        ensure_open();   // повтор, если прошлое открытие не удалось
+        // A6-21-3: повтор после неудачного open. Успех обязан породить
+        // CONNECTED: главный цикл обновляет состояние ввода только по событию.
+        if (ensure_open()) push_event(HID_EVT_CONNECTED, info);
     }
 }
 
-void HidHotplug::ensure_open() {
-    if (current_ || count_ == 0 || !backend_) return;
+bool HidHotplug::ensure_open() {
+    if (current_ || count_ == 0 || !backend_) return false;
+    // Открываем только index из заполненного среза enumerate.
+    if (selected_ >= HID_DEVICES_MAX) return false;
     IHid* h = backend_->open(selected_);
-    if (!h) return;
+    if (!h) return false;
     if (!h->open()) {
         delete h;
-        return;
+        return false;
     }
     current_ = h;
+    return true;
 }
 
 void HidHotplug::close_current() {
