@@ -736,3 +736,70 @@ FSM на ворота (`lap_gate_indicator(i)`), цвета - `gate_state_color(
   `A3-37: world: gate indication FSM ...`, `A3-37: render: blob shadow quad ...`,
   `A3-37: world: indication uses the shared A3-34 state palette`, merge `origin/main`.
 - PR: https://github.com/kotik-1337/fpv_sim/pull/55 (`C:\Program Files\GitHub CLI\gh.exe`, не мержить).
+
+## A3-55: фиксы findings QA A6-19 (детекция ворот, лап-таймер, ladder-маска)
+
+Ветка: `agent/agent3-render-world/A3-55-gate-fixes` (от `origin/main` `8cdaf79`, A6-19 уже в main).
+
+### [PLAN]
+- Разобрать findings A6-19-1..6 из `agents/reports/agent6-qa.md` и `tests/test_gate_qa.cpp`.
+- Чинить продуктовый код в своей зоне (`src/world/gate_pass.cpp`, `src/world/lap.cpp`,
+  `include/world/gate_pass.h`), не трогая `tests/test_gate_qa.cpp` (зона A6) и не меняя
+  запечённый мир (golden-хэши A6-18 в `tests/test_qa_regressions.cpp`).
+- `.\scripts\build_native.ps1` → exit 0, ctest 39/39; WASM-сборка; отчёт, PR.
+
+### [PROGRESS]
+
+Итог: **3 findings закрыты полностью (A6-19-1, -3, -4), A6-19-2 закрыт в боевом
+пути лап-таймера, A6-19-5 закрыт частично (шаг маски); A6-19-2 в прямом API
+трекера и A6-19-6 заблокированы QA-тестами, которые фиксируют текущее
+(багованное) поведение.**
+
+| Finding | Причина | Фикс | Проверка |
+|---|---|---|---|
+| **A6-19-4** (P1 crash) | `lap_info()`/`lap_split_for_gate()` считали `((k+1)·N)/4 − 1` в u32: при N<4 это `0−1 = 0xFFFFFFFF`, чтение `g_split_cur[0xFFFFFFFF]` → SEGV | общий helper `split_gate(k,N)`: клампит к `[0,N−1]` (при N=0 сплита нет); `lap_info` и `lap_split_for_gate` используют его | `test_gate_qa` больше не падает; временный scratch: `lap_info`+полный круг для N=1..3 без краха, `next_gate<N`, все сплиты конечны (scratch удалён) |
+| **A6-19-1** (P2) | `finish_lap` копирует `g_split_cur→g_split_best` по индексу **ворот**, а `on_event` читал `g_split_best[split]` по индексу **сплита**: split 0 сравнивался с временем лучшего круга | дельта читается по `g_split_best[ev.gate]` (та же индексация, что и запись); `lap_info` мапит split→gate через `split_gate` | `test_gate_qa`: было `delta split0: actual −1.750 expected +0.000`, стало `+0.000 / +0.000` и `+0.000 / +0.000`; `test_lap_seq` (быстрый круг: `delta<0`) зелёный |
+| **A6-19-3** (P3) | `LAP_TELEPORT_M = 12` фиксирован, а gate_pass допускает `80 м/с·dt` (до 20 м за шаг 0.25 с) → ложный сброс круга на лагах | порог `max(12, GATE_PASS_MAX_SPEED·dt)` (dt уже клампится `LAP_MAX_DT`); рестарт R всегда дальше | `test_gate_qa`: было `lap=0 running=0`, стало `15 m @ 0.25 s: lap=1 running=1 next=2`; `test_lap`/`test_lap_seq` телепорт-гарды (12/12.1 м при dt 0.01, 500 м) зелёные |
+| **A6-19-2** (P3) | `gate_pass_update` проверял только `t.next`, остальные ворота, пересечённые за шаг, терялись | новый `gate_pass_update_all`: скан сегмента в порядке трассы до `GATE_PASS_MAX_EVENTS`, цикл ограничен числом ворот + cooldown каждого (без зацикливания); `lap_update` переведён на него. `gate_pass_update` сохраняет старый контракт «≤1 ворот за шаг» | scratch: 18 м за 0.25 с через ворота y=0 и y=10 → `next=2 lap=1` (было бы `next=1`); прямая проверка `test_gate_qa` по-прежнему `events=1 next=1` - см. [BLOCKER] |
+| **A6-19-5** (low) | Маска `MULTI_RECT` считала pitch от `half_h` **с запасом** (`2·(hh0+0.05)+0.25 = 1.870` против реальных `2·hh0+0.25 = 1.770` в `emit_gate_ladder`) | в маске компенсируется `GATE_PASS_DRONE_MARGIN` (pitch 1.770), полувысота проёма = переданный `half_h` (консервативно ≤ реальных 0.83) | `test_gate_pass`/`test_gate_qa` MULTI_RECT-границы зелёные; центры реальных проёмов принимаются. Остаток - смещение центров 0.125 м, см. [BLOCKER] |
+| **A6-19-6** (мелочь) | ранняя проверка `half_w/half_h > 0` до `switch` отвергает `PLANE` | **не менял** - противоречит `CHECK` в QA-тесте, см. [BLOCKER] | - |
+
+Дополнительно в `lap_update`: при нескольких событиях за шаг время каждого считается
+от начала захваченного круга (`origin_t` после события старта), иначе события после
+финиша в том же шаге получали время старого круга.
+
+### [BLOCKER]
+
+`tests/test_gate_qa.cpp` фиксирует именно текущее (баговое) поведение, а менять его
+запрещено (зона A6). Поэтому полный фикс трёх пунктов невозможен без обновления теста
+силами A6:
+
+1. **A6-19-2, прямой API трекера.** `tests/test_gate_qa.cpp:306` `CHECK(n == 1)` и `:308`
+   `CHECK(t.next == 1)` после сегмента через 3 ворот, далее `:310-315` расчитаны на
+   потерю ворот. Любой корректный мульти-скан в `gate_pass_update` даёт `n == 3, next == 0`
+   и роняет тест. Сейчас мульти-скан включён только в лап-пути (`gate_pass_update_all`),
+   `gate_pass_update` оставлен консервативным. После обновления теста: перевести
+   `gate_pass_update` на скан и удалить разделение.
+2. **A6-19-5, смещение центров.** `tests/test_gate_qa.cpp:708` `CHECK(!mask_ok)` требует,
+   чтобы проба `w=0.88` (внутри реального проёма, 0.075 м до перекладины) **отвергалась**
+   маской. Любая маска, совпадающая с реальными центрами `0.125 + k·1.770`, эту пробу
+   принимает. Второй путь - сделать раскладку `emit_gate_ladder` симметричной `Gate.p`
+   (центры `0, ±step`), но это меняет merged/collision-хэши мира и требует обновления
+   golden в `tests/test_qa_regressions.cpp` (A6-18). Нужна координация с 3b и A6.
+3. **A6-19-6, `PLANE`.** `tests/test_gate_qa.cpp:116`
+   `CHECK(!gate_aperture(GATE_MASK_PLANE, 0, 0, 0, 0))` требует отвергать вырожденный
+   `PLANE`, т.е. ровно то поведение, которое finding считает неверным по контракту маски.
+   После обновления теста фикс - перенести проверку полуразмеров внутрь масок, которым
+   они нужны (`PLANE` возвращает `true`).
+
+### [DONE]
+- Изменённые файлы: `include/world/gate_pass.h`, `src/world/gate_pass.cpp`,
+  `src/world/lap.cpp`, `agents/reports/agent3-render-world.md`.
+- Native: `.\scripts\build_native.ps1` → exit 0, ctest **39/39 passed**
+  (`test_gate_qa`, `test_gate_pass`, `test_lap`, `test_lap_seq`, `test_qa_regressions`,
+  `test_bounce`, `test_dynamic`, `test_integration` зелёные).
+- WASM: `.\scripts\build_wasm.ps1` → exit 0 (`ace.wasm` 692.4 КБ).
+- Ветка: `agent/agent3-render-world/A3-55-gate-fixes`.
+- Коммиты: `A3-55: world: fix gate pass and lap QA findings (A6-19-1..5)`,
+  `A3-55: world: report gate fixes and blockers`.
+- PR: https://github.com/kotik-1337/fpv_sim/pull/65 (`C:\Program Files\GitHub CLI\gh.exe`, не мержить).

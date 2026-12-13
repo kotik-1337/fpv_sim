@@ -34,7 +34,9 @@ f32 g_delta_s = 0.0f;
 bool g_has_delta = false;
 
 // Рестарт дрона (R) телепортирует его на спавн: отличаем от полёта по
-// скачку позиции за кадр (максимум скорости ~40 м/с при dt ≤ 0.1 с даёт ≤ 4 м).
+// скачку позиции за кадр. Минимальный порог 12 м; на длинном шаге он
+// растёт до GATE_PASS_MAX_SPEED·dt (A6-19-3), чтобы правдоподобный полёт
+// на лагах не сбрасывал круг.
 constexpr f32 LAP_TELEPORT_M = 12.0f;
 constexpr f32 LAP_MAX_DT = 0.25f;
 constexpr f32 FLASH_PASS_S = 0.25f;    // A3-37: белая 100 мс → зелёная 150 мс
@@ -48,6 +50,17 @@ f32 g_flash_s = 0.0f;
 u8 g_flash_kind = GATE_PASS_FORWARD;
 f32 g_anim_s = 0.0f;            // время анимации (пульс NEXT 1 Гц)
 Vec3 g_last_pos = {0.0f, 0.0f, 0.0f};
+
+// A6-19-4: индекс ворот, закрывающих сплит k (последние ворота сектора).
+// Формула ((k+1)·N)/LAP_MAX_SPLITS − 1 для N < LAP_MAX_SPLITS вырождалась в
+// u32 0 − 1 = 0xFFFFFFFF (чтение g_split_cur[0xFFFFFFFF] → SEGV в lap_info).
+// Теперь при короткой трассе сплит клампится к первым воротам, при N == 0
+// сплита нет.
+u32 split_gate(u32 k, u32 gate_count) {
+    if (gate_count == 0 || k >= LAP_MAX_SPLITS) return LAP_MAX_SPLITS;
+    const u32 end = ((k + 1u) * gate_count) / LAP_MAX_SPLITS;
+    return (end > 0u) ? (end - 1u) : 0u;
+}
 
 void clear_passed() {
     for (u32 i = 0; i < GATE_COUNT; ++i) g_gate_passed[i] = 0;
@@ -117,9 +130,12 @@ void on_event(const GatePassEvent& ev, f32 event_s) {
     g_gate_passed[ev.gate] = 1;
     if (!g_running) return;
     g_split_cur[ev.gate] = event_s;
-    const u32 split = lap_split_for_gate(ev.gate, g_gate_count);
-    if (split < LAP_MAX_SPLITS && g_has_best_split && g_split_best[split] > 0.0f) {
-        g_delta_s = event_s - g_split_best[split];
+    // A6-19-1: g_split_best индексируется номером ВОРОТ (finish_lap копирует
+    // g_split_cur целиком), поэтому дельта читается по тем же воротам, а не
+    // по номеру сплита: раньше split 0 сравнивался с g_split_best[0], где
+    // лежит время лучшего круга, и HUD показывал неверные «впереди/сзади».
+    if (g_has_best_split && g_split_best[ev.gate] > 0.0f) {
+        g_delta_s = event_s - g_split_best[ev.gate];
         g_has_delta = true;
     }
 }
@@ -129,8 +145,7 @@ void on_event(const GatePassEvent& ev, f32 event_s) {
 u32 lap_split_for_gate(u32 gate, u32 gate_count) {
     if (gate_count == 0) return LAP_MAX_SPLITS;
     for (u32 k = 0; k < LAP_MAX_SPLITS; ++k) {
-        const u32 last = ((k + 1) * gate_count) / LAP_MAX_SPLITS - 1;
-        if (gate == last) return k;
+        if (gate == split_gate(k, gate_count)) return k;
     }
     return LAP_MAX_SPLITS;
 }
@@ -168,23 +183,32 @@ void lap_update(const Vec3& pos, f32 dt_s) {
         g_flash_s = (g_flash_s > dt_s) ? g_flash_s - dt_s : 0.0f;
     g_last_pos = pos;
 
-    // Телепорт (рестарт R) или смена трассы: начинаем круг заново.
-    if (g_pass.prev_valid && v3_len(v3_sub(pos, g_pass.prev)) > LAP_TELEPORT_M) {
+    // Телепорт (рестарт R) или смена трассы: начинаем круг заново. Порог
+    // согласован с правдоподобием gate_pass (A6-19-3): за шаг dt дрон может
+    // пролететь до GATE_PASS_MAX_SPEED·dt, и это не телепорт; минимум -
+    // LAP_TELEPORT_M (рестарт на спавн всегда дальше).
+    const f32 teleport_m = std::fmax(LAP_TELEPORT_M, GATE_PASS_MAX_SPEED * dt_s);
+    if (g_pass.prev_valid && v3_len(v3_sub(pos, g_pass.prev)) > teleport_m) {
         reset_progress();
         gate_pass_reset(g_pass);
     }
 
+    // A3-55: скан всего сегмента - за один длинный шаг дрон может пройти
+    // несколько ворот подряд; события возвращаются в порядке трассы.
     GatePassEvent events[GATE_PASS_MAX_EVENTS];
-    const u32 n = gate_pass_update(g_pass, g_gates, pos, dt_s,
-                                   events, GATE_PASS_MAX_EVENTS);
-    const f32 base_s = g_cur_s;
+    const u32 n = gate_pass_update_all(g_pass, g_gates, pos, dt_s,
+                                       events, GATE_PASS_MAX_EVENTS);
+    f32 base_s = g_cur_s;   // время круга к началу шага
+    f32 origin_t = 0.0f;    // t старта текущего круга внутри шага
     bool lap_started = false;
     for (u32 i = 0; i < n; ++i) {
-        on_event(events[i], base_s + events[i].t * dt_s);
+        on_event(events[i], base_s + (events[i].t - origin_t) * dt_s);
         if (events[i].kind == GATE_PASS_FORWARD && events[i].gate == 0) {
-            // Новый круг начинается в момент события: остаток шага не
-            // начисляем, чтобы current_s стартовал ровно с нуля.
+            // Новый круг начинается в момент события: время следующих
+            // событий шага считаем от него, current_s стартует с нуля.
             lap_started = true;
+            base_s = 0.0f;
+            origin_t = events[i].t;
         }
     }
     if (g_running) g_cur_s = lap_started ? 0.0f : g_cur_s + dt_s;
@@ -206,10 +230,10 @@ LapInfo lap_info() {
     out.split_count = 0;
     out.has_best_split = g_has_best_split;
     for (u32 k = 0; k < LAP_MAX_SPLITS; ++k) {
-        const u32 gate = (g_gate_count > 0)
-            ? ((k + 1) * g_gate_count) / LAP_MAX_SPLITS - 1 : 0;
-        out.split_s[k] = g_split_cur[gate];
-        out.best_split_s[k] = g_split_best[gate];
+        // A6-19-4: split_gate всегда возвращает индекс в [0, N−1].
+        const u32 gate = split_gate(k, g_gate_count);
+        out.split_s[k] = (g_gate_count > 0) ? g_split_cur[gate] : 0.0f;
+        out.best_split_s[k] = (g_gate_count > 0) ? g_split_best[gate] : 0.0f;
         if (out.split_s[k] > 0.0f) ++out.split_count;
     }
     return out;
