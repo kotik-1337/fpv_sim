@@ -28,6 +28,10 @@ void gfx_bind_screen();
 void gfx_post_draw(u32 vbo, u32 tex_cur, u32 tex_prev, f32 keep,
                    f32 speed, const Mat4& mvp);
 
+// A3-13: экранный вектор движения камеры за кадр (в UV-единицах) для motion blur.
+// Задаётся до gfx_post_draw; (0,0) = камера не двигалась.
+void gfx_set_motion_vector(f32 du, f32 dv);
+
 constexpr u32 GFX_STRIDE = 11 * sizeof(f32);
 
 } // namespace fs

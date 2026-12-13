@@ -56,6 +56,7 @@ FS_GL_PROC(void, glUniformMatrix4fv, (GLint, GLsizei, GLboolean, const GLfloat*)
 FS_GL_PROC(void, glUniform3f, (GLint, GLfloat, GLfloat, GLfloat));
 FS_GL_PROC(void, glUniform1i, (GLint, GLint));
 FS_GL_PROC(void, glUniform1f, (GLint, GLfloat));
+FS_GL_PROC(void, glUniform2f, (GLint, GLfloat, GLfloat));
 FS_GL_PROC(void, glGenBuffers, (GLsizei, GLuint*));
 FS_GL_PROC(void, glBindBuffer, (GLenum, GLuint));
 FS_GL_PROC(void, glBufferData, (GLenum, GLsizeiptr, const void*, GLenum));
@@ -118,6 +119,7 @@ bool load_gl() {
     FS_LOAD(glDeleteProgram); FS_LOAD(glGetUniformLocation); FS_LOAD(glUseProgram);
     FS_LOAD(glUniformMatrix4fv); FS_LOAD(glUniform3f); FS_LOAD(glUniform1i);
     FS_LOAD(glUniform1f);
+    FS_LOAD(glUniform2f);
     FS_LOAD(glGenBuffers); FS_LOAD(glBindBuffer); FS_LOAD(glBufferData);
     FS_LOAD(glDeleteBuffers); FS_LOAD(glVertexAttribPointer); FS_LOAD(glEnableVertexAttribArray);
     FS_LOAD(glActiveTexture); FS_LOAD(glGenTextures); FS_LOAD(glBindTexture);
@@ -139,7 +141,9 @@ GLuint g_fbos[8] = {0}, g_extra_tex[8] = {0};
 u32 g_buffer_count = 0, g_fbo_count = 0, g_extra_tex_count = 0;
 GLint g_u_mvp = -1, g_u_light = -1, g_u_tex = -1, g_u_alpha = -1;
 GLint g_post_u_mvp=-1, g_post_u_cur=-1, g_post_u_prev=-1,
-      g_post_u_keep=-1, g_post_u_speed=-1, g_post_u_blur_start=-1;
+      g_post_u_keep=-1, g_post_u_speed=-1, g_post_u_blur_start=-1, g_post_u_motion=-1;
+// A3-13: экранный вектор движения камеры за кадр (UV), задаётся scene.cpp.
+f32 g_motion_u = 0.0f, g_motion_v = 0.0f;
 static f32 g_alpha = 1.0f;
 
 const char* VS =
@@ -173,17 +177,27 @@ const char* POST_FS =
 "varying vec2 v_uv;\n"
 "uniform sampler2D u_cur, u_prev;\n"
 "uniform float u_keep, u_speed, u_blur_start;\n"
+"uniform vec2 u_motion;\n"
 "void main() {\n"
 "  vec3 cur = texture2D(u_cur, v_uv).rgb;\n"
 "  vec3 prev = texture2D(u_prev, v_uv).rgb;\n"
 "  vec3 c = mix(prev, cur, u_keep);\n"
-// A3-11: плавное включение radial blur. Раньше был жёсткий порог (0.2 м/с) и при
-// колебаниях скорости около него яркость экрана скакала на +40% (мерцание).
+// A3-11: плавное включение blur'а от MB_START_SPEED вместо жёсткого порога.
 "  float w = smoothstep(u_blur_start, u_blur_start * 1.5, u_speed);\n"
 "  if (w > 0.001) {\n"
-"    vec2 dir = (v_uv - vec2(0.5)) * u_speed * 0.004;\n"
-"    c += (texture2D(u_cur, v_uv - dir).rgb * 0.25 +\n"
-"          texture2D(u_cur, v_uv - dir*2.0).rgb * 0.15) * w;\n"
+// A3-13: 8 выборок вдоль реального вектора движения камеры (а не радиально от
+// центра), треугольные веса, нормировка на сумму весов - средняя яркость
+// сохраняется. При w=1 остаётся только пространственное размытие, без
+// двойной экспозиции от feedback.
+"    vec3 acc = vec3(0.0);\n"
+"    float wsum = 0.0;\n"
+"    for (int i = 0; i < 8; ++i) {\n"
+"      float t = (float(i) + 0.5) / 8.0 - 0.5;\n"
+"      float wgt = 1.0 - abs(t) * 1.6;\n"
+"      acc += texture2D(u_cur, v_uv + u_motion * t).rgb * wgt;\n"
+"      wsum += wgt;\n"
+"    }\n"
+"    c = mix(c, acc / wsum, w);\n"
 "  }\n"
 "  gl_FragColor = vec4(c * (1.0 - 0.25*dot(v_uv-0.5, v_uv-0.5)), 1.0);\n"
 "}\n";
@@ -270,6 +284,7 @@ bool gfx_init(u32, u32) {
                 g_post_u_keep = glGetUniformLocation(g_post_prog, "u_keep");
                 g_post_u_speed = glGetUniformLocation(g_post_prog, "u_speed");
                 g_post_u_blur_start = glGetUniformLocation(g_post_prog, "u_blur_start");
+                g_post_u_motion = glGetUniformLocation(g_post_prog, "u_motion");
             }
             glDeleteShader(pv); glDeleteShader(pf);
         } else {
@@ -380,6 +395,7 @@ void gfx_post_draw(u32 vbo, u32 cur, u32 prev, f32 keep, f32 speed,
     first_post = false;
     glUniform1f(g_post_u_speed, clampf(speed, 0.0f, 30.0f));
     glUniform1f(g_post_u_blur_start, MB_START_SPEED);
+    glUniform2f(g_post_u_motion, g_motion_u, g_motion_v);
     glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D, cur);
     glActiveTexture(GL_TEXTURE1); glBindTexture(GL_TEXTURE_2D, prev);
     glUniform1i(g_post_u_cur, 0);
@@ -397,6 +413,8 @@ void gfx_post_draw(u32 vbo, u32 cur, u32 prev, f32 keep, f32 speed,
     }
     if (depth_was) glEnable(GL_DEPTH_TEST);
 }
+
+void gfx_set_motion_vector(f32 du, f32 dv) { g_motion_u = du; g_motion_v = dv; }
 
 void gfx_bind_screen() { glBindFramebuffer(GL_FRAMEBUFFER, 0); }
 
