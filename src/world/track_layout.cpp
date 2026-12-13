@@ -15,6 +15,7 @@
 #include "world/track.h"
 #include "world/world_gen.h"
 #include "world/world_detmath.h"
+#include "world/terrain.h"
 #include "core/math.h"
 #include "core/rng.h"
 #include "core/constants.h"
@@ -435,12 +436,253 @@ void fill_gates(Track& track, Rng32& rng) {
     track.gate_count = GATE_COUNT;
 }
 
+// ── A3-42: активный маршрут Open Space ────────────────────────────────
+//
+// Маршрут строится по тем же gate[100], что и бюджет мира: новые ворота не
+// добавляются, геометрия существующих не меняется (golden-хэши A3-20/A3-21
+// стабильны). Маршрут выбирает 24–36 ворот в порядке облёта и размечает вид
+// элемента по секторам грамматики (старт/флаги/flow/tech/dive).
+//
+// Шаг обхода адаптивный: от ворот к воротам ищется достижимый пропуск
+// (поворот ≤ ROUTE_TURN_MAX_DEG), который минимизирует набор высоты и
+// отклонение от целевого шага. В шиканах ворота идут подряд, на прямых
+// пропускаются; поэтому максимум поворота держится в пределах лимита, а
+// число ворот получается само из кривизны кольца (320–355 м → 24–36).
+
+constexpr u32 ROUTE_STEP_MAX = 5;            // макс. пропуск ворот за шаг
+constexpr u32 ROUTE_SEED_SALT = 0xA3A34242u;  // отдельный substream маршрута
+constexpr f32 ROUTE_GATE_CLEAR = 0.30f;       // мин. зазор центра ворот над землёй, м
+constexpr f32 ROUTE_DIVE_CLEAR = 0.50f;       // мин. клиренс сегмента dive, м
+
+// Поворот между плоскостями ворот: угол между нормалями полёта (локальный +Y).
+// det_atan2 вместо acosf: бит-в-бит одинаково на Win/Linux/WASM (A3-21).
+f32 route_turn_deg(const Track& track, u32 a, u32 b) {
+    const Vec3 fa = q_rotate(track.gate[a].q, Vec3{0.0f, 1.0f, 0.0f});
+    const Vec3 fb = q_rotate(track.gate[b].q, Vec3{0.0f, 1.0f, 0.0f});
+    return det_atan2(v3_len(v3_cross(fa, fb)), v3_dot(fa, fb)) * RAD2DEG;
+}
+
+// Угол набора высоты между центрами ворот (0 = ровно, 90 = стена).
+f32 route_climb_deg(const Track& track, u32 a, u32 b) {
+    const Vec3 d = v3_sub(track.gate[b].p, track.gate[a].p);
+    return det_atan2(std::fabs(d.z), sqrtf(d.x * d.x + d.y * d.y)) * RAD2DEG;
+}
+
+// Следующий ворот: среди достижимых по повороту (≤ ROUTE_TURN_MAX_DEG)
+// минимизируем набор высоты; k = 1 допустим всегда (соседние ворота сплайна
+// гладкие), поэтому возвращается валидный шаг.
+u32 route_pick_next(const Track& track, u32 from, u32 target_step) {
+    u32 best_k = 1;
+    f32 best = 1e30f;
+    for (u32 k = 1; k <= ROUTE_STEP_MAX && from + k < GATE_COUNT; ++k) {
+        if (route_turn_deg(track, from, from + k) > ROUTE_TURN_MAX_DEG) continue;
+        const f32 climb = route_climb_deg(track, from, from + k);
+        // Малый штраф за отклонение от целевого шага: ритм трассы ровнее,
+        // но приоритет у набора высоты и достижимости.
+        const f32 dev = std::fabs(static_cast<f32>(k) - static_cast<f32>(target_step));
+        const f32 cost = climb + 0.1f * dev;
+        if (cost < best) { best = cost; best_k = k; }
+    }
+    return best_k;
+}
+
+f32 route_measure_length(const Track& track) {
+    const u32 n = track.route_count <= ROUTE_MAX ? track.route_count : ROUTE_MAX;
+    f32 len = 0.0f;
+    for (u32 i = 0; i < n; ++i) {
+        const u32 a = track.route[i];
+        const u32 b = track.route[(i + 1) % n];
+        len += v3_len(v3_sub(track.gate[b].p, track.gate[a].p));
+    }
+    return len;
+}
+
+// FNV-1a по элементам маршрута: стабильный отпечаток без padding.
+// Побайтовый проход (стандарт FNV-1a) повторяется независимо в тесте.
+u32 route_hash_u32(u32 h, u32 v) {
+    for (u32 i = 0; i < 4; ++i) h = (h ^ ((v >> (i * 8u)) & 0xFFu)) * 16777619u;
+    return h;
+}
+
+u32 route_hash_of(const Track& track) {
+    const u32 n = track.route_count <= ROUTE_MAX ? track.route_count : ROUTE_MAX;
+    u32 h = 2166136261u;
+    h = route_hash_u32(h, track.route_count);
+    for (u32 i = 0; i < n; ++i) {
+        h = route_hash_u32(h, static_cast<u32>(track.route[i]));
+        h = route_hash_u32(h, static_cast<u32>(track.route_kind[i]));
+    }
+    return h;
+}
+
+// Вид элемента по сектору: старт → флаги → flow в sweepers, tech в шиканах,
+// dive на самом высоком сбросе высотного сектора (замыкание тоже учитывается).
+void fill_route_kinds(Track& track) {
+    u32 dive = ROUTE_MAX;
+    f32 dive_drop = -1e30f;
+    for (u32 i = 0; i < track.route_count; ++i) {
+        const u32 g = track.route[i];
+        const f32 t = (static_cast<f32>(g) + 0.5f) / static_cast<f32>(GATE_COUNT);
+        const u32 sec = sector_of_t(t, g_ranges);
+        u8 kind = ROUTE_KIND_FLOW;
+        if (i == 0) kind = ROUTE_KIND_START;
+        else if (i <= 2) kind = ROUTE_KIND_FLAG;      // флаги на старте
+        else if (sec == SEC_CHICANE) kind = ROUTE_KIND_TECH;
+        track.route_kind[i] = kind;
+
+        if (sec == SEC_ELEVATION) {
+            const u32 next = track.route[(i + 1) % track.route_count];
+            const f32 drop = track.gate[g].p.z - track.gate[next].p.z;
+            if (drop > dive_drop) { dive_drop = drop; dive = i; }
+        }
+    }
+    if (dive < track.route_count) track.route_kind[dive] = ROUTE_KIND_DIVE;
+}
+
+// Выбор активного маршрута из готового кольца ворот.
+void fill_route(Track& track) {
+    RouteProfile prof;
+    route_profile(0, prof);   // текущий слой [1] строит Open Space
+    Rng32 rng(world_mix_u32(track.seed ^ ROUTE_SEED_SALT));
+    const u32 target = prof.gate_min + static_cast<u32>(
+        rng.range_i(0, static_cast<i32>(prof.gate_max - prof.gate_min)));
+    const u32 target_step = GATE_COUNT / target;   // 2..4
+
+    track.route[0] = 0;      // стартовые ворота открывают круг
+    track.route_count = 1;
+    while (track.route_count < ROUTE_MAX) {
+        const u32 last = track.route[track.route_count - 1];
+        if (last + ROUTE_STEP_MAX >= GATE_COUNT) break;
+        track.route[track.route_count++] =
+            static_cast<u16>(last + route_pick_next(track, last, target_step));
+    }
+    // Замыкание последний → первый: если дуга слишком кривая, добавляем
+    // ворота, пока поворот на замыкании не станет достижимым.
+    while (track.route_count < ROUTE_MAX) {
+        const u32 last = track.route[track.route_count - 1];
+        if (route_turn_deg(track, last, track.route[0]) <= ROUTE_TURN_MAX_DEG) break;
+        const u32 k = route_pick_next(track, last, 1);
+        if (last + k >= GATE_COUNT) break;
+        track.route[track.route_count++] = static_cast<u16>(last + k);
+    }
+    fill_route_kinds(track);
+    track.route_length = route_measure_length(track);
+    track.route_hash = route_hash_of(track);
+}
+
 } // namespace
 
 // ── Публичный helper для слоёв [2]..[6] ──────────────────────────────
 bool track_layout_at(f32 t, Vec3& pos, Vec3& tangent) { return layout_lookup(t, pos, tangent); }
 
 f32 track_layout_length() { return g_layout.valid ? g_layout.length : 0.0f; }
+
+// ── A3-42: профиль, имена и аудит маршрута ────────────────────────────
+void route_profile(u32 archetype, RouteProfile& out) {
+    out.gate_min = ROUTE_COUNT_MIN;
+    out.gate_max = ROUTE_COUNT_MAX;
+    out.length_min = ROUTE_LENGTH_MIN;
+    out.length_max = ROUTE_LENGTH_MAX;
+    out.turn_max_deg = ROUTE_TURN_MAX_DEG;
+    out.climb_max_deg = ROUTE_CLIMB_MAX_DEG;
+    switch (archetype) {
+        case 1:   // garage (A3-46): world-locations §7.1
+            out.gate_min = 20; out.gate_max = 30;
+            out.length_min = 180.0f; out.length_max = 300.0f;
+            out.turn_max_deg = 90.0f; out.climb_max_deg = 25.0f;
+            break;
+        case 2:   // stadium (A3-50)
+            out.gate_min = 24; out.gate_max = 34;
+            out.length_min = 250.0f; out.length_max = 400.0f;
+            out.turn_max_deg = 90.0f; out.climb_max_deg = 35.0f;
+            break;
+        default:  // open
+            break;
+    }
+}
+
+const char* route_gate_kind_name(u8 kind) {
+    switch (kind) {
+        case ROUTE_KIND_START: return "start";
+        case ROUTE_KIND_FLAG:  return "flag";
+        case ROUTE_KIND_FLOW:  return "flow";
+        case ROUTE_KIND_TECH:  return "tech";
+        case ROUTE_KIND_DIVE:  return "dive";
+        default:              return "?";
+    }
+}
+
+bool track_route_audit(const Track& track, RouteAudit& out) {
+    out = RouteAudit{};
+    out.nearest_mesa_m = 1e9f;
+    out.gates = track.route_count;
+    const u32 n = track.route_count <= ROUTE_MAX ? track.route_count : ROUTE_MAX;
+    out.length = route_measure_length(track);
+    out.hash = route_hash_of(track);
+    out.valid = track.route_count > 0 && track.route_count <= ROUTE_MAX &&
+                track.route[0] == 0 && track.route_kind[0] == ROUTE_KIND_START;
+
+    // Целостность: индексы в диапазоне, без дублей, виды из перечисления.
+    bool indices_ok = true;
+    bool seen[GATE_COUNT] = {};
+    for (u32 i = 0; i < n; ++i) {
+        const u32 g = track.route[i];
+        if (g >= track.gate_count || g >= GATE_COUNT || seen[g]) indices_ok = false;
+        else seen[g] = true;
+        if (track.route_kind[i] >= ROUTE_KIND_COUNT) out.valid = false;
+        if (track.route_kind[i] == ROUTE_KIND_FLAG) ++out.flags;
+        if (track.route_kind[i] == ROUTE_KIND_DIVE) ++out.dive;
+    }
+    out.valid = out.valid && indices_ok;
+    if (!indices_ok) return false;   // дальше нельзя индексировать gate[]
+
+    // Достижимость по замкнутому маршруту: поворот и набор высоты.
+    for (u32 i = 0; i < n; ++i) {
+        const u32 a = track.route[i];
+        const u32 b = track.route[(i + 1) % n];
+        const f32 turn = route_turn_deg(track, a, b);
+        const f32 climb = route_climb_deg(track, a, b);
+        if (turn > out.max_turn_deg) out.max_turn_deg = turn;
+        if (climb > out.max_climb_deg) out.max_climb_deg = climb;
+        if (track.route_kind[i] == ROUTE_KIND_DIVE) {
+            const f32 drop = track.gate[a].p.z - track.gate[b].p.z;
+            if (drop > out.dive_drop_m) out.dive_drop_m = drop;
+        }
+    }
+
+    // Посадка проверяется по террейну, только когда слой [2] уже отработал:
+    // в слое [1] рельефа текущего мира ещё нет (порядок пайплайна §6.7).
+    out.terrain = terrain_ready();
+    if (!out.terrain || !out.valid) return out.valid;
+
+    for (u32 i = 0; i < n; ++i) {
+        const Vec3 p = track.gate[track.route[i]].p;
+        if (world_slope_at(p.x, p.y) > ROUTE_SLOPE_MAX) ++out.in_slope;
+        if (p.z < world_height_at(p.x, p.y) + ROUTE_GATE_CLEAR) ++out.below_ground;
+    }
+
+    // Dive: клиренс сегмента над рельефом и контекст мезы-обрыва.
+    for (u32 i = 0; i < n; ++i) {
+        if (track.route_kind[i] != ROUTE_KIND_DIVE) continue;
+        const Vec3 a = track.gate[track.route[i]].p;
+        const Vec3 b = track.gate[track.route[(i + 1) % n]].p;
+        for (u32 k = 0; k <= 8; ++k) {
+            const Vec3 p = v3_lerp(a, b, static_cast<f32>(k) / 8.0f);
+            if (p.z < world_height_at(p.x, p.y) + ROUTE_DIVE_CLEAR) ++out.dive_blocked;
+        }
+        f32 nearest = 1e9f;
+        for (u32 pi = 0; pi < terrain_platform_count(); ++pi) {
+            TerrainPlatform pl;
+            if (!terrain_platform(pi, pl)) continue;
+            const f32 dx = pl.center.x - a.x, dy = pl.center.y - a.y;
+            const f32 d = sqrtf(dx * dx + dy * dy);
+            if (d < nearest) nearest = d;
+        }
+        if (nearest < out.nearest_mesa_m) out.nearest_mesa_m = nearest;
+        if (nearest <= ROUTE_MESA_SIGHT_M) ++out.dive_from_mesa;
+    }
+    return out.valid;
+}
 
 // ── Слой [1]: макро-грамматика ────────────────────────────────────────
 void world_gen_layout(WorldBuilder& b, Rng32& rng, Track& track) {
@@ -462,6 +704,11 @@ void world_gen_layout(WorldBuilder& b, Rng32& rng, Track& track) {
 
     fill_sectors(pb, track, rng);
     fill_gates(track, rng);
+
+    // A3-42: активный маршрут отбирается из готового кольца ворот. Свой
+    // substream (track.seed), поэтому поток rng слоя не меняется и
+    // существующие golden-хэши мира остаются стабильными.
+    fill_route(track);
 
     // Старт: начало гоночной линии (t=0), +X дрона вдоль трассы.
     // Коридор трассы и стартовая площадка по контракту слоя [2] плоские
