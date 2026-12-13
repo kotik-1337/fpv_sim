@@ -130,3 +130,12 @@
   синтетический отчёт прошёл без исключения). Error-level записи консоли — это диагностика самого
   приложения в stderr (мир/спавн/input) через `printErr` (так было и до задачи) плюс warning
   `ScriptProcessorNode` из SDL-аудио; ошибок JS нет.
+- **A4-02 (коммит `A4-02: platform: ...`)**: `src/platform/hid_linux.cpp` (`#if defined(__linux__) && !defined(__EMSCRIPTEN__)`) —
+  перебор `/dev/hidraw*`, `HIDIOCGRAWINFO` по VID/PID `1209:4F54`, `O_RDONLY|O_NONBLOCK|O_CLOEXEC`,
+  неблокирующий `read(64)` → общий `hid_parse_crsf_report`, timestamp `clock_gettime(CLOCK_MONOTONIC)`,
+  попытка `EVIOCGRAB` (на hidraw может вернуть `ENOTTY` — игнорируется). `src/platform/timer_linux.cpp`
+  (`clock_gettime`) и guard `timer_win.cpp` (`_WIN32`) — иначе Linux-таргет не компилировался вовсе.
+  `README.md`: udev-правило `99-ace-fpv.rules` для `hidraw` + строка о приоритете источников ввода.
+  `.\scripts\build_native.ps1` → exit 0, ctest **27/27 passed** (Windows-ветка не сломана),
+  `.\scripts\build_wasm.ps1` → exit 0. Linux-файлы на этой машине не скомпилировать (нет WSL-дистрибутива
+  и Linux-sysroot) — код под `#ifdef`, Windows/WASM сборки его не видят; нужна проверка на Linux-хосте.
