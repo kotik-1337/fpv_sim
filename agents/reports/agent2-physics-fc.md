@@ -1,5 +1,68 @@
 # Agent 2 (Physics/FC) — отчёт
 
+## A2-15: хранение калибровки пульта в профиле (A9-03 / A5-11)
+
+Ветка: `agent/agent2-physics-fc/A2-15-calibration-persist` (от `origin/main` `77ffda9`).
+
+### [PLAN]
+1. `include/config/radio_calibration.h` + `src/config/radio_calibration.cpp` (новые):
+   - `radio_cal_save/load/reset`, путь профиля и его override для тестов;
+   - файл `ace_radio.cal` (по умолчанию в рабочем каталоге): magic `FSRC`, версия файла u16,
+     размер payload u16, payload `cal_save()` (59 B), FNV-1a32;
+   - загрузка: строгая проверка размера/версии/CRC, затем `cal_load()` (версия + `cal_validate`);
+     при любой ошибке `cal` не меняется, false = «не откалиброван»;
+   - запись атомарная: `.tmp` + rename; `reset` удаляет файл.
+2. `include/config/drone_profile.h` аддитивно (major change, запрошен оркестратором):
+   `StickCalibration radio_cal; bool radio_cal_valid;`. Дефолт профиля — не откалиброван;
+   `drone_profile_apply()` не принимает невалидную калибровку.
+3. `src/sim/loop.cpp` (интеграция, явно запрошена в задаче, вне обычной зоны):
+   при старте `sim_run` грузим калибровку в профиль; реальный пульт без калибровки не
+   управляет (нейтраль, гейт; UI-часть — A5-25); `make_fc_input` применяет `cal_apply`.
+4. `tests/test_radio_calibration.cpp`: нет файла, round-trip, битый файл (magic/версия/размер/CRC/
+   усечение/мусорный payload), reset, совместимость с `cal_default`, дефолты и санитайз профиля.
+5. `.\scripts\build_native.ps1` → exit 0, весь ctest зелёный; отчёт, коммит, push, PR.
+
+### [PROGRESS]
+
+- `radio_calibration.h/.cpp`: формат файла `FSRC` + версия u16 + размер payload u16 +
+  payload `cal_save()` + FNV-1a32; строгая проверка размера (файл длиннее формата тоже
+  отвергается), затем `cal_load()` (версия раскладки + `cal_validate`). `cal` при
+  ошибке не меняется; запись через `.tmp` + rename.
+- `DroneProfile`: аддитивные `radio_cal`/`radio_cal_valid` в конце структуры; дефолт
+  профиля — `cal_default()` + не откалиброван; `drone_profile_apply()` санитайзит
+  невалидную калибровку (major change `drone_profile.h`, запрошен оркестратором).
+- `src/sim/loop.cpp` (вне обычной зоны, интеграция явно запрошена в задаче):
+  загрузка при старте `sim_run`, гейт реального пульта до калибровки (нейтраль),
+  применение `cal_apply` в `make_fc_input`; replay и клавиатурный эмулятор не задеты.
+- `tests/test_radio_calibration.cpp`: 55 проверок, все группы зелёные.
+
+### [DONE]
+
+**Формат файла** (`ace_radio.cal`, версия файла `RADIO_CAL_FILE_VERSION = 1`,
+71 байт): `magic "FSRC"` (4) | версия файла u16 | размер payload u16 (= `CAL_BLOB_SIZE`
+59) | payload `cal_save()` (версия раскладки u16 + 7×4 i16 + reverse_mask) | FNV-1a32.
+Путь по умолчанию — рабочий каталог процесса (`ace_radio.cal` рядом с exe при запуске
+из `build/`), переопределяется `radio_cal_set_path()` (тесты/CLI).
+
+**Семантика:** `radio_cal_load` false = файла нет/битый/чужая версия/невалидная
+калибровка → пульт считается неоткалиброванным; `radio_cal_reset` удаляет файл
+(идемпотентно).
+
+**Изменённые файлы:**
+- `include/config/radio_calibration.h`, `src/config/radio_calibration.cpp` (новые);
+- `include/config/drone_profile.h`, `src/config/drone_profile.cpp` (аддитивно);
+- `src/sim/loop.cpp` (интеграция; зона Agent 4 — согласовано задачей);
+- `tests/test_radio_calibration.cpp` (новый);
+- `.gitignore` (runtime-файлы `ace_radio.cal`/`.tmp`).
+
+**Сборка/тесты:** `.\scripts\build_native.ps1` → exit 0, **ctest 35/35 passed**
+(включая новый `test_radio_calibration`, регрессии `test_bounce`, `test_dynamic`,
+`test_integration`, `test_calibration`). WASM: `.\scripts\build_wasm.ps1` → exit 0
+(`ace.wasm` ≈ 672 КБ; новый `src/config/radio_calibration.cpp` компилируется и в web-таргете).
+
+**PR:** [#52](https://github.com/kotik-1337/fpv_sim/pull/52) — `A2-15: config: persist radio calibration in profile`.
+Ветка: `agent/agent2-physics-fc/A2-15-calibration-persist`. Мерж в `main` — решение оркестратора.
+
 ## A2-13: parity рейтов с Betaflight 4.5 (Actual)
 
 Ветка: `agent/agent2-physics-fc/A2-13-rates-parity` (от `origin/main` `a236b4c`).
