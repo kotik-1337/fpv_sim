@@ -303,14 +303,297 @@ void emit_gate_arch(WorldBuilder& b, const Gate& g, const GateSpec& s, MaterialI
     }
 }
 
-void emit_gate(WorldBuilder& b, const Gate& g, u32 arch, MaterialId mat, const Palette& pal,
-               bool finish) {
+// Легаси-диспетчер (type без class-битов): 4 архетипа A3-17.
+void emit_gate_legacy(WorldBuilder& b, const Gate& g, u32 arch, MaterialId mat,
+                      const Palette& pal, bool finish) {
     const GateSpec spec = gate_archetype_spec(static_cast<u16>(arch));
     switch (arch) {
         case GATE_ARCH_SQUARE: emit_gate_square(b, g, spec, mat, pal, finish); break;
         case GATE_ARCH_HEX:    emit_gate_ring(b, g, spec, mat, pal, 6); break;
         case GATE_ARCH_RING:   emit_gate_ring(b, g, spec, mat, pal, 10); break;
         default:               emit_gate_arch(b, g, spec, mat, pal); break;
+    }
+}
+
+// ── Таксономия v2 (A3-32): параметрические эмиттеры по классам ────────
+// Все формы собираются из тех же базовых эмиттеров (box/beam/prism):
+// грамматика класса, а не случайный куб. hw/hh берутся из GateClassSpec.
+
+// Стойки от земли до top с пятой; общая часть прямоугольных рам.
+void emit_gate_posts(WorldBuilder& b, const Gate& g, const GateFrame& f,
+                     f32 half_w, f32 top, f32 thick, MaterialId mat,
+                     const Palette& pal, bool braces) {
+    for (u32 side = 0; side < 2; ++side) {
+        const f32 sgn = side ? 1.0f : -1.0f;
+        const Vec3 base = gate_pt(f, sgn * (half_w + thick), 0.0f, 0.0f);
+        const f32 ground = world_height_at(base.x, base.y);
+        const f32 z0 = ground - 0.15f;
+        if (top - z0 < 0.2f) continue;
+        const f32 hz = (top - z0) * 0.5f;
+        b.set_color(pal.tint);
+        emit_box(b, Vec3{base.x, base.y, z0 + hz}, g.q, Vec3{thick, thick, hz}, mat);
+        b.set_color(col_mul(pal.tint, 0.8f));
+        emit_box(b, Vec3{base.x, base.y, ground + 0.10f}, g.q,
+                 Vec3{0.30f, 0.30f, 0.10f}, mat);
+        if (braces) {
+            b.set_color(pal.accent);
+            emit_beam(b, Vec3{base.x, base.y, top - 1.2f},
+                      gate_pt(f, sgn * 0.4f, 0.0f, top - thick), 0.04f, 0.04f, mat);
+        }
+    }
+}
+
+// Прямоугольная рама: square/champ/micro/start и наклонные dive/launch.
+void emit_gate_rect_v2(WorldBuilder& b, const Gate& g, const GateClassSpec& s,
+                       MaterialId mat, const Palette& pal, bool checkered_top,
+                       bool braces, u32 variant) {
+    const GateFrame f = gate_frame(g);
+    const f32 top = g.p.z + s.half_h;
+    emit_gate_posts(b, g, f, s.half_w, top, s.thickness, mat, pal, braces);
+    const f32 beam_c = top - s.thickness;
+    if (checkered_top) {
+        const u32 n = 8;
+        for (u32 k = 0; k < n; ++k) {
+            const f32 x = -s.half_w + (2.0f * s.half_w) *
+                          (static_cast<f32>(k) + 0.5f) / static_cast<f32>(n);
+            b.set_color((k & 1u) ? Vec3{0.06f, 0.06f, 0.07f} : Vec3{0.95f, 0.95f, 0.92f});
+            emit_box(b, gate_pt(f, x, 0.0f, beam_c), g.q,
+                     Vec3{s.half_w / static_cast<f32>(n), s.thickness, s.thickness}, mat);
+        }
+        // Тайминг-планка и стартовые огни.
+        b.set_color(pal.accent);
+        emit_box(b, gate_pt(f, 0.0f, 0.0f, top + 0.10f), g.q,
+                 Vec3{s.half_w * 0.8f, s.thickness * 1.2f, 0.05f}, mat);
+        for (u32 k = 0; k < 3; ++k) {
+            b.set_color(k == 0 ? Vec3{0.90f, 0.15f, 0.10f}
+                              : (k == 1 ? Vec3{0.95f, 0.75f, 0.10f}
+                                        : Vec3{0.15f, 0.85f, 0.25f}));
+            emit_box(b, gate_pt(f, (static_cast<f32>(k) - 1.0f) * 0.35f, 0.0f,
+                                top + 0.28f), g.q, Vec3{0.10f, 0.06f, 0.10f}, mat);
+        }
+    } else {
+        b.set_color(pal.tint);
+        emit_box(b, gate_pt(f, 0.0f, 0.0f, beam_c), g.q,
+                 Vec3{s.half_w, s.thickness, s.thickness}, mat);
+        // Кант-акцент: у эмиссивных классов яркий, у остальных приглушённый.
+        b.set_color(s.emissive ? pal.accent : col_mul(pal.tint, 0.9f));
+        emit_box(b, gate_pt(f, 0.0f, 0.0f, top + 0.06f), g.q,
+                 Vec3{s.half_w * 0.55f, s.thickness * 1.4f, 0.05f}, mat);
+    }
+    if (braces) {
+        b.set_color(col_mul(pal.tint, 0.85f));
+        emit_beam(b, gate_pt(f, -s.half_w, 0.0f, top - 0.3f),
+                  gate_pt(f, s.half_w * 0.5f, 0.0f, g.p.z), 0.04f, 0.04f, mat);
+        emit_beam(b, gate_pt(f, s.half_w, 0.0f, top - 0.3f),
+                  gate_pt(f, -s.half_w * 0.5f, 0.0f, g.p.z), 0.04f, 0.04f, mat);
+    }
+    (void)variant;
+}
+
+// Кольцо/шестиугольник: эллипс rx×rz в плоскости ворот + две опоры до земли.
+void emit_gate_ring_v2(WorldBuilder& b, const Gate& g, f32 rx, f32 rz, f32 thick,
+                       u32 sides, MaterialId mat, const Palette& pal, u32 variant) {
+    const GateFrame f = gate_frame(g);
+    for (u32 k = 0; k < sides; ++k) {
+        const f32 a0 = STRUCT_TWO_PI * static_cast<f32>(k) / static_cast<f32>(sides);
+        const f32 a1 = STRUCT_TWO_PI * static_cast<f32>(k + 1) / static_cast<f32>(sides);
+        f32 s0, c0, s1, c1;
+        det_sincos(a0, s0, c0);
+        det_sincos(a1, s1, c1);
+        const Vec3 p0 = gate_pt(f, c0 * rx, 0.0f, s0 * rz);
+        const Vec3 p1 = gate_pt(f, c1 * rx, 0.0f, s1 * rz);
+        const f32 am = (a0 + a1) * 0.5f;
+        f32 sm, cm;
+        det_sincos(am, sm, cm);
+        // Нормаль эллипса: градиент (x/rx², z/rz²) в локальных осях.
+        const Vec3 radial = v3_norm(v3_add(v3_scale(f.ex, cm / (rx * rx)),
+                                          v3_scale(f.ez, sm / (rz * rz))));
+        const Vec3 seg = v3_norm(v3_sub(p1, p0));
+        const Quat q = quat_from_basis(seg, radial, f.ey);
+        const f32 seg_half = v3_len(v3_sub(p1, p0)) * 0.5f;
+        b.set_color((k & 1u) ? pal.accent : pal.tint);
+        emit_box(b, v3_scale(v3_add(p0, p1), 0.5f), q,
+                 Vec3{seg_half, thick, thick}, mat);
+    }
+    // Опоры: кольцо не висит в воздухе (правило «всё стоит на поверхности»).
+    for (u32 side = 0; side < 2; ++side) {
+        const f32 sgn = side ? 1.0f : -1.0f;
+        const f32 ax = sgn * rx * 0.5f;
+        const f32 az = -rz * 0.866f;
+        const Vec3 base = gate_pt(f, ax, 0.0f, az);
+        const f32 ground = world_height_at(base.x, base.y);
+        const f32 z0 = ground - 0.10f;
+        const f32 hz = (base.z - z0) * 0.5f;
+        if (hz <= 0.05f) continue;
+        b.set_color(col_mul(pal.tint, 0.85f));
+        emit_box(b, Vec3{base.x, base.y, z0 + hz}, g.q, Vec3{thick, thick, hz}, mat);
+        emit_box(b, Vec3{base.x, base.y, ground + 0.08f}, g.q,
+                 Vec3{0.24f, 0.24f, 0.08f}, mat);
+    }
+    (void)variant;
+}
+
+// Арка: стойки + полуэллипс над линией.
+void emit_gate_arch_v2(WorldBuilder& b, const Gate& g, const GateClassSpec& s,
+                       MaterialId mat, const Palette& pal) {
+    const GateFrame f = gate_frame(g);
+    const f32 rx = s.half_w, rz = s.half_h;
+    emit_gate_posts(b, g, f, rx, g.p.z, s.thickness, mat, pal, false);
+    const u32 n = 6;
+    for (u32 k = 0; k < n; ++k) {
+        const f32 a0 = STRUCT_PI * static_cast<f32>(k) / static_cast<f32>(n);
+        const f32 a1 = STRUCT_PI * static_cast<f32>(k + 1) / static_cast<f32>(n);
+        f32 s0, c0, s1, c1;
+        det_sincos(a0, s0, c0);
+        det_sincos(a1, s1, c1);
+        const Vec3 p0 = gate_pt(f, c0 * rx, 0.0f, s0 * rz);
+        const Vec3 p1 = gate_pt(f, c1 * rx, 0.0f, s1 * rz);
+        const f32 am = (a0 + a1) * 0.5f;
+        f32 sm, cm;
+        det_sincos(am, sm, cm);
+        const Vec3 radial = v3_norm(v3_add(v3_scale(f.ex, cm / (rx * rx)),
+                                          v3_scale(f.ez, sm / (rz * rz))));
+        const Vec3 seg = v3_norm(v3_sub(p1, p0));
+        const Quat q = quat_from_basis(seg, radial, f.ey);
+        const f32 seg_half = v3_len(v3_sub(p1, p0)) * 0.5f;
+        b.set_color((k & 1u) ? pal.tint : col_mul(pal.tint, 0.9f));
+        emit_box(b, v3_scale(v3_add(p0, p1), 0.5f), q,
+                 Vec3{seg_half, s.thickness, s.thickness}, mat);
+    }
+    b.set_color(pal.accent);
+    emit_box(b, gate_pt(f, 0.0f, 0.0f, rz), g.q, Vec3{rx * 0.35f, s.thickness, 0.04f}, mat);
+}
+
+// Lite glowing: мини-рама 19″ с LED-углами (эмиссия = яркий vertex color).
+void emit_gate_lite(WorldBuilder& b, const Gate& g, const GateClassSpec& s,
+                    MaterialId mat, const Palette& pal) {
+    const GateFrame f = gate_frame(g);
+    const Vec3 glow = col_mul(pal.accent, 1.6f);
+    const f32 hw = s.half_w, hh = s.half_h, th = s.thickness;
+    b.set_color(glow);
+    // Четыре стороны рамки.
+    emit_box(b, gate_pt(f, 0.0f, 0.0f, hh), g.q, Vec3{hw, th, th}, mat);
+    emit_box(b, gate_pt(f, 0.0f, 0.0f, -hh), g.q, Vec3{hw, th, th}, mat);
+    emit_box(b, gate_pt(f, -hw, 0.0f, 0.0f), g.q, Vec3{th, th, hh}, mat);
+    emit_box(b, gate_pt(f, hw, 0.0f, 0.0f), g.q, Vec3{th, th, hh}, mat);
+    // Угловые LED-блоки.
+    for (u32 k = 0; k < 4; ++k) {
+        const f32 sx = (k & 1u) ? 1.0f : -1.0f;
+        const f32 sz = (k & 2u) ? 1.0f : -1.0f;
+        b.set_color(k & 1u ? glow : pal.tint);
+        emit_box(b, gate_pt(f, sx * hw, 0.0f, sz * hh), g.q,
+                 Vec3{th * 2.2f, th * 2.2f, th * 2.2f}, mat);
+    }
+    // Тонкие стойки до земли.
+    for (u32 side = 0; side < 2; ++side) {
+        const f32 sgn = side ? 1.0f : -1.0f;
+        const Vec3 base = gate_pt(f, sgn * hw, 0.0f, -hh);
+        const f32 ground = world_height_at(base.x, base.y);
+        const f32 z0 = ground - 0.10f;
+        const f32 hz = (base.z - z0) * 0.5f;
+        if (hz <= 0.05f) continue;
+        b.set_color(col_mul(pal.tint, 0.8f));
+        emit_box(b, Vec3{base.x, base.y, z0 + hz}, g.q, Vec3{th, th, hz}, mat);
+    }
+}
+
+// Flags/slalom: две мачты с полотнищами, проём не ограничен (маска plane).
+// Порядок эмиссии: сначала обе мачты (один материал), потом оба полотнища:
+// секции builder'а не дробятся переключением материала.
+void emit_gate_flags(WorldBuilder& b, const Gate& g, const GateClassSpec& s,
+                     MaterialId mat, const Palette& pal, u32 variant) {
+    const GateFrame f = gate_frame(g);
+    const f32 top = g.p.z + s.half_h;
+    for (u32 side = 0; side < 2; ++side) {
+        const f32 sgn = side ? 1.0f : -1.0f;
+        const Vec3 base = gate_pt(f, sgn * s.half_w, 0.0f, 0.0f);
+        const f32 ground = world_height_at(base.x, base.y);
+        const f32 hz = (top - ground) * 0.5f;
+        if (hz <= 0.1f) continue;
+        b.set_color(pal.wood);
+        emit_box(b, Vec3{base.x, base.y, ground + hz}, g.q, Vec3{0.06f, 0.06f, hz}, mat);
+    }
+    const Vec3 ex = q_rotate(g.q, Vec3{1.0f, 0.0f, 0.0f});
+    for (u32 side = 0; side < 2; ++side) {
+        const f32 sgn = side ? 1.0f : -1.0f;
+        const Vec3 top_p = gate_pt(f, sgn * s.half_w, 0.0f, s.half_h);
+        const Vec3 p1 = v3_add(top_p, v3_scale(ex, -sgn * 0.7f));
+        const Vec3 p2 = v3_add(p1, Vec3{0.0f, 0.0f, -0.45f});
+        const Vec3 p3 = v3_add(top_p, Vec3{0.0f, 0.0f, -0.45f});
+        b.set_color((side ^ (variant & 1u)) ? pal.accent : col_mul(pal.accent, 0.8f));
+        b.push_quad(top_p, p1, p2, p3, WORLD_MAT_GATE_FLAG);
+        b.push_quad(p3, p2, p1, top_p, WORLD_MAT_GATE_FLAG);
+    }
+}
+
+// Ladder/tower/double: три проёма square в одной раме (маска multi-rect).
+void emit_gate_ladder(WorldBuilder& b, const Gate& g, const GateClassSpec& s,
+                      MaterialId mat, const Palette& pal, u32 variant) {
+    const GateFrame f = gate_frame(g);
+    const f32 step = 2.0f * s.half_h + 0.25f;
+    const f32 top = g.p.z + 2.0f * step - s.half_h;   // верх последней перекладины
+    emit_gate_posts(b, g, f, s.half_w, top, s.thickness, mat, pal, false);
+    for (u32 k = 0; k < 4; ++k) {
+        const f32 z = g.p.z - step - s.half_h + static_cast<f32>(k) * step;
+        b.set_color((k & 1u) ? pal.accent : pal.tint);
+        emit_box(b, gate_pt(f, 0.0f, 0.0f, z), g.q,
+                 Vec3{s.half_w, s.thickness, s.thickness}, mat);
+    }
+    b.set_color(col_mul(pal.tint, 0.85f));
+    emit_beam(b, gate_pt(f, -s.half_w, 0.0f, g.p.z - step),
+              gate_pt(f, s.half_w, 0.0f, g.p.z + step), 0.03f, 0.03f, mat);
+    (void)variant;
+}
+
+// Диспетчер v2: класс из старших битов type.
+void emit_gate_v2(WorldBuilder& b, const Gate& g, const GateClassSpec& s,
+                  MaterialId mat, const Palette& pal, bool finish) {
+    const u32 variant = gate_type_variant(g.type);
+    switch (gate_type_class(g.type)) {
+        case GATE_CLASS_HEX:
+            emit_gate_ring_v2(b, g, s.half_w * 1.1547005f, s.half_h * 1.1547005f,
+                              s.thickness, 6, mat, pal, variant);
+            break;
+        case GATE_CLASS_RING:
+            emit_gate_ring_v2(b, g, s.half_w, s.half_h, s.thickness, 10, mat, pal, variant);
+            break;
+        case GATE_CLASS_ARCH:
+            emit_gate_arch_v2(b, g, s, mat, pal);
+            break;
+        case GATE_CLASS_LITE:
+            emit_gate_lite(b, g, s, mat, pal);
+            break;
+        case GATE_CLASS_FLAGS:
+            emit_gate_flags(b, g, s, mat, pal, variant);
+            break;
+        case GATE_CLASS_LADDER:
+            emit_gate_ladder(b, g, s, mat, pal, variant);
+            break;
+        case GATE_CLASS_CHECK:
+            // Невидимый чекпоинт: только хит-зона, геометрии нет.
+            break;
+        case GATE_CLASS_DIVE: {
+            Gate gt = g;
+            gt.q = q_mul(g.q, det_axis_angle(Vec3{1.0f, 0.0f, 0.0f}, -0.52f));  // −30°
+            emit_gate_rect_v2(b, gt, s, mat, pal, false, false, variant);
+        } break;
+        case GATE_CLASS_LAUNCH: {
+            Gate gt = g;
+            gt.q = q_mul(g.q, det_axis_angle(Vec3{1.0f, 0.0f, 0.0f}, 1.05f));   // +60°
+            emit_gate_rect_v2(b, gt, s, mat, pal, false, false, variant);
+        } break;
+        case GATE_CLASS_START:
+            emit_gate_rect_v2(b, g, s, mat, pal, true, true, variant);
+            break;
+        case GATE_CLASS_CHAMP:
+            emit_gate_rect_v2(b, g, s, mat, pal, false, true, variant);
+            break;
+        case GATE_CLASS_MICRO:
+            emit_gate_rect_v2(b, g, s, mat, pal, false, true, variant);
+            break;
+        default:
+            emit_gate_rect_v2(b, g, s, mat, pal, finish, false, variant);
+            break;
     }
 }
 
@@ -322,7 +605,6 @@ void emit_gate(WorldBuilder& b, const Gate& g, u32 arch, MaterialId mat, const P
 constexpr f32 STRUCT_GRID_STEP = 4.0f;   // шаг jittered grid, м
 constexpr f32 STRUCT_GRID_JITTER = 1.8f;
 constexpr u32 STRUCT_TRACK_SAMPLES = 192;
-constexpr u32 STRUCT_DART_ATTEMPTS = 8192;
 
 struct PlaceCtx {
     Vec3 pts[STRUCT_TRACK_SAMPLES];
@@ -381,17 +663,21 @@ u32 sector_at(const Track& t, f32 x, f32 y) {
 
 // Свободна ли зона проёма ворот: капсула радиуса R и глубины depth вдоль
 // нормали ворот. Гарантирует, что препятствия не заходят в проём.
-bool gate_clear(const Track& t, Vec3 p) {
+// r расширяет капсулу на габарит объекта (OBB-радиус в плане).
+bool gate_clear_r(const Track& t, Vec3 p, f32 r) {
     for (u32 i = 0; i < t.gate_count && i < GATE_COUNT; ++i) {
         const Vec3 d = v3_sub(p, t.gate[i].p);
         const Vec3 n = q_rotate(t.gate[i].q, Vec3{0.0f, 1.0f, 0.0f});
         const f32 along = v3_dot(d, n);
-        if (std::fabs(along) > STRUCT_GATE_CLEAR_DEPTH) continue;
+        if (std::fabs(along) > STRUCT_GATE_CLEAR_DEPTH + r) continue;
         const Vec3 radial = v3_sub(d, v3_scale(n, along));
-        if (v3_len2(radial) < STRUCT_GATE_CLEAR_R * STRUCT_GATE_CLEAR_R) return false;
+        const f32 rr = STRUCT_GATE_CLEAR_R + r;
+        if (v3_len2(radial) < rr * rr) return false;
     }
     return true;
 }
+
+bool gate_clear(const Track& t, Vec3 p) { return gate_clear_r(t, p, 0.0f); }
 
 f32 obs_radius(const Obstacle& o) {
     return std::sqrt(o.half.x * o.half.x + o.half.y * o.half.y);
@@ -469,14 +755,8 @@ bool near_obstacle(const Track& t, Vec3 p, f32 margin) {
     return false;
 }
 
-u32 pick_archetype(Rng32& rng, u32 sector) {
-    // Грамматика сектора: семейство из трёх архетипов + разброс.
-    const i32 base = static_cast<i32>(sector % SECTOR_COUNT) * 2;
-    const i32 k = rng.range_i(0, 2);
-    return static_cast<u32>((base + k) % static_cast<i32>(OBSTACLE_ARCHETYPES));
-}
-
-bool make_obstacle(u16 arch, Vec3 ground, Vec3 nearest, Rng32& rng, Obstacle& o) {
+bool make_obstacle(u16 arch, Vec3 ground, Vec3 nearest, Rng32& rng, Obstacle& o,
+                   f32 scale) {
     const f32 slope = world_slope_at(ground.x, ground.y);
     if (slope > 0.85f) return false;
 
@@ -557,6 +837,10 @@ bool make_obstacle(u16 arch, Vec3 ground, Vec3 nearest, Rng32& rng, Obstacle& o)
             o.p = Vec3{ground.x, ground.y, ground.z + h * 0.5f};
         } break;
     }
+    // Иерархия 1-3-9: масштаб модуля задаёт уровень (hero крупнее filler).
+    // Высота и полуразмеры масштабируются от земли, центр остаётся на грунте.
+    o.half = v3_scale(o.half, scale);
+    o.p.z = ground.z + (o.p.z - ground.z) * scale;
     return true;
 }
 
@@ -734,74 +1018,229 @@ Rng32 local_rng(u32 seed, u32 id) {
     return Rng32(world_mix_u32(seed ^ (id * 0x9E3779B9u + 0x85EBCA6Bu)));
 }
 
-// ── Размещение препятствий ────────────────────────────────────────────
-// Кандидат принимается, если: внутри арены, вне коридора трассы, вне зоны
-// проёма ворот, проходит по плотности сектора, садится на террейн и не
-// пересекается с уже поставленными (Poisson). Затем объект эмитится и
-// попадает в Track.obs.
-void try_place_obstacle(WorldBuilder& b, Rng32& rng, Track& track, const PlaceCtx& pc,
-                       f32 x, f32 y, f32 density_mul) {
-    if (track.obs_count >= OBSTACLE_COUNT) return;
-    const f32 arena = (track.arena_radius > 1.0f) ? track.arena_radius : 70.0f;
-    const f32 lim = arena + 6.0f;
-    if (x * x + y * y > lim * lim) return;
+// ── A3-33: движок правил размещения ───────────────────────────────────
+// Каждый объект появляется из правила с якорем и маской:
+//   якорь (zone/grid/bay/ridge/cluster) → уровень иерархии (hero/
+//   supporting/filler) → маска (коридор, проём ворот, стартовая зона,
+//   склон, Poisson/OBB). rng выбирает только вариант внутри правила;
+//   слоты обходятся в фиксированном порядке, локальный rng слота не
+//   зависит от отвергнутых кандидатов → один seed = один мир.
+// Журнал размещения: правило/якорь/уровень на каждый Obstacle.id
+// (публичный PropPlacement из structures.h).
+static PropPlacement g_place_log[OBSTACLE_COUNT];
+static PlacementStats g_pstats;
 
-    Vec3 nearest;
-    const f32 d_track = dist_to_track_xy(pc, x, y, &nearest);
-    if (d_track < STRUCT_TRACK_CLEAR) return;
+struct AnchorSlot {
+    Vec3 p;
+    f32 radius;
+    u8 kind;    // PropAnchor
+    u8 tier;    // PropTier
+    u8 sector;
+};
 
-    const u32 sec = sector_at(track, x, y);
-    const u32 density = (track.sector_count > 0 && sec < track.sector_count)
-                            ? track.sector[sec].density : 128u;
-    const f32 p_base = clampf(0.15f + static_cast<f32>(density) * (0.85f / 255.0f),
-                             0.0f, 1.0f);
-    const f32 band = (d_track < 16.0f) ? 1.0f : ((d_track < 28.0f) ? 0.7f : 0.35f);
-    if (rng.next_f32() > p_base * density_mul * band) return;
+constexpr u32 PLACE_CLUSTERS = 48;              // композиций вокруг трассы
+constexpr u32 PLACE_SLOTS_PER_CLUSTER = 13;     // 1 + 3 + 9 (максимум)
+constexpr u32 PLACE_ANCHOR_MAX = PLACE_CLUSTERS * PLACE_SLOTS_PER_CLUSTER + 8;
+constexpr u32 PLACE_CANDIDATES = 6;             // кандидатов на слот
+constexpr f32 PLACE_HERO_R = 9.0f;
+constexpr f32 PLACE_SUPPORT_R = 6.5f;
+constexpr f32 PLACE_FILLER_R = 4.0f;
 
-    const f32 ground = world_height_at(x, y);
-    if (!gate_clear(track, Vec3{x, y, ground})) return;
-
-    const u16 arch = static_cast<u16>(pick_archetype(rng, sec));
-    Obstacle o;
-    if (!make_obstacle(arch, Vec3{x, y, ground}, nearest, rng, o)) return;
-    if (!poisson_ok(track, o)) return;
-    if (b.capacity - b.count < obstacle_vert_cost(arch)) return;
-
-    o.id = static_cast<u16>(track.obs_count);
-    track.obs[track.obs_count++] = o;
-
-    const Palette pal = palette_at(sec);
-    Rng32 local = local_rng(track.seed, o.id);
-    emit_obstacle(b, o, local, pal);
+// Сектор задаёт вид якоря: открытая зона/сетка/ряды/хребет.
+u8 anchor_kind_for_sector(u32 sec) {
+    switch (sec % SECTOR_COUNT) {
+        case 0: return PROP_ANCHOR_ZONE;
+        case 1: return PROP_ANCHOR_GRID;
+        case 2: return PROP_ANCHOR_BAY;
+        default: return PROP_ANCHOR_RIDGE;
+    }
 }
 
+// Правило уровня → семейство архетипов (грамматика сектора, не голый rng).
+u16 rule_archetype(Rng32& local, u8 tier, u8 anchor, u32 sector) {
+    const u32 base = (sector * 2u + anchor) % OBSTACLE_ARCHETYPES;
+    switch (tier) {
+        case PROP_TIER_HERO: {
+            static const u16 hero[3] = {OBS_ARCH_TOWER, OBS_ARCH_ARCH, OBS_ARCH_COLUMN};
+            return hero[(base + local.range_i(0, 2)) % 3];
+        }
+        case PROP_TIER_SUPPORTING: {
+            static const u16 sup[4] = {OBS_ARCH_FRAME, OBS_ARCH_ARCH,
+                                       OBS_ARCH_COLUMN, OBS_ARCH_BARRIER};
+            return sup[(base + local.range_i(0, 3)) % 4];
+        }
+        default: {
+            static const u16 fill[4] = {OBS_ARCH_BLOCK, OBS_ARCH_CONE,
+                                        OBS_ARCH_SLAB, OBS_ARCH_BARRIER};
+            return fill[(base + local.range_i(0, 3)) % 4];
+        }
+    }
+}
+
+// Масштаб модуля по уровню иерархии (1-3-9): hero читается издалека.
+f32 tier_scale(u8 tier) {
+    switch (tier) {
+        case PROP_TIER_HERO:       return 1.7f;
+        case PROP_TIER_SUPPORTING: return 1.2f;
+        default:                   return 0.85f;
+    }
+}
+
+// Генерация якорных слотов: кластеры вдоль трассы, число filler'ов в
+// кластере пропорционально плотности сектора (маска плотности).
+u32 build_anchor_slots(const Track& track, AnchorSlot* slots) {
+    u32 n = 0;
+    for (u32 c = 0; c < PLACE_CLUSTERS; ++c) {
+        const f32 t = (static_cast<f32>(c) + 0.5f) / static_cast<f32>(PLACE_CLUSTERS);
+        Vec3 pos, tan;
+        if (!track_layout_at(t, pos, tan)) continue;
+        Vec3 right = v3_cross(tan, Vec3{0.0f, 0.0f, 1.0f});
+        right = v3_len2(right) > 1e-8f ? v3_norm(right) : Vec3{1.0f, 0.0f, 0.0f};
+        const u32 h = world_mix_u32(track.seed ^ (c * 0x9E3779B9u + 0x517CC1B7u));
+        const f32 side = (h & 1u) ? 1.0f : -1.0f;
+        const f32 off = 9.0f + static_cast<f32>(h >> 8 & 0xFFu) * (9.0f / 255.0f);
+        const Vec3 center = v3_add(pos, v3_scale(right, side * off));
+
+        const u32 sec = sector_at(track, center.x, center.y);
+        const u32 density = (track.sector_count > 0 && sec < track.sector_count)
+                                ? track.sector[sec].density : 128u;
+        const u8 kind = anchor_kind_for_sector(sec);
+        const u32 filler_n = 3u + (density * 6u) / 255u;   // 3..9
+
+        if (n + 4u + filler_n > PLACE_ANCHOR_MAX) break;
+        slots[n++] = AnchorSlot{center, PLACE_HERO_R, PROP_ANCHOR_CLUSTER,
+                                PROP_TIER_HERO, static_cast<u8>(sec)};
+        for (u32 k = 0; k < 3; ++k) {
+            slots[n++] = AnchorSlot{center, PLACE_SUPPORT_R,
+                                    (k == 0) ? kind : static_cast<u8>(PROP_ANCHOR_CLUSTER),
+                                    PROP_TIER_SUPPORTING, static_cast<u8>(sec)};
+        }
+        for (u32 k = 0; k < filler_n; ++k) {
+            slots[n++] = AnchorSlot{center, PLACE_FILLER_R,
+                                    (k & 1u) ? static_cast<u8>(PROP_ANCHOR_GRID) : kind,
+                                    PROP_TIER_FILLER, static_cast<u8>(sec)};
+        }
+    }
+    return n;
+}
+
+// Один слот: до PLACE_CANDIDATES позиций внутри радиуса якоря; первая,
+// прошедшая все маски, становится объектом.
+bool try_place_slot(WorldBuilder& b, Track& track, const PlaceCtx& pc,
+                    const AnchorSlot& slot, u32 slot_id) {
+    if (track.obs_count >= OBSTACLE_COUNT) return false;
+    const f32 arena = (track.arena_radius > 1.0f) ? track.arena_radius : 70.0f;
+    const f32 lim = arena + 6.0f;
+    Rng32 local(world_mix_u32(track.seed ^ (slot_id * 0x9E3779B9u + 0x85EBCA6Bu)));
+
+    // Hero-слоты пробуют больше кандидатов: композиция без hero читается хуже.
+    const u32 attempts = PLACE_CANDIDATES +
+                         (slot.tier == PROP_TIER_HERO ? 6u : 0u);
+    for (u32 attempt = 0; attempt < attempts; ++attempt) {
+        const f32 ang = local.range(0.0f, STRUCT_TWO_PI);
+        const f32 r = std::sqrt(local.next_f32()) * slot.radius;
+        f32 sa, ca;
+        det_sincos(ang, sa, ca);
+        const f32 x = slot.p.x + ca * r;
+        const f32 y = slot.p.y + sa * r;
+
+        // Маска арены и запретная зона стартовой площадки.
+        if (x * x + y * y > lim * lim) { ++g_pstats.rejected_arena; continue; }
+        const f32 dsx = x - track.spawn.x, dsy = y - track.spawn.y;
+        if (dsx * dsx + dsy * dsy < STRUCT_START_CLEAR_R * STRUCT_START_CLEAR_R) {
+            ++g_pstats.rejected_arena;
+            continue;
+        }
+
+        // Маска коридора трассы.
+        Vec3 nearest;
+        f32 d_track = dist_to_track_xy(pc, x, y, &nearest);
+        if (d_track < STRUCT_TRACK_CLEAR) { ++g_pstats.rejected_corridor; continue; }
+
+        // Маска проёма/подхода ворот.
+        const f32 ground = world_height_at(x, y);
+        if (!gate_clear(track, Vec3{x, y, ground})) { ++g_pstats.rejected_gate; continue; }
+
+        // Правило уровня → архетип; посадка на террейн и склон внутри.
+        const u16 arch = rule_archetype(local, slot.tier, slot.kind, slot.sector);
+        Obstacle o;
+        if (!make_obstacle(arch, Vec3{x, y, ground}, nearest, local, o,
+                           tier_scale(slot.tier))) {
+            ++g_pstats.rejected_slope;
+            continue;
+        }
+        // Уточнённый коридор: габарит объекта тоже не заходит в коридор.
+        d_track = dist_to_track_xy(pc, o.p.x, o.p.y, nullptr);
+        if (d_track - obs_radius(o) < STRUCT_TRACK_CLEAR) {
+            ++g_pstats.rejected_corridor;
+            continue;
+        }
+        // Уточнённый проём ворот: капсула расширена габаритом объекта.
+        if (!gate_clear_r(track, o.p, obs_radius(o))) {
+            ++g_pstats.rejected_gate;
+            continue;
+        }
+        if (!poisson_ok(track, o)) { ++g_pstats.rejected_poisson; continue; }
+        if (b.capacity - b.count < obstacle_vert_cost(arch)) {
+            ++g_pstats.rejected_budget;
+            continue;
+        }
+
+        o.id = static_cast<u16>(track.obs_count);
+        track.obs[track.obs_count++] = o;
+        g_place_log[o.id] = PropPlacement{static_cast<u8>(slot.tier + 1u), slot.kind, slot.tier};
+        ++g_pstats.placed_tier[slot.tier];
+        ++g_pstats.placed_anchor[slot.kind];
+        g_pstats.hash = world_mix_u32(g_pstats.hash ^
+            (static_cast<u32>(o.type) + 0x100u * (slot.kind + 4u * slot.tier)));
+
+        const Palette pal = palette_at(slot.sector);
+        Rng32 visual = local_rng(track.seed, o.id);
+        emit_obstacle(b, o, visual, pal);
+        return true;
+    }
+    return false;
+}
+
+// Размещение препятствий: иерархия hero → supporting → filler по якорям,
+// затем детерминированный добор сеткой (та же маска, низший приоритет),
+// чтобы бюджет Track был заполнен полностью.
 void place_obstacles(WorldBuilder& b, Rng32& rng, Track& track) {
+    g_pstats = PlacementStats{};
+    g_pstats.hash = 2166136261u;
+    for (u32 i = 0; i < OBSTACLE_COUNT; ++i) g_place_log[i] = PropPlacement{0, 0, 0};
+
     PlaceCtx pc;
     track_points_init(pc);
 
+    static AnchorSlot slots[PLACE_ANCHOR_MAX];
+    const u32 n = build_anchor_slots(track, slots);
+    g_pstats.anchors = n;
+    g_pstats.clusters = PLACE_CLUSTERS;
+
+    for (u32 tier = 0; tier < PROP_TIER_COUNT && track.obs_count < OBSTACLE_COUNT; ++tier) {
+        for (u32 i = 0; i < n && track.obs_count < OBSTACLE_COUNT; ++i) {
+            if (slots[i].tier != tier) continue;
+            try_place_slot(b, track, pc, slots[i], i);
+        }
+    }
+
+    // Добор: jittered grid по арене, но всё ещё правило filler + якорь grid.
     const f32 arena = (track.arena_radius > 1.0f) ? track.arena_radius : 70.0f;
     const f32 lim = arena + 6.0f;
     const u32 cells = static_cast<u32>((2.0f * lim) / STRUCT_GRID_STEP) + 1;
-
-    // Проход 1: jittered grid — равномерная основа, плотность по секторам.
+    u32 slot_id = PLACE_ANCHOR_MAX;
     for (u32 gj = 0; gj < cells && track.obs_count < OBSTACLE_COUNT; ++gj) {
         for (u32 gi = 0; gi < cells && track.obs_count < OBSTACLE_COUNT; ++gi) {
             const f32 x = -lim + (static_cast<f32>(gi) + 0.5f) * STRUCT_GRID_STEP +
                           rng.range(-STRUCT_GRID_JITTER, STRUCT_GRID_JITTER);
             const f32 y = -lim + (static_cast<f32>(gj) + 0.5f) * STRUCT_GRID_STEP +
                           rng.range(-STRUCT_GRID_JITTER, STRUCT_GRID_JITTER);
-            try_place_obstacle(b, rng, track, pc, x, y, 1.0f);
+            const u32 sec = sector_at(track, x, y);
+            AnchorSlot s = {Vec3{x, y, 0.0f}, 0.0f, PROP_ANCHOR_GRID,
+                            PROP_TIER_FILLER, static_cast<u8>(sec)};
+            try_place_slot(b, track, pc, s, slot_id++);
         }
-    }
-
-    // Проход 2: добор дротиками до OBSTACLE_COUNT (если бюджеты позволяют).
-    for (u32 attempt = 0; attempt < STRUCT_DART_ATTEMPTS &&
-                         track.obs_count < OBSTACLE_COUNT; ++attempt) {
-        const f32 a = rng.range(0.0f, STRUCT_TWO_PI);
-        const f32 r = std::sqrt(rng.next_f32()) * lim;
-        f32 sa, ca;
-        det_sincos(a, sa, ca);
-        try_place_obstacle(b, rng, track, pc, ca * r, sa * r, 0.85f);
     }
 }
 
@@ -826,7 +1265,22 @@ struct DecorItem {
     u16 shape;     // DecorShape
     u16 palette;   // сектор
     u16 aux;       // сторона/вариант
+    u8 rule;       // DecorRule: какое правило породило объект
+    u8 anchor;     // PropAnchor якоря
     f32 a, b;      // параметры формы
+};
+
+// Правила слоя [4]: каждый объект появляется из правила с якорем, а не из
+// равномерного шума (§6.7.5, «без случайного скаттера»).
+enum DecorRule : u8 {
+    DECOR_RULE_TRACK_MARKER = 0,   // столбики вдоль трассы
+    DECOR_RULE_GATE_FLAG,         // флаг на стойке ворот
+    DECOR_RULE_CORNER_CHEVRON,     // шеврон на внешней стороне поворота
+    DECOR_RULE_START_FARM,         // стартовая ферма с огнями
+    DECOR_RULE_START_STRIPE,       // шахматная линия старта
+    DECOR_RULE_BUSH_CLUSTER,       // кусты у трассы
+    DECOR_RULE_WOOD_POST,         // деревянные стойки
+    DECOR_RULE_COUNT
 };
 
 u32 decor_vert_cost(u16 shape) {
@@ -868,7 +1322,7 @@ void collect_decorations(DecorItem* items, u32& n, u32* per_sector, Rng32& rng,
         DecorItem it;
         it.p = Vec3{p.x, p.y, world_height_at(p.x, p.y)};
         it.q = yaw_quat(det_atan2(tan.y, tan.x));
-        it.kind = 2; it.shape = DECOR_SHAPE_PYLON; it.palette = static_cast<u16>(sec);
+        it.kind = 2; it.shape = DECOR_SHAPE_PYLON; it.rule = DECOR_RULE_TRACK_MARKER; it.anchor = PROP_ANCHOR_GRID; it.palette = static_cast<u16>(sec);
         it.aux = 0; it.a = rng.range(0.0f, 1.0f); it.b = 0.0f;
         decor_push(items, n, per_sector, sec, it);
     }
@@ -886,7 +1340,7 @@ void collect_decorations(DecorItem* items, u32& n, u32* per_sector, Rng32& rng,
         DecorItem it;
         it.p = Vec3{base.x, base.y, ground};
         it.q = g.q;
-        it.kind = 2; it.shape = DECOR_SHAPE_FLAG; it.palette = static_cast<u16>(sec);
+        it.kind = 2; it.shape = DECOR_SHAPE_FLAG; it.rule = DECOR_RULE_GATE_FLAG; it.anchor = PROP_ANCHOR_CLUSTER; it.palette = static_cast<u16>(sec);
         it.aux = 0; it.a = top - ground; it.b = 0.0f;
         decor_push(items, n, per_sector, sec, it);
     }
@@ -915,7 +1369,7 @@ void collect_decorations(DecorItem* items, u32& n, u32* per_sector, Rng32& rng,
         DecorItem it;
         it.p = Vec3{p.x, p.y, world_height_at(p.x, p.y)};
         it.q = yaw_quat(det_atan2(-t0.y, -t0.x));   // лицом к налетающему
-        it.kind = 2; it.shape = DECOR_SHAPE_CHEVRON; it.palette = static_cast<u16>(sec);
+        it.kind = 2; it.shape = DECOR_SHAPE_CHEVRON; it.rule = DECOR_RULE_CORNER_CHEVRON; it.anchor = PROP_ANCHOR_ZONE; it.palette = static_cast<u16>(sec);
         it.aux = 0; it.a = side; it.b = 0.0f;
         if (decor_push(items, n, per_sector, sec, it)) ++chevrons;
     }
@@ -928,7 +1382,7 @@ void collect_decorations(DecorItem* items, u32& n, u32* per_sector, Rng32& rng,
             DecorItem it;
             it.p = Vec3{sp.x, sp.y, world_height_at(sp.x, sp.y)};
             it.q = yaw_quat(det_atan2(stan.y, stan.x));
-            it.kind = 2; it.shape = DECOR_SHAPE_START; it.palette = static_cast<u16>(sec);
+            it.kind = 2; it.shape = DECOR_SHAPE_START; it.rule = DECOR_RULE_START_FARM; it.anchor = PROP_ANCHOR_CLUSTER; it.palette = static_cast<u16>(sec);
             it.aux = 0; it.a = 0.0f; it.b = 0.0f;
             decor_push(items, n, per_sector, sec, it);
         }
@@ -938,7 +1392,7 @@ void collect_decorations(DecorItem* items, u32& n, u32* per_sector, Rng32& rng,
             DecorItem it;
             it.p = Vec3{lp.x, lp.y, world_height_at(lp.x, lp.y)};
             it.q = yaw_quat(det_atan2(ltan.y, ltan.x));
-            it.kind = 2; it.shape = DECOR_SHAPE_STRIPE; it.palette = static_cast<u16>(sec);
+            it.kind = 2; it.shape = DECOR_SHAPE_STRIPE; it.rule = DECOR_RULE_START_STRIPE; it.anchor = PROP_ANCHOR_ZONE; it.palette = static_cast<u16>(sec);
             it.aux = 0; it.a = 0.0f; it.b = 0.0f;
             decor_push(items, n, per_sector, sec, it);
         }
@@ -958,7 +1412,7 @@ void collect_decorations(DecorItem* items, u32& n, u32* per_sector, Rng32& rng,
         DecorItem it;
         it.p = Vec3{p.x, p.y, world_height_at(p.x, p.y)};
         it.q = yaw_quat(rng.range(0.0f, STRUCT_TWO_PI));
-        it.kind = 0; it.shape = DECOR_SHAPE_BUSH; it.palette = static_cast<u16>(sec);
+        it.kind = 0; it.shape = DECOR_SHAPE_BUSH; it.rule = DECOR_RULE_BUSH_CLUSTER; it.anchor = PROP_ANCHOR_RIDGE; it.palette = static_cast<u16>(sec);
         it.aux = 0; it.a = rng.range(0.7f, 1.3f); it.b = rng.range(-0.1f, 0.1f);
         decor_push(items, n, per_sector, sec, it);
     }
@@ -976,7 +1430,7 @@ void collect_decorations(DecorItem* items, u32& n, u32* per_sector, Rng32& rng,
         DecorItem it;
         it.p = Vec3{p.x, p.y, world_height_at(p.x, p.y)};
         it.q = yaw_quat(det_atan2(tan.y, tan.x));
-        it.kind = 1; it.shape = DECOR_SHAPE_POST; it.palette = static_cast<u16>(sec);
+        it.kind = 1; it.shape = DECOR_SHAPE_POST; it.rule = DECOR_RULE_WOOD_POST; it.anchor = PROP_ANCHOR_BAY; it.palette = static_cast<u16>(sec);
         it.aux = 0; it.a = rng.range(1.0f, 1.6f); it.b = 0.0f;
         decor_push(items, n, per_sector, sec, it);
     }
@@ -1111,14 +1565,138 @@ u32 hash_vec3(u32 h, Vec3 p) {
 } // namespace
 
 // ── Публичный контракт ───────────────────────────────────────────────
-GateSpec gate_archetype_spec(u16 archetype) {
-    switch (archetype & 3u) {
-        case GATE_ARCH_SQUARE: return GateSpec{2.6f, 2.2f, 0.10f};
-        case GATE_ARCH_HEX:    return GateSpec{3.0f, 3.0f, 0.11f};
-        case GATE_ARCH_RING:   return GateSpec{3.0f, 3.0f, 0.11f};
-        default:               return GateSpec{2.8f, 2.8f, 0.13f};
+// ── A3-32: кодирование таксономии v2 в Gate.type ──────────────────────
+u16 gate_type_encode(u16 arch, u16 gate_class, u16 variant) {
+    return static_cast<u16>((arch & GATE_TYPE_ARCH_MASK) |
+                           ((gate_class << GATE_TYPE_CLASS_SHIFT) & GATE_TYPE_CLASS_MASK) |
+                           ((variant << GATE_TYPE_VARIANT_SHIFT) & GATE_TYPE_VARIANT_MASK));
+}
+u16 gate_type_arch(u16 type) { return type & GATE_TYPE_ARCH_MASK; }
+u16 gate_type_class(u16 type) {
+    return static_cast<u16>((type & GATE_TYPE_CLASS_MASK) >> GATE_TYPE_CLASS_SHIFT);
+}
+u16 gate_type_variant(u16 type) {
+    return static_cast<u16>((type & GATE_TYPE_VARIANT_MASK) >> GATE_TYPE_VARIANT_SHIFT);
+}
+
+const char* gate_class_name(u16 type) {
+    switch (gate_type_class(type)) {
+        case GATE_CLASS_AUTO:   return "auto";
+        case GATE_CLASS_SQUARE: return "square";
+        case GATE_CLASS_CHAMP:  return "champ";
+        case GATE_CLASS_HEX:    return "hex";
+        case GATE_CLASS_RING:   return "ring";
+        case GATE_CLASS_ARCH:   return "arch";
+        case GATE_CLASS_LITE:   return "lite";
+        case GATE_CLASS_MICRO:  return "micro";
+        case GATE_CLASS_DIVE:   return "dive";
+        case GATE_CLASS_LAUNCH: return "launch";
+        case GATE_CLASS_FLAGS:  return "flags";
+        case GATE_CLASS_START:  return "start";
+        case GATE_CLASS_LADDER: return "ladder";
+        case GATE_CLASS_CHECK:  return "check";
+        default:                return "?";
     }
 }
+
+// Размеры классов: ресерч A7-11 §7.1 (MultiGP 5×5 ft, champ 7×6 ft,
+// whoop 19×19 in, micro 40×48 in, ring 2.0–2.5 м, start 3.0×2.4 м).
+GateClassSpec gate_class_spec(u16 type) {
+    switch (gate_type_class(type)) {
+        case GATE_CLASS_SQUARE:
+            return GateClassSpec{0.76f, 0.76f, 0.055f, GATE_MASK_RECT,
+                                 GATE_ARCH_SQUARE, WORLD_MAT_GATE, 0, 1};
+        case GATE_CLASS_CHAMP:
+            return GateClassSpec{1.065f, 0.915f, 0.070f, GATE_MASK_RECT,
+                                 GATE_ARCH_SQUARE, WORLD_MAT_GATE, 0, 1};
+        case GATE_CLASS_HEX:
+            return GateClassSpec{2.0f, 2.0f, 0.070f, GATE_MASK_HEX,
+                                 GATE_ARCH_HEX, WORLD_MAT_GATE, 0, 1};
+        case GATE_CLASS_RING:
+            return GateClassSpec{1.125f, 1.125f, 0.070f, GATE_MASK_ELLIPSE,
+                                 GATE_ARCH_RING, WORLD_MAT_GATE, 0, 1};
+        case GATE_CLASS_ARCH:
+            return GateClassSpec{0.535f, 0.30f, 0.045f, GATE_MASK_RECT,
+                                 GATE_ARCH_ARCH, WORLD_MAT_GATE, 0, 1};
+        case GATE_CLASS_LITE:
+            return GateClassSpec{0.24f, 0.24f, 0.030f, GATE_MASK_RECT,
+                                 GATE_ARCH_SQUARE, WORLD_MAT_MARKER, 1, 1};
+        case GATE_CLASS_MICRO:
+            return GateClassSpec{0.51f, 0.61f, 0.045f, GATE_MASK_RECT,
+                                 GATE_ARCH_SQUARE, WORLD_MAT_GATE, 0, 1};
+        case GATE_CLASS_DIVE:
+            return GateClassSpec{0.76f, 0.76f, 0.055f, GATE_MASK_RECT,
+                                 GATE_ARCH_SQUARE, WORLD_MAT_GATE, 0, 1};
+        case GATE_CLASS_LAUNCH:
+            return GateClassSpec{0.76f, 0.76f, 0.060f, GATE_MASK_RECT,
+                                 GATE_ARCH_SQUARE, WORLD_MAT_METAL, 1, 1};
+        case GATE_CLASS_FLAGS:
+            return GateClassSpec{1.20f, 1.00f, 0.035f, GATE_MASK_PLANE,
+                                 GATE_ARCH_ARCH, WORLD_MAT_WOOD, 0, 0};
+        case GATE_CLASS_START:
+            return GateClassSpec{1.50f, 1.20f, 0.090f, GATE_MASK_RECT,
+                                 GATE_ARCH_SQUARE, WORLD_MAT_GATE, 1, 1};
+        case GATE_CLASS_LADDER:
+            return GateClassSpec{0.76f, 0.76f, 0.055f, GATE_MASK_MULTI_RECT,
+                                 GATE_ARCH_SQUARE, WORLD_MAT_METAL, 0, 1};
+        case GATE_CLASS_CHECK:
+            return GateClassSpec{0.76f, 0.76f, 0.020f, GATE_MASK_PLANE,
+                                 GATE_ARCH_SQUARE, WORLD_MAT_MARKER, 0, 0};
+        default: {
+            // AUTO: легаси-архетипы 0..3 (§2.6) без изменений.
+            const u16 arch = gate_type_arch(type);
+            switch (arch) {
+                case GATE_ARCH_SQUARE:
+                    return GateClassSpec{2.6f, 2.2f, 0.10f, GATE_MASK_RECT,
+                                         GATE_ARCH_SQUARE, WORLD_MAT_GATE, 0, 1};
+                case GATE_ARCH_HEX:
+                    return GateClassSpec{3.0f, 3.0f, 0.11f, GATE_MASK_HEX,
+                                         GATE_ARCH_HEX, WORLD_MAT_METAL, 0, 1};
+                case GATE_ARCH_RING:
+                    return GateClassSpec{3.0f, 3.0f, 0.11f, GATE_MASK_ELLIPSE,
+                                         GATE_ARCH_RING, WORLD_MAT_TUNNEL, 0, 1};
+                default:
+                    return GateClassSpec{2.8f, 2.8f, 0.13f, GATE_MASK_RECT,
+                                         GATE_ARCH_ARCH, WORLD_MAT_GATE_FLAG, 0, 1};
+            }
+        }
+    }
+}
+
+GateSpec gate_archetype_spec(u16 type) {
+    const GateClassSpec s = gate_class_spec(type);
+    return GateSpec{s.half_w, s.half_h, s.thickness};
+}
+
+const char* prop_anchor_name(u8 anchor) {
+    switch (anchor) {
+        case PROP_ANCHOR_ZONE:    return "zone";
+        case PROP_ANCHOR_GRID:    return "grid";
+        case PROP_ANCHOR_BAY:     return "bay";
+        case PROP_ANCHOR_RIDGE:   return "ridge";
+        case PROP_ANCHOR_CLUSTER: return "cluster";
+        default:                 return "?";
+    }
+}
+
+const char* prop_tier_name(u8 tier) {
+    switch (tier) {
+        case PROP_TIER_HERO:       return "hero";
+        case PROP_TIER_SUPPORTING: return "supporting";
+        case PROP_TIER_FILLER:     return "filler";
+        default:                  return "?";
+    }
+}
+
+const PlacementStats& structures_placement_stats() { return g_pstats; }
+
+const PropPlacement* structures_placement_log(u32& count) {
+    count = g_pstats.placed_tier[PROP_TIER_HERO] +
+            g_pstats.placed_tier[PROP_TIER_SUPPORTING] +
+            g_pstats.placed_tier[PROP_TIER_FILLER];
+    return g_place_log;
+}
+
 
 u32 structures_hash_obs(const Track& track) {
     u32 h = 2166136261u;
@@ -1152,21 +1730,82 @@ u32 structures_hash_verts(const WorldBuilder& builder) {
 // ── Слой [3]: ворота + препятствия ────────────────────────────────────
 void world_gen_structures(WorldBuilder& b, Rng32& rng, Track& track) {
     track.obs_count = 0;
-    if (track.gate_count > 0) track.gate[0].flags |= GATE_FLAG_START_FINISH;
 
-    // [3a] Ворота: внешний цикл по архетипам группирует материал в секции.
-    for (u32 arch = 0; arch < GATE_ARCHETYPES; ++arch) {
-        const MaterialId mat = world_gate_material(arch);
+    // [3a] Таксономия v2 (A3-32): класс и вариант кодируются в старшие
+    // биты Gate.type, младшие (arch) сохраняются для scene/lap/world_bake.
+    // Семейство класса задаёт сектор, вариант внутри семейства — hash.
+    for (u32 i = 0; i < track.gate_count && i < GATE_COUNT; ++i) {
+        Gate& g = track.gate[i];
+        const u16 arch = gate_type_arch(g.type);
+        const u32 sec = sector_at(track, g.p.x, g.p.y);
+        const u32 h = world_mix_u32(track.seed ^ (i * 0x9E3779B9u + 0x632BE59Bu));
+        u16 cls = GATE_CLASS_SQUARE;
+        switch (sec % SECTOR_COUNT) {
+            case 0: {
+                static const u16 fam[4] = {GATE_CLASS_SQUARE, GATE_CLASS_CHAMP,
+                                           GATE_CLASS_MICRO, GATE_CLASS_SQUARE};
+                cls = fam[(i + h) & 3u];
+            } break;
+            case 1: {
+                static const u16 fam[4] = {GATE_CLASS_HEX, GATE_CLASS_RING,
+                                           GATE_CLASS_SQUARE, GATE_CLASS_DIVE};
+                cls = fam[(i + h) & 3u];
+            } break;
+            case 2: {
+                static const u16 fam[4] = {GATE_CLASS_LITE, GATE_CLASS_MICRO,
+                                           GATE_CLASS_ARCH, GATE_CLASS_SQUARE};
+                cls = fam[(i + h) & 3u];
+            } break;
+            default: {
+                static const u16 fam[4] = {GATE_CLASS_DIVE, GATE_CLASS_LAUNCH,
+                                           GATE_CLASS_ARCH, GATE_CLASS_RING};
+                cls = fam[(i + h) & 3u];
+            } break;
+        }
+        // Редкие слоты каталога: старт, флаги, составные ворота, чекпоинт.
+        if (i == 0) cls = GATE_CLASS_START;
+        else if (i % 37u == 12u) cls = GATE_CLASS_LADDER;
+        else if (i % 53u == 20u) cls = GATE_CLASS_CHECK;
+        else if (i % 19u == 7u) cls = GATE_CLASS_FLAGS;
+        g.type = gate_type_encode(arch, cls, static_cast<u16>(h & 0xFFu));
+        g.flags = 0;
+        if (i == 0) g.flags |= GATE_FLAG_START_FINISH;
+        if (gate_class_spec(g.type).emissive) g.flags |= GATE_FLAG_EMISSIVE;
+    }
+
+    // [3b] Эмиссия ворот: внешний цикл по классам группирует материалы в
+    // секции (draw calls), внутри порядок ворот сохранён.
+    for (u32 cls = 1; cls < GATE_CLASS_COUNT; ++cls) {
         for (u32 i = 0; i < track.gate_count && i < GATE_COUNT; ++i) {
-            if ((track.gate[i].type & 3u) != arch) continue;
-            if (b.capacity - b.count < 512u) continue;   // худший архетип + запас
+            const Gate& g = track.gate[i];
+            if (gate_type_class(g.type) != cls) continue;
+            if (b.capacity - b.count < 900u) continue;   // худший класс + запас
+            const GateClassSpec spec = gate_class_spec(g.type);
+            const u32 sec = sector_at(track, g.p.x, g.p.y);
+            const Palette pal = palette_at(sec);
+            emit_gate_v2(b, g, spec, static_cast<MaterialId>(spec.material), pal, i == 0);
+        }
+    }
+    // Легаси-совместимость: type без class-битов (внешние Track).
+    for (u32 arch = 0; arch < GATE_ARCHETYPES; ++arch) {
+        for (u32 i = 0; i < track.gate_count && i < GATE_COUNT; ++i) {
+            const Gate& g = track.gate[i];
+            if (gate_type_class(g.type) != GATE_CLASS_AUTO) continue;
+            if (gate_type_arch(g.type) != arch) continue;
+            if (b.capacity - b.count < 512u) continue;
             const Palette pal = palette_at(arch);
-            emit_gate(b, track.gate[i], arch, mat, pal, i == 0);
+            emit_gate_legacy(b, g, arch, world_gate_material(arch), pal, i == 0);
         }
     }
 
-    // [3b] Препятствия вокруг коридора: размещение заполняет Track.obs.
+    // [3c] Препятствия вокруг коридора: движок правил заполняет Track.obs.
     place_obstacles(b, rng, track);
+
+    // Диагностика таксономии для отчёта/тестов (A3-32).
+    for (u32 i = 0; i < track.gate_count && i < GATE_COUNT; ++i) {
+        const u16 cls = gate_type_class(track.gate[i].type);
+        if (cls < GATE_CLASS_COUNT) ++g_pstats.gate_classes[cls];
+    }
 }
 
 // ── Слой [4]: декорации ──────────────────────────────────────────────
