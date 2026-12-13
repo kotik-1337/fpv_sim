@@ -24,6 +24,7 @@ static int failures = 0;
 static void build_ground(CollisionWorld& w) {
     // Как track_collision(): два треугольника на z=0.
     const f32 R = 75.0f;
+    w.clear();
     w.add_triangle({-R,-R,0}, { R,-R,0}, { R, R,0}, 0);
     w.add_triangle({-R,-R,0}, { R, R,0}, {-R, R,0}, 0);
     w.build();

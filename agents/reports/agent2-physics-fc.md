@@ -168,4 +168,5 @@ test_ground_penetration: PASS
 (включая `test_ground_penetration`, регрессии `test_bounce`, `test_dynamic`,
 `test_integration`, `test_physics`, `test_collision`). WASM не трогал (задача не касается web/wasm).
 
-**PR:** см. ветку `agent/agent2-physics-fc/A2-11-collision-penetration`; мерж в `main` — решение оркестратора.
+**PR:** [#9](https://github.com/kotik-1337/fpv_sim/pull/9) — `A2-11: physics: fix ground penetration flicker`.
+Ветка: `agent/agent2-physics-fc/A2-11-collision-penetration`. Мерж в `main` — решение оркестратора.
