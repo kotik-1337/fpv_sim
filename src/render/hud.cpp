@@ -1,5 +1,7 @@
 #include "render/hud.h"
 #include "render/gfx.h"
+#include "render/dynres.h"
+#include "world/lap.h"
 #include "ui/ui.h"
 #include "core/constants.h"
 #include "core/math.h"
@@ -233,6 +235,23 @@ void hud_draw(const BodyState& s, const StickSample& in, bool armed) {
     text(6, 90, buf, 160,220,255);
     text(6, 102, armed ? "MODE2 ARMED SPACE DISARM F4 TUNE" : "MODE2 DISARMED SPACE ARM F4 TUNE",
          armed ? (u8)120 : (u8)255, armed ? (u8)230 : (u8)120, (u8)200);
+
+    // A3-06: таймер круга. Шрифт HUD только заглавный, поэтому "S" вместо "s".
+    const LapInfo lap = lap_info();
+    if (lap.enabled) {
+        if (lap.has_best)
+            std::snprintf(buf, sizeof(buf), "LAP %5.1f S  BEST %5.1f S", lap.current_s, lap.best_s);
+        else
+            std::snprintf(buf, sizeof(buf), "LAP %5.1f S  BEST --.- S", lap.current_s);
+        text(300, 6, buf, 255, 220, 120);
+    }
+
+    // A3-03: фактический масштаб сцены (динамическое разрешение).
+    const f32 res_scale = dynres_applied();
+    if (res_scale < 0.999f) {
+        std::snprintf(buf, sizeof(buf), "RES %3.0f%%", res_scale * 100.0f);
+        text(300, 18, buf, 120, 200, 230);
+    }
 
     ui_overlay();   // A5-14: экраны UI поверх HUD в той же текстуре
 

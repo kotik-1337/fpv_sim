@@ -1,0 +1,16 @@
+[world] [1] layout          2.979 ms
+[world] [2] terrain        20.008 ms
+[world] [3] structures     24.603 ms
+[world] [4] decorations     0.283 ms
+[world] [5] textures       44.852 ms
+[world] bake: verts 180006/200000 sections 9 draw 12 | coll tris 37968 (terrain 32768 obs 4800 gate 400) hash cd07b4ad2066e64b/78087771 | mem 7734 KB used, 15642 KB static | checks fail 0 buried 0 non-finite 0 | OK
+[world] [6] bake          208.170 ms
+[world] total 493.323 ms | verts 180006 tris 6 quads 29998 sections 9 overflow 0/0 | OK
+[sim] spawn -5.81 43.53 0.50 (world)
+[dynres] scale 0.95 (frame 36.9 ms)
+[dynres] scale 0.90 (frame 32.9 ms)
+[dynres] scale 0.85 (frame 29.6 ms)
+[dynres] scale 0.80 (frame 26.6 ms)
+[dynres] scale 0.75 (frame 24.2 ms)
+[dynres] scale 0.70 (frame 23.7 ms)
+BENCH vsync=0 fps=47.8 frames=383 ticks=8011

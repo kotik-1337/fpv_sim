@@ -1,4 +1,5 @@
 #include "render/gfx.h"
+#include "render/gfx_ext.h"
 #include "core/math.h"
 #include "core/constants.h"
 #include <SDL.h>
@@ -135,9 +136,11 @@ bool load_gl() {
 }
 
 GLuint g_prog = 0, g_post_prog = 0, g_tex = 0, g_dyn_tex = 0;
-// BUG-04: отслеживаем все созданные VBO/текстуры для корректного shutdown
+// BUG-04: отслеживаем все созданные VBO/текстуры для корректного shutdown.
+// A3-03: уровни динамического разрешения занимают до 7 текстур/FBO сверх
+// двух FBO post-прохода, поэтому массивов хватает с запасом.
 GLuint g_buffers[16] = {0};
-GLuint g_fbos[8] = {0}, g_extra_tex[8] = {0};
+GLuint g_fbos[16] = {0}, g_extra_tex[16] = {0};
 u32 g_buffer_count = 0, g_fbo_count = 0, g_extra_tex_count = 0;
 GLint g_u_mvp = -1, g_u_light = -1, g_u_tex = -1, g_u_alpha = -1;
 GLint g_post_u_mvp=-1, g_post_u_cur=-1, g_post_u_prev=-1,
@@ -352,7 +355,7 @@ void gfx_texture_update(u32 tex, const u8* rgba, u32 w, u32 h) {
 u32 gfx_texture_empty(u32 w, u32 h) {
     GLuint id = 0;
     glGenTextures(1, &id);
-    if (g_extra_tex_count < 8) g_extra_tex[g_extra_tex_count++] = id;
+    if (g_extra_tex_count < 16) g_extra_tex[g_extra_tex_count++] = id;
     glBindTexture(GL_TEXTURE_2D, id);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
@@ -421,7 +424,7 @@ void gfx_bind_screen() { glBindFramebuffer(GL_FRAMEBUFFER, 0); }
 u32 gfx_fbo_create(u32 tex, u32 w, u32 h, bool with_depth) {
     GLuint fbo = 0;
     glGenFramebuffers(1, &fbo);
-    if (g_fbo_count < 8) g_fbos[g_fbo_count++] = fbo;
+    if (g_fbo_count < 16) g_fbos[g_fbo_count++] = fbo;
     glBindFramebuffer(GL_FRAMEBUFFER, fbo);
     glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tex, 0);
     if (with_depth) {
@@ -447,6 +450,29 @@ u32 gfx_fbo_create(u32 tex, u32 w, u32 h, bool with_depth) {
 }
 
 void gfx_bind_fbo(u32 fbo) { glBindFramebuffer(GL_FRAMEBUFFER, fbo); }
+
+// A3-03: состояние, нужное внутренним проходам рендера (динамическое
+// разрешение): текущий FBO и viewport вызывающего слоя.
+u32 gfx_current_fbo() {
+#ifndef GL_FRAMEBUFFER_BINDING
+#define GL_FRAMEBUFFER_BINDING 0x8CA6
+#endif
+    GLint id = 0;
+    glGetIntegerv(GL_FRAMEBUFFER_BINDING, &id);
+    return static_cast<u32>(id);
+}
+
+void gfx_get_viewport(i32& x, i32& y, i32& w, i32& h) {
+    GLint v[4] = {0, 0, 0, 0};
+    glGetIntegerv(GL_VIEWPORT, v);
+    x = static_cast<i32>(v[0]); y = static_cast<i32>(v[1]);
+    w = static_cast<i32>(v[2]); h = static_cast<i32>(v[3]);
+}
+
+void gfx_viewport(i32 x, i32 y, i32 w, i32 h) {
+    glViewport(static_cast<GLint>(x), static_cast<GLint>(y),
+               static_cast<GLsizei>(w), static_cast<GLsizei>(h));
+}
 
 void gfx_depth_test(bool enabled) {
     if (enabled) glEnable(GL_DEPTH_TEST);
