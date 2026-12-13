@@ -1,4 +1,5 @@
 #include "world/world_gen.h"
+#include "world/loc_dsl.h"
 #include "core/math.h"
 #include "core/timer.h"
 #include <cmath>
@@ -137,7 +138,8 @@ bool WorldBuilder::push_quad(Vec3 a, Vec3 b, Vec3 c, Vec3 d, MaterialId material
     return true;
 }
 
-bool world_generate(u32 seed, Track& out, WorldBuilder& builder) {
+// Внутренний проход пайплайна: одинаков для seed- и LocationDesc-форм.
+static bool world_generate_impl(u32 seed, Track& out, WorldBuilder& builder) {
     if (!builder.verts || builder.capacity == 0) return false;
 
     out = Track{};
@@ -212,11 +214,46 @@ bool world_generate(u32 seed, Track& out, WorldBuilder& builder) {
 // §5.9-совместимая форма. Временный двойник буфера (8.8 МБ BSS) исчезнет,
 // когда статический меш переедет из scene.cpp на этот builder.
 bool world_generate(u32 seed, Track& out) {
+    LocationDesc loc;
+    loc_defaults(loc, LOC_ARCH_OPEN);
+    loc.seed = seed;
+    return world_generate(loc, out);
+}
+
+bool world_generate(const LocationDesc& loc, Track& out) {
     static WorldVertex verts[MAX_VERTS];
     static WorldBuilder builder;
     if (!builder.verts)
         world_builder_init(builder, verts, MAX_VERTS);
-    return world_generate(seed, out, builder);
+    return world_generate(loc, out, builder);
+}
+
+bool world_generate(u32 seed, Track& out, WorldBuilder& builder) {
+    // Обратная совместимость: seed-форма = дефолтная open-локация.
+    LocationDesc loc;
+    loc_defaults(loc, LOC_ARCH_OPEN);
+    loc.seed = seed;
+    return world_generate(loc, out, builder);
+}
+
+bool world_generate(const LocationDesc& loc, Track& out, WorldBuilder& builder) {
+    if (!builder.verts || builder.capacity == 0) return false;
+    LocError err;
+    if (!loc_validate(loc, err)) {
+        char text[LOC_PATH_MAX + LOC_MSG_MAX];
+        loc_error_string(err, text, sizeof(text));
+        std::fprintf(stderr, "[world] location invalid: %s\n", text);
+        return false;
+    }
+    const bool ok = world_generate_impl(loc.seed, out, builder);
+    g_stats.location_hash = loc_hash(loc);
+    g_stats.location_archetype = loc.archetype;
+    std::fprintf(stderr,
+                 "[world] location=%s seed=0x%08X schema=%u hash=0x%016llX\n",
+                 loc.name, static_cast<unsigned>(loc.seed),
+                 static_cast<unsigned>(loc.schema),
+                 static_cast<unsigned long long>(g_stats.location_hash));
+    return ok;
 }
 
 const WorldGenStats& world_gen_last_stats() {

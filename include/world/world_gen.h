@@ -6,6 +6,10 @@
 
 namespace fs {
 
+// Описание локации из DSL `.loc` (world/loc_dsl.h): только объявление,
+// чтобы контракт мира не тянул парсер в каждый включающий файл.
+struct LocationDesc;
+
 // ── Общий builder-контракт мира (§6.7) ────────────────────────────────
 // Слои [1]..[6] пишут сюда геометрию и читают/дополняют Track.
 // Всё POD, без heap: буфер вершин предоставляет вызывающий (static или Arena §4.4).
@@ -125,12 +129,22 @@ bool world_generate(u32 seed, Track& out, WorldBuilder& builder);
 // §5.9-совместимый вариант: внутренний static builder на MAX_VERTS.
 bool world_generate(u32 seed, Track& out);
 
+// A3-30/A3-52: генерация по описанию локации (.loc DSL, world/loc_dsl.h).
+// Старая перегрузка выше = дефолтная open-локация из seed и не меняет
+// поведение: world_generate(seed) == world_generate(loc_defaults(open, seed)).
+// Невалидное описание возвращает false (причина печатается в stderr).
+bool world_generate(const LocationDesc& loc, Track& out, WorldBuilder& builder);
+bool world_generate(const LocationDesc& loc, Track& out);
+
 // Диагностика последнего вызова (A3-19f): время по слоям и счётчики.
 struct WorldGenStats {
     u64 layer_us[WORLD_LAYER_COUNT + 1];   // [0] всего, [1..6] по слоям
     u32 verts, tris, quads, sections;
     u32 overflow, section_overflow;
     bool ok;
+    // A3-30: локация последнего вызова (0 для пустого описания).
+    u64 location_hash;
+    u32 location_archetype;
 };
 const WorldGenStats& world_gen_last_stats();
 
