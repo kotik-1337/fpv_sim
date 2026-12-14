@@ -898,4 +898,4 @@ FSM на ворота (`lap_gate_indicator(i)`), цвета - `gate_state_color(
   `[world] ... gates 100 route 30/331.8 m profile in ... OK`, HUD `GATE 1/30`,
   screenshot `agents/verification/A3-58_wasm_route.png` (1284x705), лог
   `agents/verification/A3-58_wasm_check.log`.
-- PR: см. ниже (`C:\Program Files\GitHub CLI\gh.exe`, не мержить).
+- PR: https://github.com/kotik-1337/fpv_sim/pull/79 (`C:\Program Files\GitHub CLI\gh.exe`, не мержить).
