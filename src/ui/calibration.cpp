@@ -85,6 +85,16 @@ bool cal_validate(const StickCalibration& cal) {
     return true;
 }
 
+bool cal_can_save(const StickCalibration& cal) {
+    if (!cal_validate(cal)) return false;
+    for (u32 a = 0; a < CAL_AXES; ++a) {
+        // A5-35: неполный ход допустим, вырожденный/шумовой - нет.
+        const i32 span = static_cast<i32>(cal.endpoint_hi[a]) - cal.endpoint_lo[a];
+        if (span < CAL_AXIS_MIN_VALID_SPAN) return false;
+    }
+    return true;
+}
+
 f32 cal_apply_axis(const StickCalibration& cal, u32 axis, f32 raw) {
     if (axis >= CAL_AXES) return 0.0f;
     if (raw != raw) return 0.0f;   // NaN → нейтраль
@@ -234,7 +244,7 @@ bool cal_capture_apply(const CalCapture& cap, StickCalibration& cal) {
     return applied != 0;
 }
 
-// ── A5-26: классификация каналов ──────────────────────────────────────
+// ── A5-26: классификация каналов (A5-35: 16 каналов, маски u16) ────────
 
 namespace {
 
@@ -447,15 +457,35 @@ void cal_range_finish(const CalRange& r, CalRangeResult& out) {
     out.switch_mask = 0;
     out.moved_mask = 0;
     out.moved_count = 0;
+    out.candidate_mask = 0;
+    out.candidate_count = 0;
     out.complete = false;
     for (u32 c = 0; c < CAL_CHANNELS; ++c) {
+        out.min[c] = 1500;
+        out.max[c] = 1500;
+        out.center[c] = 1500;
+        out.travel[c] = 0;
+    }
+    if (r.count == 0) return;   // данных нет: нейтраль, масок нет
+
+    for (u32 c = 0; c < CAL_CHANNELS; ++c) {
+        // A5-35: возвращаем фактические края и центр и для неполного хода.
         out.min[c] = hist_percentile(r.hist[c], r.count, 5);
         out.max[c] = hist_percentile(r.hist[c], r.count, 95);
-        if (r.watch[c].is_switch) out.switch_mask = static_cast<u8>(out.switch_mask | (1u << c));
+        out.center[c] = hist_percentile(r.hist[c], r.count, 50);
+        out.travel[c] = static_cast<i16>(static_cast<i32>(out.max[c]) - out.min[c]);
+        if (r.watch[c].is_switch) out.switch_mask = static_cast<u16>(out.switch_mask | (1u << c));
         if (!((out.switch_mask >> c) & 1u) &&
-            static_cast<i32>(out.max[c]) - out.min[c] >= CAL_AXIS_MIN_SPAN) {
-            out.moved_mask = static_cast<u8>(out.moved_mask | (1u << c));
+            static_cast<i32>(out.max[c]) - out.min[c] >= CAL_AXIS_MIN_VALID_SPAN) {
+            out.moved_mask = static_cast<u16>(out.moved_mask | (1u << c));
             ++out.moved_count;
+        }
+        // Кандидаты в оси: только плавно двигавшиеся каналы; кнопки/тумблеры
+        // и статик/шум исключены классификатором канала.
+        if (!((out.switch_mask >> c) & 1u) && !r.watch[c].is_switch &&
+            cal_watch_kind(r.watch[c]) == CAL_CH_PROPORTIONAL) {
+            out.candidate_mask = static_cast<u16>(out.candidate_mask | (1u << c));
+            ++out.candidate_count;
         }
     }
     out.complete = out.moved_count >= CAL_AXES;
@@ -481,7 +511,7 @@ void cal_center_begin(CalCenter& c, u32 hold) {
     }
 }
 
-void cal_center_ignore(CalCenter& c, u8 channel_mask) { c.ignore_mask = channel_mask; }
+void cal_center_ignore(CalCenter& c, u16 channel_mask) { c.ignore_mask = channel_mask; }
 
 bool cal_center_push(CalCenter& c, const StickSample& s) {
     if (c.done) return false;
@@ -547,23 +577,23 @@ f32 cal_center_progress(const CalCenter& c) {
     return p;
 }
 
-u8 cal_center_switch_mask(const CalCenter& c) {
-    u8 m = 0;
+u16 cal_center_switch_mask(const CalCenter& c) {
+    u16 m = 0;
     for (u32 ch = 0; ch < CAL_CHANNELS; ++ch) {
-        if (c.watch[ch].is_switch) m = static_cast<u8>(m | (1u << ch));
+        if (c.watch[ch].is_switch) m = static_cast<u16>(m | (1u << ch));
     }
     return m;
 }
 
-u8 cal_center_prop_mask(const CalCenter& c) {
-    return static_cast<u8>(~(cal_center_switch_mask(c) | c.ignore_mask));
+u16 cal_center_prop_mask(const CalCenter& c) {
+    return static_cast<u16>(~(cal_center_switch_mask(c) | c.ignore_mask));
 }
 
 bool cal_center_finish(const CalCenter& c, CalCenterResult& out) {
     out.done = c.done;
     out.switch_mask = cal_center_switch_mask(c);
     out.ignore_mask = c.ignore_mask;
-    out.prop_mask = static_cast<u8>(~(out.switch_mask | out.ignore_mask));
+    out.prop_mask = static_cast<u16>(~(out.switch_mask | out.ignore_mask));
     for (u32 ch = 0; ch < CAL_CHANNELS; ++ch) out.center[ch] = c.med[ch];
     return out.done;
 }
@@ -584,6 +614,7 @@ void cal_detect_reset(CalDetect& d) {
         for (u32 b = 0; b < CAL_HIST_BINS; ++b) d.hist[c][b] = 0;
     }
     d.switch_mask = 0;
+    d.candidate_mask = 0;
     for (u32 a = 0; a < CAL_AXES; ++a) {
         d.assigned[a] = 0;
         d.assigned_rest[a] = 0;
@@ -595,14 +626,20 @@ void cal_detect_reset(CalDetect& d) {
     d.solved_mask = 0;
 }
 
-void cal_detect_ignore_switches(CalDetect& d, u8 switch_mask) { d.switch_mask = switch_mask; }
+void cal_detect_ignore_switches(CalDetect& d, u16 switch_mask) { d.switch_mask = switch_mask; }
+
+void cal_detect_set_candidates(CalDetect& d, u16 candidate_mask) {
+    d.candidate_mask = candidate_mask;
+}
 
 void cal_detect_begin(CalDetect& d, u32 axis, const i16 baseline[CAL_CHANNELS]) {
     if (!d.session) {
-        // Маску тумблеров, заданную до первого шага, сохраняем.
-        const u8 mask = d.switch_mask;
+        // Маски, заданные до первого шага, сохраняем.
+        const u16 mask = d.switch_mask;
+        const u16 cand = d.candidate_mask;
         cal_detect_reset(d);
         d.switch_mask = mask;
+        d.candidate_mask = cand;
         d.session = true;
     }
     d.axis = axis;
@@ -661,10 +698,12 @@ CalDetectResult cal_detect_result(const CalDetect& d) {
         travel[c] = 0;
         if ((d.switch_mask >> c) & 1u) continue;   // тумблер/кнопка - не ось
         if (d.watch[c].is_switch) continue;
+        // A5-35: ось берём только из пропорциональных кандидатов шага RANGE.
+        if (d.candidate_mask != 0 && !((d.candidate_mask >> c) & 1u)) continue;
         if (d.move_cnt[c] < CAL_DETECT_HOLD) continue;
         const i32 p5 = hist_percentile(d.hist[c], d.count, 5);
         const i32 p95 = hist_percentile(d.hist[c], d.count, 95);
-        if (p95 - p5 >= CAL_AXIS_MIN_SPAN) travel[c] = p95 - p5;
+        if (p95 - p5 >= CAL_AXIS_MIN_VALID_SPAN) travel[c] = p95 - p5;
     }
 
     u32 best = 0;
@@ -742,12 +781,14 @@ bool cal_detect_fill(const CalDetect& d, const CalRangeResult& range,
         if (slot == 0 || slot > CAL_CHANNELS) return false;
         const u32 ch = slot - 1;
 
-        // Крайние точки: полный диапазон, объединённый с краями шага оси.
+        // A5-35: крайние точки - фактические min/max шага RANGE, объединённые
+        // с краями направленного шага оси. Полнота хода не требуется:
+        // принимаем и неполный ход (1200..1800), отвергаем только шум/вырождение.
         i16 lo = range.min[ch];
         i16 hi = range.max[ch];
         if (d.assigned_p5[a] < lo) lo = d.assigned_p5[a];
         if (d.assigned_p95[a] > hi) hi = d.assigned_p95[a];
-        if (static_cast<i32>(hi) - lo < CAL_AXIS_MIN_SPAN) return false;   // диапазон не полный
+        if (static_cast<i32>(hi) - lo < CAL_AXIS_MIN_VALID_SPAN) return false;
 
         t.min[a] = lo;
         t.max[a] = hi;
@@ -780,7 +821,8 @@ bool cal_detect_fill(const CalDetect& d, const CalRangeResult& range,
             t.reverse_mask = static_cast<u8>(t.reverse_mask & ~(1u << a));
         }
     }
-    if (!cal_validate(t)) return false;
+    // cal_can_save включает cal_validate и проверку невырожденности каждой оси.
+    if (!cal_can_save(t)) return false;
     cal = t;
     return true;
 }

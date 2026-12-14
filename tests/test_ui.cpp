@@ -586,7 +586,8 @@ static void test_radio_calibration() {
     radio_frame(&cur, UI_KEY_ENTER);
     CHECK(radio_cal_step() == RADIO_CAL_IDLE);
 
-    // Неполный диапазон (Enter сразу после старта) -> SAVE недоступен.
+    // A5-35: неполный ход шага RANGE не блокирует SAVE - диапазоны осей
+    // берутся из направленных шагов DETECT (полнота хода не требуется).
     radio_focus_to(0, &cur);
     radio_frame(&cur, UI_KEY_ENTER);       // старт -> RANGE
     radio_frame(&cur, UI_KEY_ENTER);       // FINISH без движения
@@ -596,7 +597,7 @@ static void test_radio_calibration() {
         radio_frame(&cur, UI_KEY_ENTER);
     }
     CHECK(radio_cal_step() == RADIO_CAL_REVIEW);
-    CHECK(!radio_cal_can_save());          // диапазон не снят
+    CHECK(radio_cal_can_save());           // оси назначены, диапазоны не вырождены
     radio_focus_to(7, &cur);               // CANCEL
     radio_frame(&cur, UI_KEY_ENTER);
 
