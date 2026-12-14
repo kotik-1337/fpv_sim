@@ -784,6 +784,380 @@ static void test_v2_descriptor() {
     CHECK(!hid_parse_report_descriptor(junk, sizeof(junk), d));
 }
 
+// ── A4-22: descriptor-driven нормализация осей ────────────────────────
+//
+// Сырые оси пульта могут быть 11-битными (EdgeTX), 12-битными, 16-битными
+// unsigned/signed или в нестандартном диапазоне. Разбор должен брать
+// Logical Minimum/Maximum, Report Size/Count и битовую упаковку из HID
+// report descriptor, а не жёстко трактовать u16 как 11-бит EdgeTX.
+
+// Упаковка значения в битовое поле отчёта (LSB-first, как HID).
+static void put_bits(u8* buf, u32 bit_off, u32 bits, u32 val) {
+    for (u32 b = 0; b < bits; ++b) {
+        const u32 pos = bit_off + b;
+        if (b < 32 && ((val >> b) & 1u))
+            buf[pos >> 3] |= static_cast<u8>(1u << (pos & 7));
+    }
+}
+
+// Разбор дескриптора + отчёта через публичный API (descriptor-driven).
+static bool parse_desc_and_report(const u8* desc, u32 desc_len,
+                                  const u8* rep, u32 rep_len, StickSample& out) {
+    HidReportDesc d{};
+    if (!hid_parse_report_descriptor(desc, desc_len, d)) return false;
+    return hid_parse_report(rep, rep_len, d, 42, 7, out);
+}
+
+// A4-22: реальный EdgeTX classic descriptor (кнопки 24 бита, затем 8×16-бит
+// осей 0..2047): регрессия — центр 1024 → 1500, края 1000/2000, кнопки,
+// расположение осей со смещения 24 бит (после 3 байт кнопок).
+static void test_a4_22_desc_classic_edgetx() {
+    static const u8 classic[] = {
+        0x05,0x01, 0x09,0x05, 0xa1,0x01, 0xa1,0x00,
+        0x05,0x09, 0x19,0x01, 0x29,0x18, 0x15,0x00, 0x25,0x01,
+        0x95,0x18, 0x75,0x01, 0x81,0x02,
+        0x05,0x01, 0x09,0x30, 0x09,0x31, 0x09,0x32, 0x09,0x33,
+        0x09,0x34, 0x09,0x35, 0x09,0x36, 0x09,0x37,
+        0x16,0x00,0x00, 0x26,0xFF,0x07, 0x75,0x10, 0x95,0x08, 0x81,0x02,
+        0xc0, 0xc0
+    };
+    HidReportDesc d{};
+    CHECK(hid_parse_report_descriptor(classic, sizeof(classic), d));
+    CHECK(d.layout == HID_LAYOUT_CLASSIC);
+    CHECK(d.axis_count == 8);
+    CHECK(d.button_bytes == 3);
+    CHECK(d.prefix_bytes == 0);
+    // A4-22: поля диапазонов/упаковки заполнены из дескриптора.
+    CHECK(d.axis_specs == 8);
+    CHECK(d.button_bit_offset == 0 && d.button_bit_size == 24);
+    for (u32 i = 0; i < 8; ++i) {
+        CHECK(d.axis[i].min == 0 && d.axis[i].max == 2047);
+        CHECK(d.axis[i].bit_size == 16);
+        CHECK(d.axis[i].bit_offset == 24 + i * 16);
+        CHECK((d.axis[i].flags & HID_AXIS_SIGNED) == 0);
+    }
+
+    u8 rep[19];
+    std::memset(rep, 0, sizeof(rep));
+    rep[0] = 0x05;   // CH9 и CH11
+    const u16 raw[8] = {1024, 2047, 0, 512, 1536, 2048, 1024, 1024};
+    for (u32 i = 0; i < 8; ++i) put_u16(rep + 3 + i * 2, raw[i]);
+
+    StickSample s{};
+    CHECK(hid_parse_report(rep, 19, d, 42, 7, s));
+    CHECK(s.buttons == 0x0005);
+    CHECK(s.ch[0] == 1500);   // центр 1024 → 1500
+    CHECK(s.ch[1] == 2000);   // 2047 = logical max → 2000
+    CHECK(s.ch[2] == 1000);   // 0 → 1000
+    CHECK(s.ch[3] == 1250);   // 512
+    CHECK(s.ch[4] == 1750);   // 1536
+    CHECK(s.ch[5] == 2000);   // 2048 сверх logical max → clamp 2000
+    CHECK(s.layout == HID_LAYOUT_CLASSIC && s.axis_count == 8);
+
+    // Регрессия AUTO (без дескриптора): 19 байт остаются 11-бит classic.
+    hid_set_report_desc(hid_report_desc_default());
+    StickSample a{};
+    CHECK(hid_parse_crsf_report(rep, 19, 1, 2, a));
+    CHECK(a.ch[0] == 1500);
+    CHECK(a.ch[1] == 1999);   // classic AUTO: 2047 → 1999
+    CHECK(a.ch[5] == 2000);   // clamp 2048
+}
+
+// A4-22: 16-бит unsigned оси (0..65535), логические min/max 4-байтным
+// item'ом и size=0 (0x14 = logical min 0 без данных).
+static void test_a4_22_desc_u16_unsigned() {
+    static const u8 desc[] = {
+        0x05,0x01, 0x09,0x04, 0xa1,0x01, 0x09,0x01, 0xa1,0x00,
+        0x05,0x01, 0x09,0x30, 0x09,0x31, 0x09,0x32, 0x09,0x33,
+        0x14,                          // logical min 0 (item size 0)
+        0x27,0xFF,0xFF,0x00,0x00,      // logical max 65535 (4 bytes)
+        0x75,0x10, 0x95,0x04, 0x81,0x02,
+        0x05,0x09, 0x19,0x01, 0x29,0x10, 0x15,0x00, 0x25,0x01,
+        0x75,0x01, 0x95,0x10, 0x81,0x02,
+        0xc0, 0xc0
+    };
+    HidReportDesc d{};
+    CHECK(hid_parse_report_descriptor(desc, sizeof(desc), d));
+    CHECK(d.layout == HID_LAYOUT_ADVANCED);
+    CHECK(d.axis_count == 4 && d.button_bytes == 2 && d.prefix_bytes == 0);
+    CHECK(d.axis_specs == 4);
+    CHECK(d.button_bit_offset == 64 && d.button_bit_size == 16);
+    for (u32 i = 0; i < 4; ++i) {
+        CHECK(d.axis[i].min == 0 && d.axis[i].max == 65535);
+        CHECK(d.axis[i].bit_size == 16 && d.axis[i].bit_offset == i * 16);
+        CHECK((d.axis[i].flags & HID_AXIS_SIGNED) == 0);
+    }
+
+    u8 rep[10];
+    std::memset(rep, 0, sizeof(rep));
+    const u16 raw[4] = {0, 32768, 65535, 16384};
+    for (u32 i = 0; i < 4; ++i) put_u16(rep + i * 2, raw[i]);
+    rep[8] = 0x0A; rep[9] = 0x00;
+
+    StickSample s{};
+    CHECK(parse_desc_and_report(desc, sizeof(desc), rep, sizeof(rep), s));
+    CHECK(s.t_us == 42 && s.seq == 7);
+    CHECK(s.ch[0] == 1000);
+    CHECK(s.ch[1] >= 1498 && s.ch[1] <= 1502);   // 32768 → ~1500
+    CHECK(s.ch[2] == 2000);
+    CHECK(s.ch[3] == 1250);                      // 16384 → 1250
+    CHECK(s.buttons == 0x000A);
+    CHECK(s.axis_count == 4 && s.layout == HID_LAYOUT_ADVANCED);
+
+    // Слишком короткий отчёт под дескриптор отвергается, out не меняется.
+    StickSample keep{};
+    keep.ch[0] = 1234;
+    CHECK(!parse_desc_and_report(desc, sizeof(desc), rep, 5, keep));
+    CHECK(keep.ch[0] == 1234);
+}
+
+// A4-22: 16-бит signed оси (logical min -32768, max 32767): знак учитывается,
+// 0 → 1500, -32768 → 1000, 32767 → 2000.
+static void test_a4_22_desc_i16_signed() {
+    static const u8 desc[] = {
+        0x05,0x01, 0x09,0x04, 0xa1,0x01, 0x09,0x01, 0xa1,0x00,
+        0x05,0x01, 0x09,0x30, 0x09,0x31, 0x09,0x32, 0x09,0x33,
+        0x16,0x00,0x80,                // logical min -32768 (signed 2 байта)
+        0x26,0xFF,0x7F,                // logical max 32767
+        0x75,0x10, 0x95,0x04, 0x81,0x02,
+        0x05,0x09, 0x19,0x01, 0x29,0x08, 0x15,0x00, 0x25,0x01,
+        0x75,0x01, 0x95,0x08, 0x81,0x02,
+        0xc0, 0xc0
+    };
+    HidReportDesc d{};
+    CHECK(hid_parse_report_descriptor(desc, sizeof(desc), d));
+    CHECK(d.layout == HID_LAYOUT_ADVANCED && d.axis_count == 4 && d.button_bytes == 1);
+    CHECK(d.axis_specs == 4);
+    CHECK(d.signed_mask == 0x0Fu);
+    for (u32 i = 0; i < 4; ++i) {
+        CHECK(d.axis[i].min == -32768 && d.axis[i].max == 32767);
+        CHECK(d.axis[i].bit_size == 16);
+        CHECK((d.axis[i].flags & HID_AXIS_SIGNED) != 0);
+    }
+
+    u8 rep[9];
+    std::memset(rep, 0, sizeof(rep));
+    const i16 raw[4] = {-32768, 0, 32767, 16384};
+    for (u32 i = 0; i < 4; ++i)
+        put_u16(rep + i * 2, static_cast<u16>(raw[i]));
+    rep[8] = 0x03;
+
+    StickSample s{};
+    CHECK(parse_desc_and_report(desc, sizeof(desc), rep, sizeof(rep), s));
+    CHECK(s.ch[0] == 1000);   // -32768 → min
+    CHECK(s.ch[1] == 1500);   // 0 → центр
+    CHECK(s.ch[2] == 2000);   // 32767 → max
+    CHECK(s.ch[3] == 1750);   // 16384 → 3/4
+    CHECK(s.buttons == 0x03);
+    CHECK(s.axis_count == 4 && s.layout == HID_LAYOUT_ADVANCED);
+}
+
+// A4-22: 12-битные оси (0..4095), упакованные подряд (смещения 0,12,24,36),
+// кнопки после осей на бите 48.
+static void test_a4_22_desc_u12_packed() {
+    static const u8 desc[] = {
+        0x05,0x01, 0x09,0x04, 0xa1,0x01, 0x09,0x01, 0xa1,0x00,
+        0x05,0x01, 0x09,0x30, 0x09,0x31, 0x09,0x32, 0x09,0x33,
+        0x15,0x00, 0x26,0xFF,0x0F,      // logical min 0, max 4095
+        0x75,0x0C, 0x95,0x04, 0x81,0x02,
+        0x05,0x09, 0x19,0x01, 0x29,0x08, 0x15,0x00, 0x25,0x01,
+        0x75,0x01, 0x95,0x08, 0x81,0x02,
+        0xc0, 0xc0
+    };
+    HidReportDesc d{};
+    CHECK(hid_parse_report_descriptor(desc, sizeof(desc), d));
+    CHECK(d.layout == HID_LAYOUT_ADVANCED && d.axis_count == 4);
+    CHECK(d.axis_specs == 4);
+    for (u32 i = 0; i < 4; ++i) {
+        CHECK(d.axis[i].min == 0 && d.axis[i].max == 4095);
+        CHECK(d.axis[i].bit_size == 12);
+        CHECK(d.axis[i].bit_offset == i * 12);
+        CHECK((d.axis[i].flags & HID_AXIS_SIGNED) == 0);
+    }
+    CHECK(d.button_bit_offset == 48 && d.button_bit_size == 8);
+
+    u8 rep[7];
+    std::memset(rep, 0, sizeof(rep));
+    put_bits(rep, 0, 12, 0);
+    put_bits(rep, 12, 12, 2048);
+    put_bits(rep, 24, 12, 4095);
+    put_bits(rep, 36, 12, 1024);
+    put_bits(rep, 48, 8, 0x05);
+
+    StickSample s{};
+    CHECK(parse_desc_and_report(desc, sizeof(desc), rep, sizeof(rep), s));
+    CHECK(s.ch[0] == 1000);
+    CHECK(s.ch[1] >= 1498 && s.ch[1] <= 1502);   // 2048 → 1500 ± 2
+    CHECK(s.ch[2] == 2000);
+    CHECK(s.ch[3] == 1250);                      // 1024 → 1250
+    CHECK(s.buttons == 0x05);
+}
+
+// A4-22: нестепенной диапазон 0..1000 (10 бит, центр 500), кнопки после осей.
+static void test_a4_22_desc_nonpow2_range() {
+    static const u8 desc[] = {
+        0x05,0x01, 0x09,0x04, 0xa1,0x01, 0x09,0x01, 0xa1,0x00,
+        0x05,0x01, 0x09,0x30, 0x09,0x31, 0x09,0x32, 0x09,0x33,
+        0x15,0x00, 0x26,0xE8,0x03,      // logical min 0, max 1000
+        0x75,0x0A, 0x95,0x04, 0x81,0x02,
+        0x05,0x09, 0x19,0x01, 0x29,0x08, 0x15,0x00, 0x25,0x01,
+        0x75,0x01, 0x95,0x08, 0x81,0x02,
+        0xc0, 0xc0
+    };
+    HidReportDesc d{};
+    CHECK(hid_parse_report_descriptor(desc, sizeof(desc), d));
+    CHECK(d.axis_specs == 4 && d.axis_count == 4);
+    for (u32 i = 0; i < 4; ++i) {
+        CHECK(d.axis[i].min == 0 && d.axis[i].max == 1000);
+        CHECK(d.axis[i].bit_size == 10 && d.axis[i].bit_offset == i * 10);
+    }
+
+    u8 rep[6];
+    std::memset(rep, 0, sizeof(rep));
+    put_bits(rep, 0, 10, 0);
+    put_bits(rep, 10, 10, 500);
+    put_bits(rep, 20, 10, 1000);
+    put_bits(rep, 30, 10, 250);
+    put_bits(rep, 40, 8, 0x02);
+
+    StickSample s{};
+    CHECK(parse_desc_and_report(desc, sizeof(desc), rep, sizeof(rep), s));
+    CHECK(s.ch[0] == 1000);
+    CHECK(s.ch[1] == 1500);   // центр 500 → 1500
+    CHECK(s.ch[2] == 2000);
+    CHECK(s.ch[3] == 1250);   // 250
+    CHECK(s.buttons == 0x02);
+}
+
+// A4-22: знаковый узкий диапазон -100..100 (8 бит, min отрицательный —
+// 1-байтный item со знаком), значение подписано через two's complement.
+static void test_a4_22_desc_signed_narrow_range() {
+    static const u8 desc[] = {
+        0x05,0x01, 0x09,0x04, 0xa1,0x01, 0x09,0x01, 0xa1,0x00,
+        0x05,0x01, 0x09,0x30, 0x09,0x31, 0x09,0x32, 0x09,0x33,
+        0x15,0x9C,      // logical min -100 (0x9C как i8)
+        0x25,0x64,      // logical max 100 (signed, т.к. min < 0)
+        0x75,0x08, 0x95,0x04, 0x81,0x02,
+        0xc0, 0xc0
+    };
+    HidReportDesc d{};
+    CHECK(hid_parse_report_descriptor(desc, sizeof(desc), d));
+    CHECK(d.axis_specs == 4 && d.axis_count == 4);
+    CHECK(d.signed_mask == 0x0Fu);
+    for (u32 i = 0; i < 4; ++i) {
+        CHECK(d.axis[i].min == -100 && d.axis[i].max == 100);
+        CHECK(d.axis[i].bit_size == 8 && d.axis[i].bit_offset == i * 8);
+        CHECK((d.axis[i].flags & HID_AXIS_SIGNED) != 0);
+    }
+
+    u8 rep[4];
+    rep[0] = static_cast<u8>(-100);
+    rep[1] = 0;
+    rep[2] = 100;
+    rep[3] = 50;
+
+    StickSample s{};
+    CHECK(parse_desc_and_report(desc, sizeof(desc), rep, sizeof(rep), s));
+    CHECK(s.ch[0] == 1000);   // -100
+    CHECK(s.ch[1] == 1500);   // 0
+    CHECK(s.ch[2] == 2000);   // 100
+    CHECK(s.ch[3] == 1750);   // 50
+}
+
+// A4-22: report ID prefix и поле кнопок после осей; диапазон 0..4095,
+// записанный 16-битными полями (не 11-битная шкала).
+static void test_a4_22_desc_prefix_buttons_after() {
+    static const u8 desc[] = {
+        0x05,0x01, 0x09,0x04, 0xa1,0x01, 0x09,0x01, 0xa1,0x00,
+        0x85,0x01,                      // report ID 1 → prefix_bytes = 1
+        0x05,0x01, 0x09,0x30, 0x09,0x31, 0x09,0x32, 0x09,0x33,
+        0x15,0x00, 0x26,0xFF,0x0F,      // logical min 0, max 4095
+        0x75,0x10, 0x95,0x04, 0x81,0x02,
+        0x05,0x09, 0x19,0x01, 0x29,0x10, 0x15,0x00, 0x25,0x01,
+        0x75,0x01, 0x95,0x10, 0x81,0x02,
+        0xc0, 0xc0
+    };
+    HidReportDesc d{};
+    CHECK(hid_parse_report_descriptor(desc, sizeof(desc), d));
+    CHECK(d.prefix_bytes == 1);
+    CHECK(d.layout == HID_LAYOUT_ADVANCED && d.axis_count == 4 && d.button_bytes == 2);
+    CHECK(d.axis_specs == 4);
+    CHECK(d.button_bit_offset == 64 && d.button_bit_size == 16);
+    for (u32 i = 0; i < 4; ++i)
+        CHECK(d.axis[i].min == 0 && d.axis[i].max == 4095 && d.axis[i].bit_size == 16);
+
+    u8 rep[11];
+    std::memset(rep, 0, sizeof(rep));
+    rep[0] = 0x01;   // report ID
+    put_u16(rep + 1, 0);
+    put_u16(rep + 3, 2048);
+    put_u16(rep + 5, 4095);
+    put_u16(rep + 7, 1024);
+    rep[9] = 0x34; rep[10] = 0x12;
+
+    StickSample s{};
+    CHECK(parse_desc_and_report(desc, sizeof(desc), rep, sizeof(rep), s));
+    CHECK(s.ch[0] == 1000);
+    CHECK(s.ch[1] >= 1498 && s.ch[1] <= 1502);
+    CHECK(s.ch[2] == 2000);
+    CHECK(s.ch[3] == 1250);
+    CHECK(s.buttons == 0x1234);
+    CHECK(s.layout == HID_LAYOUT_ADVANCED && s.axis_count == 4);
+}
+
+// A4-22: несколько осей в одном отчёте, constant padding между кнопками и
+// осями: битовые смещения осей сдвинуты на 8 бит, padding не считается
+// полем и не ломает порядок полей (buttons-first → classic).
+static void test_a4_22_desc_padding_packed() {
+    static const u8 desc[] = {
+        0x05,0x01, 0x09,0x04, 0xa1,0x01, 0x09,0x01, 0xa1,0x00,
+        0x05,0x09, 0x19,0x01, 0x29,0x10, 0x15,0x00, 0x25,0x01,
+        0x75,0x01, 0x95,0x10, 0x81,0x02,      // 16 кнопок: биты 0..15
+        0x75,0x08, 0x95,0x01, 0x81,0x03,      // padding 8 бит: биты 16..23
+        0x05,0x01, 0x09,0x30, 0x09,0x31, 0x09,0x32, 0x09,0x33,
+        0x15,0x00, 0x26,0xFF,0x03,            // logical min 0, max 1023
+        0x75,0x10, 0x95,0x04, 0x81,0x02,      // 4 оси: биты 24..87
+        0xc0, 0xc0
+    };
+    HidReportDesc d{};
+    CHECK(hid_parse_report_descriptor(desc, sizeof(desc), d));
+    CHECK(d.layout == HID_LAYOUT_CLASSIC && d.axis_count == 4 && d.button_bytes == 2);
+    CHECK(d.axis_specs == 4);
+    CHECK(d.button_bit_offset == 0 && d.button_bit_size == 16);
+    for (u32 i = 0; i < 4; ++i) {
+        CHECK(d.axis[i].min == 0 && d.axis[i].max == 1023);
+        CHECK(d.axis[i].bit_size == 16 && d.axis[i].bit_offset == 24 + i * 16);
+    }
+
+    u8 rep[11];
+    std::memset(rep, 0, sizeof(rep));
+    rep[0] = 0xA5; rep[1] = 0x00;   // кнопки
+    rep[2] = 0x00;                  // padding
+    put_u16(rep + 3, 0);
+    put_u16(rep + 5, 512);
+    put_u16(rep + 7, 1023);
+    put_u16(rep + 9, 256);
+
+    StickSample s{};
+    CHECK(parse_desc_and_report(desc, sizeof(desc), rep, sizeof(rep), s));
+    CHECK(s.buttons == 0x00A5);
+    CHECK(s.ch[0] == 1000);
+    CHECK(s.ch[1] >= 1498 && s.ch[1] <= 1502);   // 512 → ~1500
+    CHECK(s.ch[2] == 2000);
+    CHECK(s.ch[3] == 1250);                      // 256 → 1250
+    CHECK(s.layout == HID_LAYOUT_CLASSIC && s.axis_count == 4);
+}
+
+// A4-22: дефолтный дескриптор (AUTO) остаётся пустым по specs.
+static void test_a4_22_default_desc_compat() {
+    const HidReportDesc d = hid_report_desc_default();
+    CHECK(d.layout == HID_LAYOUT_UNKNOWN);
+    CHECK(d.axis_count == 0 && d.button_bytes == 0 && d.prefix_bytes == 0);
+    CHECK(d.axis_specs == 0);
+    CHECK(d.signed_mask == 0);
+    CHECK(d.button_bit_offset == 0 && d.button_bit_size == 0);
+}
+
 int main() {
     test_crsf_parse();
     test_spsc_order_loss();
@@ -813,6 +1187,15 @@ int main() {
     test_v2_sticks_path();
     test_v2_axis_map();
     test_v2_descriptor();
+    test_a4_22_desc_classic_edgetx();
+    test_a4_22_desc_u16_unsigned();
+    test_a4_22_desc_i16_signed();
+    test_a4_22_desc_u12_packed();
+    test_a4_22_desc_nonpow2_range();
+    test_a4_22_desc_signed_narrow_range();
+    test_a4_22_desc_prefix_buttons_after();
+    test_a4_22_desc_padding_packed();
+    test_a4_22_default_desc_compat();
     if (failures) {
         std::printf("test_hid: FAILED (%d)\n", failures);
         return 1;

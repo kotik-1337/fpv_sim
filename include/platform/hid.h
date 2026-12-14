@@ -58,18 +58,65 @@ IHid* hid_create_emulator();     // TASK-08a: клавиатура
 // дальше CH17..CH32 = bit8..bit23 (и bit24..31 в advanced). Это ровно порядок
 // EdgeTX: канал N+8 → кнопка N (usb_joystick.cpp: channelOutputs[i+8] > 0).
 
+// A4-22: описание одной оси из HID report descriptor: логический диапазон
+// (Logical Minimum/Maximum), ширина поля в битах (Report Size) и его
+// смещение в payload отчёта (в битах от первого байта после report ID,
+// LSB-first внутри отчёта). flags & HID_AXIS_SIGNED = значение знаковое
+// (two's complement, Logical Minimum < 0).
+constexpr u32 HID_DESC_AXES_MAX = 16;
+constexpr u8 HID_AXIS_SIGNED = 0x01;
+
+struct HidAxisSpec {
+    i32 min;          // Logical Minimum
+    i32 max;          // Logical Maximum
+    u16 bit_offset;   // смещение поля в payload, бит (0 = первый бит)
+    u8  bit_size;     // ширина поля, бит (1..32)
+    u8  flags;        // HID_AXIS_SIGNED
+};
+
 // Описание отчёта из HID report descriptor (Windows HidP_*, WebHID
 // collections, Linux HIDIOCGRDESC). prefix_bytes: Windows/Linux read()
 // отдаёт report ID первым байтом, если он есть в дескрипторе; WebHID
 // передаёт reportId отдельно от data.
+//
+// A4-22: axis[]/axis_specs заполняет hid_parse_report_descriptor(). Если
+// axis_specs == 0 (дескриптор недоступен, старый вызов, WebHID/эмулятор),
+// hid_parse_report работает по прежним правилам (AUTO по длине / 11-бит
+// classic). Существующие поля layout/axis_count/button_bytes/prefix_bytes
+// сохранены для совместимости; агрегатная инициализация
+// { layout, axis_count, button_bytes, prefix_bytes } допустима — остальное
+// зануляется.
 struct HidReportDesc {
     u8 layout;        // HidLayout
-    u8 axis_count;    // число u16-осей (classic: 8)
+    u8 axis_count;    // число осей отчёта (classic: 8)
     u8 button_bytes;  // ширина поля кнопок (classic: 3, advanced: 1..4)
     u8 prefix_bytes;  // байт перед полезными данными (report ID)
+    // A4-22: descriptor-driven описание осей и поля кнопок.
+    u8  axis_specs;          // число заполненных axis[] (0 = legacy/AUTO)
+    u8  reserved0;
+    u8  reserved1;
+    u8  reserved2;
+    u32 signed_mask;         // bit i = ось i знаковая
+    u16 button_bit_offset;   // смещение поля кнопок в payload, бит
+    u16 button_bit_size;     // число бит поля кнопок (до 32)
+    HidAxisSpec axis[HID_DESC_AXES_MAX];
+
+    // Конструкторы: {} даёт AUTO/legacy, а привычная запись
+    // { layout, axis_count, button_bytes, prefix_bytes } (A4-21) продолжает
+    // компилироваться и зануляет новое описание.
+    HidReportDesc()
+        : layout(HID_LAYOUT_UNKNOWN), axis_count(0), button_bytes(0),
+          prefix_bytes(0), axis_specs(0), reserved0(0), reserved1(0),
+          reserved2(0), signed_mask(0), button_bit_offset(0),
+          button_bit_size(0), axis() {}
+    HidReportDesc(u8 l, u8 axes, u8 buttons_b, u8 prefix)
+        : layout(l), axis_count(axes), button_bytes(buttons_b),
+          prefix_bytes(prefix), axis_specs(0), reserved0(0), reserved1(0),
+          reserved2(0), signed_mask(0), button_bit_offset(0),
+          button_bit_size(0), axis() {}
 };
 
-HidReportDesc hid_report_desc_default();   // { UNKNOWN, 0, 0, 0 } = AUTO
+HidReportDesc hid_report_desc_default();   // все нули + layout UNKNOWN = AUTO
 void hid_set_report_desc(const HidReportDesc& desc);
 const HidReportDesc& hid_report_desc();
 
