@@ -279,3 +279,118 @@ PrintWindow, Open Space по умолчанию).
 
 **Сборка:** `.\scripts\build_native.ps1` → exit 0; **ctest 35/35 passed**.
 `.\scripts\build_wasm.ps1` → exit 0 (`web/index.html`, ace.wasm 682.3 KB).
+
+# Agent 3e — A3-53: финализация атласа материалов
+
+Ветка: `agent/agent3e-world-textures/A3-53-atlas-final` · База: `origin/main` (`e8732f1`)
+
+## [PLAN]
+
+1. Аудит всех `MaterialId`/`WorldMaterial`, которые эмитят слои [1]..[4] (grep по
+   `structures.cpp`, `terrain_gen.cpp`, `track_layout.cpp`, `world_gen.cpp`): каждый ID
+   должен иметь осмысленный тайл, без коллизий «два смысла в одном тайле».
+2. POT/padding/bleeding/мипмапы: убедиться, что рамка 4 px продолжает период 248²,
+   а ручная цепочка мипмапов не смешивает тайлы.
+3. Палитры трёх архетипов мира (open/garage/stadium) × 4 сектора: value-контраст.
+4. Время генерации < 100 мс (замер) и детерминизм (hash) атласа.
+5. Валидатор `texture_validate()` (0 ошибок) + приёмочный тест (координация с A6).
+6. `build_native.ps1` → exit 0, все ctest зелёные; `build_wasm.ps1` → exit 0.
+
+## [PROGRESS]
+
+- Реестр смыслов: `WorldMaterialRole` (16 ролей) + `world_material_name/role/for_role`.
+  «Роль ↔ тайл» обязан быть биекцией 16↔16 — два разных смысла не сольются в тайле.
+- Исправлены две коллизии смыслов:
+  - `OPEN_PROP_MESA`: `GROUND_ROCK` (осыпь) → `ROCK` (слоистый камень, как у
+    декора `KIT_MESA`);
+  - `OPEN_PROP_START_ARCH`: `METAL` → `GATE` (согласовано с декором
+    `KIT_START_ARCH`; рама старта = акцентная рама ворот).
+- Палитры: `GARAGE_PALETTES` и `STADIUM_PALETTES` (по 4 темы) + таблица
+  `WorldPaletteArchetype`; `world_archetype_palette/name/contrast_ok`. Старый
+  `world_sector_palette` = open-палитра (совместимость с 3b).
+- Валидатор `texture_validate()`: LAYOUT (POT/padding/цепочка), BORDER (рамка =
+  продолжение периода), MIPS (box 2×2 сверяется с пересчётом; общая формула
+  `mip_step<WRITE>` с построением), ALPHA, EMPTY (разброс яркости тайла), ROLES
+  (биекция), EMITTERS (тайл каждого эмиттера = его роль), PALETTE (3×4), TIME.
+  `TextureValidation::atlas_hash` — FNV-1a по всем уровням для детерминизма.
+- Тест `tests/test_texture_atlas.cpp` (новый файл, существующие тесты A6 не
+  менялись): валидатор на реальном мире, материалы секций merged VBO, классы ворот,
+  3×4 палитры, детерминизм по seed, цепочка мипмапов и бюджет памяти.
+
+## [DONE]
+
+**Карта материал → тайл (ABI 16 тайлов, порядок не менялся):**
+
+| # | Материал | Роль | Смысл / эмиттеры |
+|---|---|---|---|
+| 0 | `GROUND` | ground | трава/песок: [2] террейн, `OPEN_PROP_GROUND`, `world_decor_material(3)` |
+| 1 | `GROUND_ROCK` | ground_rock | осыпь/галечник: [2] крутой склон, `OPEN_PROP_GROUND_ROCK` |
+| 2 | `TRACK` | track | утоптанная трасса: [2] коридор |
+| 3 | `CONCRETE` | concrete | бетон: `world_obstacle_material(ARCH)` |
+| 4 | `BRICK` | brick | кладка: `world_obstacle_material(CONE)` |
+| 5 | `METAL` | metal | металл: `world_gate_material(HEX)`, классы launch/ladder, ветроуказатель |
+| 6 | `GATE` | gate_frame | рама ворот: square/champ/hex/ring/arch/micro/dive/start, `KIT_START_ARCH`, старт-арка |
+| 7 | `GATE_FLAG` | flag | ткань: `world_gate_material(ARCH)`, `OPEN_PROP_FLAG`, баннеры старта |
+| 8 | `TUNNEL` | tunnel | тоннель: `world_gate_material(RING)`, легаси ring |
+| 9 | `OBSTACLE` | obstacle | ржавое препятствие: `world_obstacle_material(BARRIER)` |
+| 10 | `ROCK` | rock | камень: [2] скалы, препятствия, меза/обрыв/валун, `KIT_ROCK/MESA` |
+| 11 | `WOOD` | wood | дерево: препятствия FRAME/BARRIER, класс flags, стволы/столбы/флаги |
+| 12 | `FOLIAGE` | foliage | листва: [4] кусты/деревья, `OPEN_PROP_SHRUB`, вариант колонны |
+| 13 | `DRONE` | drone | карбон корпуса дрона (рендер; в мировые слои не входит) |
+| 14 | `MARKER` | emissive | LED ворот/старта/чекпоинтов, столбики-маркеры (`material_is_emissive`) |
+| 15 | `HAZARD` | hazard | hazard-полосы: `world_obstacle_material(TOWER)` |
+
+Новых ID не добавлено: ABI 16 тайлов занят полностью, а смыслы из бэклога уже
+покрыты (асфальт/разметка → `TRACK`, бетон → `CONCRETE`, hazard → `HAZARD`,
+неон/glow → `MARKER`, газон → `GROUND`, металл → `METAL`). «Стекло» потребовало бы
+занять чужой тайл или расширить атлас (major change) — отдельная согласованная задача.
+
+**Реальный мир (default seed, merged VBO):** 10 различных материалов:
+`ground, ground_rock, track, metal, gate_frame, flag, rock, wood, foliage, emissive`.
+Все секции несут ID < 16, у каждого есть имя и роль.
+
+**Палитры 3 архетипов × 4 сектора** (все проходят value-контраст):
+
+| Архетип | 0 | 1 | 2 | 3 |
+|---|---|---|---|---|
+| open | sandstone_day | golden_ridge | shadow_canyon | sunset_finish |
+| garage | entry_ramp | neon_bay | service_tunnel | exit_level |
+| stadium | field_night | west_stand | tunnel_gate | floodlit_finish |
+
+Гарантии контраста те же для всех 12: акцент ярче грунта (×1.15) и всех обычных
+поверхностей, glow ≥ акцента, обрыв < меза < скала, |трасса − грунт| ≥ 0.04.
+
+**Валидатор `texture_validate()` (вызов после `world_generate`):** `errors = 0`.
+
+| Проверка | Текселей | Расхождений |
+|---|---|---|
+| BORDER: рамка = продолжение периода | 64 512 | 0 |
+| MIPS: box 2×2 по тайлам (уровни 1–10) | 1 398 100 (каналы) | 0 |
+| ALPHA: непрозрачность всех уровней | 1 398 101 тексель | 0 |
+| EMPTY: разброс яркости каждого из 16 тайлов | 16 | 0 |
+| ROLES: биекция 16↔16 | 16 | 0 |
+| EMITTERS: тайл = роль эмиттера | 47 проверок | 0 |
+| PALETTE: 3×4 value-контраст | 12 | 0 |
+
+**Время генерации:** 40.5 мс в приёмочном тесте (внутренний замер
+`world_atlas_last_gen_us`); 10 прогонов: min 40.45 / avg 46.54 / max 49.46 мс
+(`-Os`, флаги проекта, Ryzen 5 3600). Бюджет §6.7.6 (< 100 мс) выполнен с запасом
+≈ 2–2.5×. Слой [5] в полном `world_generate`: 40.5–42.3 мс.
+
+**Детерминизм:** hash всей мип-цепочки `0x2C3C400B` стабилен на 10 прогонах; один
+seed → тот же hash, `DEFAULT_SEED + 1` → другой hash (валидатор проходит для обоих
+потоков rng, т.е. проверки не зависят от конкретного seed).
+
+**Память:** не изменилась — 5.33 MiB (уровень 0 4 MiB + мипмапы 1.33 MiB), шумовые
+поля 123 КБ, промежуточный тайл 246 КБ, совместимый тайл земли 256 КБ. Валидатор не
+добавляет буферов (сверка на лету), новые палитры/роли ≈ 1 КБ статики. RAM §8.3
+(80 МБ) не затрагивается.
+
+**Координация с A6:** `tests/test_texture_atlas.cpp` — новый файл (CMake GLOB
+подхватывает сам); существующие тесты не менялись. Владелец `tests/` — A6: тест
+готов к ревью/переносу в его набор.
+
+**Сборка:** `.\scripts\build_native.ps1` → exit 0; **ctest 42/42 passed**
+(включая новый `test_texture_atlas`). `.\scripts\build_wasm.ps1` → exit 0
+(`web/index.html`, ace.wasm 730.7 KB).
+
