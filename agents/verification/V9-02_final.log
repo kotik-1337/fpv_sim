@@ -1,0 +1,50 @@
+﻿hwnd=17761650 title="ACE FPV | DISARMED | FPS 66 | V 16.8 | ATT -0/-6/-159 | RPM    0    0 | FOV 95 TILT 0"
+CAP warmup: title="ACE FPV | DISARMED | FPS 60 | V 16.8 | ATT -2/-1/-160 | RPM    0    0 | FOV 95 TILT 0"
+CAP idle_1: title="ACE FPV | DISARMED | FPS 60 | V 16.8 | ATT +0/-0/-160 | RPM    0    0 | FOV 95 TILT 0"
+CAP idle_2: title="ACE FPV | DISARMED | FPS 60 | V 16.8 | ATT +0/-0/-160 | RPM    0    0 | FOV 95 TILT 0"
+CAP idle_3: title="ACE FPV | DISARMED | FPS 60 | V 16.8 | ATT +0/-0/-160 | RPM    0    0 | FOV 95 TILT 0"
+CAP hudoff_tmp: title="ACE FPV | DISARMED | FPS 60 | V 16.8 | ATT -2/-4/-160 | RPM    0    0 | FOV 95 TILT 0"
+CAP hudoff: title="ACE FPV | DISARMED | FPS 60 | V 16.8 | ATT -2/-1/-160 | RPM    0    0 | FOV 95 TILT 0"
+CAP hudoff_2: title="ACE FPV | DISARMED | FPS 60 | V 16.8 | ATT +5/+0/-160 | RPM    0    0 | FOV 95 TILT 0"
+CAP hudoff_3: title="ACE FPV | DISARMED | FPS 60 | V 16.8 | ATT +5/+0/-160 | RPM    0    0 | FOV 95 TILT 0"
+CAP hudon_tmp: title="ACE FPV | DISARMED | FPS 60 | V 16.8 | ATT -4/-1/-160 | RPM    0    0 | FOV 95 TILT 0"
+CAP hudon: title="ACE FPV | DISARMED | FPS 60 | V 16.8 | ATT +3/-2/-160 | RPM    0    0 | FOV 95 TILT 0"
+CAP W: title="ACE FPV | DISARMED | FPS 60 | V 16.8 | ATT -2/+1/-160 | RPM    0    0 | FOV 95 TILT 0"
+CAP D: title="ACE FPV | DISARMED | FPS 60 | V 16.8 | ATT +0/+3/-160 | RPM    0    0 | FOV 95 TILT 0"
+CAP L: title="ACE FPV | DISARMED | FPS 60 | V 16.8 | ATT +2/-2/-160 | RPM    0    0 | FOV 95 TILT 0"
+CAP I: title="ACE FPV | DISARMED | FPS 60 | V 16.8 | ATT +3/-2/-160 | RPM    0    0 | FOV 95 TILT 0"
+CAP UP: title="ACE FPV | DISARMED | FPS 60 | V 16.8 | ATT -1/+1/-160 | RPM    0    0 | FOV 95 TILT 1"
+CAP DOWN: title="ACE FPV | DISARMED | FPS 60 | V 16.8 | ATT +0/+4/-160 | RPM    0    0 | FOV 95 TILT 0"
+CAP LEFT: title="ACE FPV | DISARMED | FPS 60 | V 16.8 | ATT -3/+2/-160 | RPM    0    0 | FOV 94 TILT 0"
+CAP RIGHT: title="ACE FPV | DISARMED | FPS 60 | V 16.8 | ATT +2/-0/-160 | RPM    0    0 | FOV 95 TILT 0"
+CAP armed: title="ACE FPV | ARMED | FPS 60 | V 16.8 | ATT +6/-0/-129 | RPM 1500 1904 | FOV 95 TILT 0"
+CAP lift_1: title="ACE FPV | ARMED | FPS 60 | V 16.4 | ATT +50/+17/-104 | RPM 16171 16028 | FOV 95 TILT 0"
+CAP lift_2: title="ACE FPV | ARMED | FPS 60 | V 15.4 | ATT +57/+20/-101 | RPM 22780 22777 | FOV 95 TILT 0"
+CAP fwd_1: title="ACE FPV | ARMED | FPS 60 | V 15.8 | ATT +59/+23/-95 | RPM 23285 17396 | FOV 95 TILT 0"
+CAP fwd_2: title="ACE FPV | ARMED | FPS 60 | V 15.7 | ATT +65/+30/-81 | RPM 23276 17416 | FOV 95 TILT 0"
+CAP coast: title="ACE FPV | ARMED | FPS 60 | V 16.8 | ATT -0/+24/-46 | RPM 1580 1424 | FOV 95 TILT 0"
+CAP disarmed: title="ACE FPV | DISARMED | FPS 60 | V 16.8 | ATT -2/+26/-50 | RPM    0    0 | FOV 95 TILT 0"
+final_title="ACE FPV | DISARMED | FPS 60 | V 16.8 | ATT -2/+26/-50 | RPM    0    0 | FOV 95 TILT 0"
+STATS idle_1: 1280x720 meanL=81,8 lit_bbox=(4,0)-(1276,716)
+STATS hudon: 1280x720 meanL=79,9 lit_bbox=(4,0)-(1276,716)
+STATS hudoff: 1280x720 meanL=82,2 lit_bbox=(4,0)-(1276,716)
+STATS hudoff_2: 1280x720 meanL=83,1 lit_bbox=(4,0)-(1276,716)
+STATS hudoff_3: 1280x720 meanL=80,4 lit_bbox=(4,0)-(1276,716)
+STATS W: 1280x720 meanL=83,1 lit_bbox=(4,0)-(1276,716)
+STATS D: 1280x720 meanL=82,7 lit_bbox=(4,0)-(1276,716)
+STATS L: 1280x720 meanL=80,6 lit_bbox=(4,0)-(1276,716)
+STATS I: 1280x720 meanL=81,9 lit_bbox=(4,0)-(1276,716)
+STATS UP: 1280x720 meanL=81,5 lit_bbox=(4,0)-(1276,716)
+STATS DOWN: 1280x720 meanL=82,8 lit_bbox=(4,0)-(1276,716)
+STATS LEFT: 1280x720 meanL=80,8 lit_bbox=(4,0)-(1276,716)
+STATS RIGHT: 1280x720 meanL=82,7 lit_bbox=(4,0)-(1276,716)
+STATS armed: 1280x720 meanL=77,0 lit_bbox=(4,0)-(1276,716)
+STATS lift_1: 1280x720 meanL=67,3 lit_bbox=(4,0)-(1276,716)
+STATS lift_2: 1280x720 meanL=67,8 lit_bbox=(4,0)-(1276,716)
+STATS fwd_1: 1280x720 meanL=68,0 lit_bbox=(4,0)-(1276,716)
+STATS fwd_2: 1280x720 meanL=71,8 lit_bbox=(4,0)-(1276,716)
+STATS coast: 1280x720 meanL=71,3 lit_bbox=(4,0)-(1276,716)
+STATS disarmed: 1280x720 meanL=70,5 lit_bbox=(4,0)-(1276,716)
+--- flicker: HUD on vs HUD off (РґРІР° РєР°РґСЂР° РїРѕРґСЂСЏРґ, thr 8) ---
+HUD on : idle_2 vs idle_3: pct=24,947 mean=13,615 n=229907
+HUD off: hudoff_2 vs hudoff_3: pct=39,213 mean=23,561 n=361386
