@@ -491,5 +491,5 @@ layout hypothesis: actual 19..19 -> 19-byte classic (8x u16 + 3 buttons?); ос�
 channel bytes: YAW 7-8(raw CH4) THROTTLE 5-6(raw CH3) ROLL 2-2(raw CH1) PITCH 3-4(raw CH2)
 ```
 
-- **Ветка:** `agent/agent4-platform-input/A4-20-radio-probe`.
-- **PR:** ссылка ниже (создаётся после пуша; не мержить: решение оркестратора).
+- **Ветка:** `agent/agent4-platform-input/A4-20-radio-probe` (коммиты `76e9153`, `02b48b8`, `19204de`).
+- **PR:** #75 — https://github.com/kotik-1337/fpv_sim/pull/75 (не мержить: решение оркестратора).
