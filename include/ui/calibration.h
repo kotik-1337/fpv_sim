@@ -93,6 +93,7 @@ constexpr u32 CAL_TRIM_PERCENT = 5;
 struct CalCapture {
     u32 target;                        // сколько семплов нужно
     u32 count;                         // сколько уже набрано
+    u8  ignore_mask;                   // A5-26: оси-тумблеры не участвуют
     i16 v[CAL_AXES][CAL_CAPTURE_MAX];   // отсчёты [ось][индекс]
 };
 
@@ -108,6 +109,11 @@ struct CalCaptureResult {
 // Начать окно на window семплов (зажимается в [16, CAL_CAPTURE_MAX]).
 void cal_capture_begin(CalCapture& cap, u32 window);
 
+// A5-26: исключить оси из окна (bit a = ось a - тумблер). Игнорируемая ось
+// пишется как нейтраль 1500: не двигается и не попадает в cal_capture_apply.
+// Вызывать после cal_capture_begin (begin сбрасывает маску).
+void cal_capture_ignore(CalCapture& cap, u8 mask);
+
 // Добавить семпл. false, если окно уже полно (семпл игнорируется).
 bool cal_capture_push(CalCapture& cap, const StickSample& s);
 
@@ -117,10 +123,257 @@ bool cal_capture_full(const CalCapture& cap);
 // и при неполном (complete=false), чтобы UI мог показать прогресс.
 bool cal_capture_finish(const CalCapture& cap, CalCaptureResult& out);
 
-// Записать в калибровку только те оси, которые двигались:
-// min/max/center и endpoints = снятые min/max. Остальные оси и
-// trim/deadband/reverse не трогаются. false, если окно неполно или всё стоит.
+// Записать в калибровку двигавшиеся оси: min/max/center и endpoints =
+// снятые min/max. Остальные оси и trim/deadband/reverse не трогаются.
+// false, если окно неполно или всё стоит. Низкоуровневый примитив.
 bool cal_capture_apply(const CalCapture& cap, StickCalibration& cal);
+
+// Политика мастера (A7-12 F06): применяется только полный результат -
+// каждая не игнорируемая ось должна двигаться, иначе false и калибровка
+// не меняется. Частичный захват не принимается.
+bool cal_capture_apply_complete(const CalCapture& cap, StickCalibration& cal);
+
+// --- A5-26: классификация каналов, захват центра, автодетект осей ---
+// По мотивам A7-12 (audit/2026-12-14_08-34-32/radio-calibration-research.md):
+// не доверять индексу канала, классифицировать дискретные каналы, захватывать
+// центр по стабильности, детектировать оси направленными действиями.
+
+// StickSample.ch[0..7]: 8 осей USB-джойстика EdgeTX (не только первые 4).
+// CH9..CH16 приходят кнопками (StickSample.buttons), а не осями, поэтому
+// тумблеры/кнопки на CH5+ классифицируются как дискретные и не считаются
+// осями. Большее число осей требует расширения StickSample (A4-19).
+constexpr u32 CAL_CHANNELS = 8;
+
+// Захват центра: канал устоялся, когда значение держится в допуске
+// CAL_CENTER_TOL от медианы окна и медиана не уезжает от опоры серии
+// (защита от дрейфа), подряд CAL_CENTER_HOLD семплов (400 мс при 60 Гц).
+// Таймаута нет: захват завершается только по устойчивости,
+// отмена - пользователем (radio_cal_cancel).
+constexpr i16 CAL_CENTER_TOL  = 25;   // допуск, raw us (~5% хода)
+constexpr u32 CAL_CENTER_HOLD = 24;   // подряд семплов в допуске
+constexpr u32 CAL_CENTER_WIN  = 16;   // окно медианы центра
+
+// Классификация канала по кластерам значений.
+constexpr i16 CAL_LEVEL_TOL    = 30;  // допуск одного кластера, raw us
+constexpr u32 CAL_LEVEL_MAX    = 8;   // максимум запоминаемых кластеров
+constexpr u8  CAL_LEVEL_CONFIRM = 3;  // семплов для подтверждения кластера
+constexpr i16 CAL_SWITCH_SPAN  = 200; // минимальный размах дискретного канала
+// Покрытие хода: доля занятых корзин по 25 us между p5 и p95.
+// Пропорциональный канал заполняет ход непрерывно, тумблер - только позиции.
+constexpr i32 CAL_COVER_BIN = 25;     // корзина покрытия, raw us
+constexpr u32 CAL_COVER_PROP_PCT = 40; // покрытие >= 40% -> пропорциональный
+
+// Гистограмма значений канала: p5/p95 дают робастные края, а память не
+// зависит от длительности захвата (никаких окон-таймаутов).
+constexpr u32 CAL_HIST_BINS = 96;     // 96 бинов по 16 us покрывают 800..2336
+constexpr i32 CAL_HIST_BIN  = 16;     // raw us на бин
+
+// Минимальный ход оси: меньше - «стик не двигался».
+constexpr i16 CAL_AXIS_MIN_SPAN = 300;
+
+// Тип канала (A7-12 §5): переключатели и кнопки - не стики.
+enum CalChannelKind : u8 {
+    CAL_CH_NONE = 0,      // данных ещё нет
+    CAL_CH_STATIC,        // не двигается (шум)
+    CAL_CH_PROPORTIONAL,  // стик, потенциометр, слайдер
+    CAL_CH_2POS,          // двухпозиционный тумблер
+    CAL_CH_3POS,          // трёхпозиционный
+    CAL_CH_MOMENTARY,     // кнопка с возвратом
+    CAL_CH_NPOS           // 4..8 позиций
+};
+
+// Наблюдатель одного канала: диапазон, кластеры значений и их вес.
+// is_switch/is_prop - sticky (гистерезис): решение не отменяется шумом.
+struct CalChannelWatch {
+    i16 lo, hi;                   // наблюдаемый диапазон
+    i16 last;                     // последнее значение
+    u32 count;                    // всего семплов
+    u64 cover;                    // занятые корзины по 25 us: покрытие хода
+    u8  level_count;              // подтверждённых кластеров
+    u8  positions;                // кластеров, далёких от остальных (позиции)
+    i16 level[CAL_LEVEL_MAX];     // значения кластеров
+    u32 weight[CAL_LEVEL_MAX];    // семплов в кластере
+    i16 cand;                     // кандидат в новый кластер
+    u8  cand_count;               // сколько подряд семплов у кандидата
+    bool is_switch;               // sticky: канал дискретный
+    bool is_prop;                 // sticky: кластеров больше, чем у тумблера
+};
+
+void cal_watch_reset(CalChannelWatch& w);
+void cal_watch_push(CalChannelWatch& w, i16 v);
+// Классификация по накопленным данным (STATIC/PROP/2POS/3POS/MOMENTARY/NPOS).
+CalChannelKind cal_watch_kind(const CalChannelWatch& w);
+
+// Нормализация aux/кнопок относительно базовой линии: «нажато» - это
+// отклонение от покоя в любую сторону (1000 или 2000 - не важно).
+i16 cal_aux_baseline(const CalChannelWatch& w);         // самый весомый кластер
+bool cal_aux_active(const CalChannelWatch& w, i16 v);   // |v - baseline| > допуска
+i32 cal_aux_position(const CalChannelWatch& w, i16 v);  // 0..N-1 или -1
+
+// ── Первый шаг мастера: полный диапазон по всем каналам ──
+// Пользователь двигает все стики по полному диапазону, затем Enter.
+// Таймаута и фиксированного окна нет: O(1) памяти на канал.
+struct CalRange {
+    u32 count;                             // семплов
+    u16 hist[CAL_CHANNELS][CAL_HIST_BINS];  // распределение значений
+    CalChannelWatch watch[CAL_CHANNELS];    // классификация тумблеров/кнопок
+};
+
+struct CalRangeResult {
+    i16 min[CAL_CHANNELS];   // робастный минимум (p5)
+    i16 max[CAL_CHANNELS];   // робастный максимум (p95)
+    u8  switch_mask;        // тумблеры/кнопки: не оси
+    u8  moved_mask;         // ход >= CAL_AXIS_MIN_SPAN и не тумблер
+    u32 moved_count;
+    bool complete;          // moved_count >= CAL_AXES: ход есть у всех осей
+};
+
+void cal_range_begin(CalRange& r);
+// Окно не ограничено: всегда true, конец - по решению пользователя.
+bool cal_range_push(CalRange& r, const i16 channels[CAL_CHANNELS]);
+bool cal_range_push(CalRange& r, const StickSample& s);
+// Робастные края, маска тумблеров и полнота. Вызывается по Enter.
+void cal_range_finish(const CalRange& r, CalRangeResult& out);
+
+// Захват центра без таймаута. Каждый канал ch[0..7] держит медиану окна
+// (центр) и серию устойчивости: значение в допуске от медианы, медиана - в
+// допуске от опоры серии. Выход из допуска (дрейф, движение, спайк)
+// начинает серию заново. Тумблеры и явно исключённые каналы (газ) не
+// участвуют в условии готовности.
+struct CalCenter {
+    u32 hold;                          // требуемая серия
+    u32 count;                         // всего семплов
+    u32 win_count;                     // заполненность окна медианы
+    u32 win_pos;                       // позиция в кольцевом окне
+    i16 win[CAL_CHANNELS][CAL_CENTER_WIN];
+    i16 med[CAL_CHANNELS];             // медиана окна (центр)
+    i16 run_med[CAL_CHANNELS];         // медиана в начале серии (защита от дрейфа)
+    u32 stable[CAL_CHANNELS];          // длина серии в допуске
+    CalChannelWatch watch[CAL_CHANNELS];
+    u8  ignore_mask;                  // bit c: не ждать канал (газ)
+    bool done;
+};
+
+void cal_center_begin(CalCenter& c, u32 hold);
+// Исключить каналы из условия готовности (например, газ: 1<<CAL_THROTTLE).
+// Вызывать после begin.
+void cal_center_ignore(CalCenter& c, u8 channel_mask);
+// true, если семпл принят; false - захват уже завершён.
+bool cal_center_push(CalCenter& c, const StickSample& s);
+bool cal_center_done(const CalCenter& c);
+// 0..1: худший прогресс среди профильных (не тумблер/не ignore) каналов.
+f32  cal_center_progress(const CalCenter& c);
+u8   cal_center_switch_mask(const CalCenter& c);   // bit c: тумблер
+u8   cal_center_prop_mask(const CalCenter& c);     // bit c: профильный канал
+
+struct CalCenterResult {
+    i16 center[CAL_CHANNELS];   // медиана по каналам
+    u8  switch_mask;           // тумблеры, исключённые из калибровки осей
+    u8  ignore_mask;           // явно исключённые каналы (газ)
+    u8  prop_mask;             // профильные каналы (ни тумблер, ни ignore)
+    bool done;
+};
+
+// true только при завершённом захвате; out заполняется и при неполном,
+// чтобы UI мог показать прогресс.
+bool cal_center_finish(const CalCenter& c, CalCenterResult& out);
+
+// --- A5-26: пошаговый автодетект осей ---
+
+// Порядок мастера: СНАЧАЛА полный диапазон (CalRange), ЗАТЕМ каждая ось
+// отдельно (CalDetect) - по одному действию пользователя:
+//   «левый стик влево-вправо»  -> YAW,
+//   «левый стик вверх-вниз»    -> THROTTLE,
+//   «правый стик влево-вправо» -> ROLL,
+//   «правый стик вверх-вниз»   -> PITCH.
+// Ось определяется по фактическому движению любого канала ch[0..7]:
+// порядок каналов (AETR/TAER/...) и «левый стик = CH1..4» не предполагаются.
+//
+// Ход канала = p95 - p5 (робастная амплитуда, спайк не расширяет). Канал
+// назначается оси, если его ход >= CAL_AXIS_MIN_SPAN и минимум вдвое больше
+// второго претендента. Устойчивость: движение было CAL_DETECT_HOLD семплов.
+// Таймаута нет: шаг завершает пользователь (Enter = подтвердить/повторить).
+// Инверсия - по доминирующему отклонению от baseline (симметричный ход
+// инверсию не определяет - правится в REVIEW).
+constexpr u32 CAL_DETECT_HOLD = 2;    // семплов движения для устойчивости
+
+enum CalDetectStatus : u8 {
+    CAL_DETECT_NONE = 0,   // данных ещё нет
+    CAL_DETECT_FOUND,      // канал найден
+    CAL_DETECT_RETRY,      // движения нет: повтори шаг
+    CAL_DETECT_CONFLICT    // канал занят другой осью или два канала спорят
+};
+
+struct CalDetectResult {
+    CalDetectStatus status;
+    u32 axis;             // текущая ось
+    u8  channel;          // лучший канал (0..7), валиден при FOUND
+    bool inverted;        // движение против ожидаемого направления оси
+    i16 travel;           // ход лучшего канала, raw us
+    u8  rival;            // второй претендент (CONFLICT), 0xFF = нет
+    i16 rival_travel;
+    u32 conflict_axis;    // ось, за которой уже закреплён канал (CONFLICT)
+};
+
+// Сессия детекта: переживает шаги и хранит назначения осей.
+// Ожидаемое положительное направление осей: Roll вправо, Pitch вверх,
+// Throttle вверх, Yaw вправо; обратное движение даёт inverted.
+struct CalDetect {
+    bool session;                          // сессия начата
+    u32 axis;                              // текущий шаг
+    i16 baseline[CAL_CHANNELS];             // покой на шаге
+    u16 hist[CAL_CHANNELS][CAL_HIST_BINS];  // распределение значений шага
+    u32 count;                             // семплов шага
+    u32 move_cnt[CAL_CHANNELS];             // семплов с ходом > CAL_MOVE_MIN
+    i32 rest_sum[CAL_CHANNELS];             // сумма значений в покое
+    u32 rest_n[CAL_CHANNELS];               // семплов в покое
+    i16 noise[CAL_CHANNELS];                // макс. отклонение в покое
+    CalChannelWatch watch[CAL_CHANNELS];
+    u8  switch_mask;                       // bit c: тумблер (из захвата центра)
+    u8  assigned[CAL_AXES];                 // назначенный канал + 1 (0 = нет)
+    u8  assigned_inv;                      // bit a: инверсия оси a
+    i16 assigned_rest[CAL_AXES];            // центр канала оси при назначении
+    i16 assigned_p5[CAL_AXES];              // робастные края шага назначения
+    i16 assigned_p95[CAL_AXES];
+    i16 assigned_noise[CAL_AXES];           // шум покоя канала (deadband)
+    u8  solved_mask;                       // bit a: ось назначена
+};
+
+// Сброс сессии (назначения, наблюдения). Вызывать перед первым begin;
+// begin на «чистой» структуре делает это сам.
+void cal_detect_reset(CalDetect& d);
+
+// Исключить каналы-тумблеры (маска из cal_center_switch_mask).
+// Переживает шаги; cal_detect_reset сбрасывает.
+void cal_detect_ignore_switches(CalDetect& d, u8 switch_mask);
+
+// Начать шаг для оси axis (CAL_ROLL..CAL_YAW); baseline - текущие 8 каналов.
+void cal_detect_begin(CalDetect& d, u32 axis, const i16 baseline[CAL_CHANNELS]);
+
+// Подать семпл шага. Окно не ограничено (никаких таймаутов); false только
+// без начатой сессии или при null-канале.
+bool cal_detect_push(CalDetect& d, const i16 channels[CAL_CHANNELS]);
+bool cal_detect_push(CalDetect& d, const StickSample& s);
+
+CalDetectResult cal_detect_result(const CalDetect& d);
+
+// Зафиксировать результат шага: назначить канал оси, сохранить p5/p95 и
+// покой. confirm=true разрешает конфликт (дубликат канала или два канала
+// на одну ось) после явного подтверждения пользователя.
+bool cal_detect_commit(CalDetect& d, bool confirm = false);
+
+// Заполнить StickCalibration по итогам мастера: endpoints - из полного
+// диапазона (CalRangeResult, объединяются с краями шага оси), center -
+// покой оси, deadband - из шума покоя, reverse_mask - из знака движения.
+// Газ односторонний: endpoint_lo = idle, center = середина диапазона.
+// trim не трогается.
+//
+// Частичный результат не применяется: нужны все 4 оси и полный диапазон
+// каждой (span >= CAL_AXIS_MIN_SPAN), иначе false и cal не меняется.
+// Раскладка канал -> ось остаётся в CalDetect: для рантайма нужен
+// source_ch в профиле (A5-30).
+bool cal_detect_fill(const CalDetect& d, const CalRangeResult& range,
+                     StickCalibration& cal);
 
 // --- Сериализация POD в профиль (A5-22d) ---
 

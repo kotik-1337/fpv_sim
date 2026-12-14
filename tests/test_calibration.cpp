@@ -1,6 +1,9 @@
 // A5-22: тест чистой логики калибровки пульта (без HID-драйвера и UI).
 // Покрывает: min/max/center, deadband, trim, endpoints, reverse, clamp,
 // NaN-защиту, захват окна (выбросы, «стик не двигался»), round-trip и газ отдельно.
+// A5-26: классификация тумблеров, устойчивый захват центра, пошаговый
+// автодетект осей (неожиданный канал, инверсия, шум, конфликты) и заполнение
+// StickCalibration.
 #include "ui/calibration.h"
 #include <cmath>
 #include <cstdio>
@@ -374,6 +377,514 @@ static void test_serialize() {
     CHECK(!cal_save(bad, buf, CAL_BLOB_SIZE));
 }
 
+// ── A5-26: классификация, центр, автодетект ───────────────────────────
+
+static void fill_channels(i16 ch[CAL_CHANNELS], i16 v) {
+    for (u32 i = 0; i < CAL_CHANNELS; ++i) ch[i] = v;
+}
+
+// Классификация каналов по кластерам значений.
+static void test_watch_classify() {
+    CalChannelWatch w;
+
+    // STATIC: только шум.
+    cal_watch_reset(w);
+    for (u32 i = 0; i < 60; ++i) cal_watch_push(w, static_cast<i16>(1500 + static_cast<i32>(i % 3) - 1));
+    CHECK(cal_watch_kind(w) == CAL_CH_STATIC);
+
+    // PROP: плавный проход по всему ходу.
+    cal_watch_reset(w);
+    for (i32 v = 1000; v <= 2000; v += 20) cal_watch_push(w, static_cast<i16>(v));
+    CHECK(cal_watch_kind(w) == CAL_CH_PROPORTIONAL);
+    CHECK(!w.is_switch);
+
+    // 2POS.
+    cal_watch_reset(w);
+    for (u32 r = 0; r < 4; ++r) {
+        for (u32 i = 0; i < 10; ++i) cal_watch_push(w, 1000);
+        for (u32 i = 0; i < 10; ++i) cal_watch_push(w, 2000);
+    }
+    CHECK(cal_watch_kind(w) == CAL_CH_2POS);
+    CHECK(w.is_switch);
+
+    // 3POS.
+    cal_watch_reset(w);
+    const i16 pos3[3] = {1000, 1500, 2000};
+    for (u32 r = 0; r < 3; ++r)
+        for (u32 p = 0; p < 3; ++p)
+            for (u32 i = 0; i < 8; ++i) cal_watch_push(w, pos3[p]);
+    CHECK(cal_watch_kind(w) == CAL_CH_3POS);
+
+    // MOMENTARY: покой доминирует, нажатие короткое.
+    cal_watch_reset(w);
+    for (u32 i = 0; i < 90; ++i) cal_watch_push(w, 1500);
+    for (u32 i = 0; i < 5; ++i) cal_watch_push(w, 2000);
+    cal_watch_push(w, 1500);
+    CHECK(cal_watch_kind(w) == CAL_CH_MOMENTARY);
+
+    // NPOS: 5 позиций.
+    cal_watch_reset(w);
+    const i16 pos5[5] = {1000, 1250, 1500, 1750, 2000};
+    for (u32 r = 0; r < 2; ++r)
+        for (u32 p = 0; p < 5; ++p)
+            for (u32 i = 0; i < 8; ++i) cal_watch_push(w, pos5[p]);
+    CHECK(cal_watch_kind(w) == CAL_CH_NPOS);
+
+    // Одиночный спайк не делает канал тумблером.
+    cal_watch_reset(w);
+    for (u32 i = 0; i < 50; ++i) cal_watch_push(w, 1500);
+    cal_watch_push(w, 2000);
+    for (u32 i = 0; i < 50; ++i) cal_watch_push(w, 1500);
+    CHECK(!w.is_switch);
+}
+
+// «Нажато» = отклонение от базовой линии, а не абсолютное 1000/2000.
+static void test_aux_normalize() {
+    CalChannelWatch w;
+    cal_watch_reset(w);
+    for (u32 i = 0; i < 90; ++i) cal_watch_push(w, 1500);
+    for (u32 i = 0; i < 10; ++i) cal_watch_push(w, 2000);
+    CHECK(cal_aux_baseline(w) == 1500);
+    CHECK(!cal_aux_active(w, 1500));
+    CHECK(cal_aux_active(w, 2000));
+
+    // Инвертированная полярность: покой 2000.
+    cal_watch_reset(w);
+    for (u32 i = 0; i < 90; ++i) cal_watch_push(w, 2000);
+    for (u32 i = 0; i < 10; ++i) cal_watch_push(w, 1000);
+    CHECK(cal_aux_baseline(w) == 2000);
+    CHECK(cal_aux_active(w, 1000));
+    CHECK(!cal_aux_active(w, 2000));
+
+    // 3POS: позиция по возрастанию уровня.
+    cal_watch_reset(w);
+    const i16 pos3[3] = {1000, 1500, 2000};
+    for (u32 r = 0; r < 3; ++r)
+        for (u32 p = 0; p < 3; ++p)
+            for (u32 i = 0; i < 8; ++i) cal_watch_push(w, pos3[p]);
+    CHECK(cal_aux_position(w, 1000) == 0);
+    CHECK(cal_aux_position(w, 1500) == 1);
+    CHECK(cal_aux_position(w, 2000) == 2);
+    CHECK(cal_aux_position(w, 1600) == 1);
+}
+
+static i16 noise8(u32 i) { return (i & 1u) ? static_cast<i16>(8) : static_cast<i16>(-8); }
+
+// Центр фиксируется по устойчивости, спайк сбрасывает серию.
+static void test_center_stable() {
+    CalCenter cc;
+    cal_center_begin(cc, CAL_CENTER_HOLD);
+    CHECK(!cal_center_done(cc));
+    CHECK(cal_center_progress(cc) == 0.0f);
+
+    for (u32 i = 0; i < 20; ++i) {
+        const i16 n = noise8(i);
+        CHECK(cal_center_push(cc, make_sample(static_cast<i16>(1500 + n),
+                                              static_cast<i16>(1500 - n),
+                                              static_cast<i16>(1000 + n), 1500)));
+    }
+    CHECK(cal_center_push(cc, make_sample(1650, 1500, 1000, 1500)));   // спайк
+    CHECK(!cal_center_done(cc));
+    CHECK(cal_center_progress(cc) < 1.0f);
+
+    for (u32 i = 0; i < CAL_CENTER_HOLD + 10; ++i) {
+        const i16 n = noise8(i);
+        cal_center_push(cc, make_sample(static_cast<i16>(1500 + n),
+                                        static_cast<i16>(1500 - n),
+                                        static_cast<i16>(1000 + n), 1500));
+    }
+    CHECK(cal_center_done(cc));
+    CHECK_NEAR(cal_center_progress(cc), 1.0f, 1e-6f);
+    CHECK(!cal_center_push(cc, make_sample(1500, 1500, 1000, 1500)));  // захват закрыт
+
+    CalCenterResult r;
+    CHECK(cal_center_finish(cc, r));
+    CHECK(r.done);
+    CHECK(r.switch_mask == 0);
+    CHECK(r.ignore_mask == 0);
+    CHECK(r.prop_mask == 0xFF);
+    CHECK(std::abs(r.center[CAL_ROLL] - 1500) <= 10);
+    CHECK(std::abs(r.center[CAL_PITCH] - 1500) <= 10);
+    CHECK(std::abs(r.center[CAL_THROTTLE] - 1000) <= 10);
+    CHECK(std::abs(r.center[CAL_YAW] - 1500) <= 10);
+}
+
+// Тумблер CH5 не блокирует захват центра и попадает в switch_mask.
+static void test_center_switch_ignored() {
+    CalCenter cc;
+    cal_center_begin(cc, CAL_CENTER_HOLD);
+    for (u32 i = 0; i < 10; ++i) {
+        StickSample s = make_sample(1500, 1500, 1000, 1500);
+        s.ch[4] = ((i / 5) % 2) ? 2000 : 1000;   // CH5 переключается
+        CHECK(cal_center_push(cc, s));
+    }
+    CHECK((cal_center_switch_mask(cc) & 0x10u) != 0);
+    CHECK((cal_center_prop_mask(cc) & 0x10u) == 0);
+    CHECK(cal_center_progress(cc) > 0.25f);   // тумблер не тормозит остальных
+
+    for (u32 i = 0; i < CAL_CENTER_HOLD; ++i) {
+        StickSample s = make_sample(1500, 1500, 1000, 1500);
+        s.ch[4] = ((i / 5) % 2) ? 1000 : 2000;
+        cal_center_push(cc, s);
+    }
+    CHECK(cal_center_done(cc));
+    CalCenterResult r;
+    CHECK(cal_center_finish(cc, r));
+    CHECK((r.switch_mask & 0x10u) != 0);
+    CHECK((r.prop_mask & 0x10u) == 0);
+}
+
+// Газ не участвует в захвате центра (не центрирующийся стик).
+static void test_center_ignore() {
+    CalCenter cc;
+    cal_center_begin(cc, CAL_CENTER_HOLD);
+    cal_center_ignore(cc, 1u << CAL_THROTTLE);
+    for (u32 i = 0; i < CAL_CENTER_HOLD + 5; ++i) {
+        const i16 thr = static_cast<i16>(1000 + static_cast<i32>(i) * 10);   // газ едет
+        cal_center_push(cc, make_sample(1500, 1500, thr, 1500));
+    }
+    CHECK(cal_center_done(cc));
+    CalCenterResult r;
+    CHECK(cal_center_finish(cc, r));
+    CHECK((r.ignore_mask & (1u << CAL_THROTTLE)) != 0);
+    CHECK((r.prop_mask & (1u << CAL_THROTTLE)) == 0);
+    CHECK(!(r.switch_mask & (1u << CAL_THROTTLE)));
+}
+
+// Дрейф не даёт серии устойчивости: центр не фиксируется с мусором.
+static void test_center_drift_not_captured() {
+    CalCenter cc;
+    cal_center_begin(cc, CAL_CENTER_HOLD);
+    for (u32 i = 0; i < 500; ++i) {
+        const i16 drift = static_cast<i16>(1500 + static_cast<i32>(i % 100) * 4);
+        CHECK(cal_center_push(cc, make_sample(drift, 1500, 1000, 1500)));
+    }
+    CHECK(!cal_center_done(cc));
+    CHECK(cal_center_progress(cc) < 1.0f);
+    CalCenterResult r;
+    CHECK(!cal_center_finish(cc, r));
+    CHECK(!r.done);
+}
+
+// Захват диапазона: игнорируемая ось не перезаписывается, частичный
+// результат не применяется.
+static void test_capture_ignore_and_complete() {
+    CalCapture cap;
+    cal_capture_begin(cap, 128);
+    cal_capture_ignore(cap, 0x02);   // Pitch - тумблер
+    for (u32 i = 0; i < 128; ++i) {
+        const i16 roll = static_cast<i16>(1200 + static_cast<i32>(i % 200));
+        const i16 pitch = (i & 1u) ? 2000 : 1000;
+        const i16 thr = (i & 1u) ? 2000 : 1000;
+        const i16 yaw = static_cast<i16>(1800 - static_cast<i32>(i % 200));
+        CHECK(cal_capture_push(cap, make_sample(roll, pitch, thr, yaw)));
+    }
+    CalCaptureResult r;
+    CHECK(cal_capture_finish(cap, r));
+    CHECK((r.moved_mask & 0x02u) == 0);
+    CHECK((r.moved_mask & 0x0Du) == 0x0D);
+    CHECK(r.max[CAL_PITCH] - r.min[CAL_PITCH] == 0);
+
+    StickCalibration c = cal_default();
+    c.center[CAL_PITCH] = 1490;
+    CHECK(cal_capture_apply_complete(cap, c));
+    CHECK(c.center[CAL_PITCH] == 1490);   // не перезаписана
+    CHECK(c.min[CAL_ROLL] != CAL_RAW_MIN);
+
+    // Частичный захват (ось стояла) не применяется политикой мастера.
+    CalCapture part;
+    cal_capture_begin(part, 64);
+    for (u32 i = 0; i < 64; ++i) {
+        CHECK(cal_capture_push(part, make_sample(static_cast<i16>(1200 + static_cast<i32>(i % 100)),
+                                                1500, 1500, 1500)));
+    }
+    StickCalibration before = cal_default();
+    CHECK(!cal_capture_apply_complete(part, before));
+    CHECK(before.min[CAL_ROLL] == CAL_RAW_MIN);
+}
+
+// Направленный ход стика: 5 семплов у края, 25 на переход, 5 у другого края.
+// Покрытие хода высокое, поэтому канал остаётся пропорциональным.
+static void drive_axis(CalDetect& d, const i16 base[CAL_CHANNELS], u32 ch, i16 lo, i16 hi) {
+    const i32 span = static_cast<i32>(hi) - lo;
+    for (u32 i = 0; i < 120; ++i) {
+        i16 s[CAL_CHANNELS];
+        for (u32 c = 0; c < CAL_CHANNELS; ++c) s[c] = base[c];
+        const u32 ph = i % 60;
+        i32 v;
+        if (ph < 5) v = lo;
+        else if (ph < 30) v = lo + span * static_cast<i32>(ph - 5) / 25;
+        else if (ph < 35) v = hi;
+        else v = hi - span * static_cast<i32>(ph - 35) / 25;
+        s[ch] = static_cast<i16>(v);
+        cal_detect_push(d, s);
+    }
+}
+
+// Ось находится на «неожиданном» канале CH6.
+static void test_detect_unexpected_channel() {
+    CalDetect d;
+    cal_detect_reset(d);
+    i16 base[CAL_CHANNELS];
+    fill_channels(base, 1500);
+    base[CAL_THROTTLE] = 1000;
+    cal_detect_begin(d, CAL_ROLL, base);
+    drive_axis(d, base, 5, 1100, 1900);
+    const CalDetectResult r = cal_detect_result(d);
+    CHECK(r.status == CAL_DETECT_FOUND);
+    CHECK(r.channel == 5);
+    CHECK(!r.inverted);
+    CHECK(r.travel >= 700);
+    CHECK(cal_detect_commit(d));
+    CHECK(d.assigned[CAL_ROLL] == 6);   // канал + 1
+}
+
+// Инверсия: движение оси против ожидаемого направления.
+static void test_detect_inversion() {
+    CalDetect d;
+    cal_detect_reset(d);
+    i16 base[CAL_CHANNELS];
+    fill_channels(base, 1500);
+    cal_detect_begin(d, CAL_PITCH, base);
+    drive_axis(d, base, 1, 1100, 1600);   // вниз больше, чем вверх
+    const CalDetectResult r = cal_detect_result(d);
+    CHECK(r.status == CAL_DETECT_FOUND);
+    CHECK(r.channel == 1);
+    CHECK(r.inverted);
+}
+
+// Нет движения (только шум) -> RETRY; затем реальный ход -> FOUND.
+static void test_detect_no_movement() {
+    CalDetect d;
+    cal_detect_reset(d);
+    i16 base[CAL_CHANNELS];
+    fill_channels(base, 1500);
+    base[CAL_THROTTLE] = 1000;
+    cal_detect_begin(d, CAL_YAW, base);
+    for (u32 i = 0; i < 100; ++i) {
+        i16 s[CAL_CHANNELS];
+        for (u32 c = 0; c < CAL_CHANNELS; ++c) s[c] = static_cast<i16>(base[c] + static_cast<i32>(i % 3) - 1);
+        CHECK(cal_detect_push(d, s));
+    }
+    CalDetectResult r = cal_detect_result(d);
+    CHECK(r.status == CAL_DETECT_RETRY);
+    CHECK(r.channel == 0xFF);
+
+    // Повтор шага: пользователь двигает стик.
+    cal_detect_begin(d, CAL_YAW, base);
+    drive_axis(d, base, 3, 1100, 1900);
+    r = cal_detect_result(d);
+    CHECK(r.status == CAL_DETECT_FOUND);
+    CHECK(r.channel == 3);
+}
+
+// Два канала двигаются одинаково -> неоднозначность, нужно подтверждение.
+static void test_detect_ambiguous() {
+    CalDetect d;
+    cal_detect_reset(d);
+    i16 base[CAL_CHANNELS];
+    fill_channels(base, 1500);
+    cal_detect_begin(d, CAL_ROLL, base);
+    const i32 span = 800;
+    for (u32 i = 0; i < 120; ++i) {
+        i16 s[CAL_CHANNELS];
+        for (u32 c = 0; c < CAL_CHANNELS; ++c) s[c] = base[c];
+        const u32 ph = i % 60;
+        i32 v;
+        if (ph < 5) v = 0;
+        else if (ph < 30) v = span * static_cast<i32>(ph - 5) / 25;
+        else if (ph < 35) v = span;
+        else v = span - span * static_cast<i32>(ph - 35) / 25;
+        s[0] = static_cast<i16>(1100 + v);
+        s[2] = static_cast<i16>(1900 - v);
+        cal_detect_push(d, s);
+    }
+    const CalDetectResult r = cal_detect_result(d);
+    CHECK(r.status == CAL_DETECT_CONFLICT);
+    CHECK(r.rival != 0xFF);
+    CHECK(!cal_detect_commit(d));            // без подтверждения нельзя
+    CHECK(cal_detect_commit(d, true));       // подтвердили - берём лучший
+}
+
+// Один канал не может быть двумя осями без подтверждения.
+static void test_detect_duplicate_channel() {
+    CalDetect d;
+    cal_detect_reset(d);
+    i16 base[CAL_CHANNELS];
+    fill_channels(base, 1500);
+    cal_detect_begin(d, CAL_ROLL, base);
+    drive_axis(d, base, 0, 1100, 1900);
+    CHECK(cal_detect_commit(d));
+
+    cal_detect_begin(d, CAL_PITCH, base);
+    drive_axis(d, base, 0, 1100, 1900);
+    const CalDetectResult r = cal_detect_result(d);
+    CHECK(r.status == CAL_DETECT_CONFLICT);
+    CHECK(r.conflict_axis == CAL_ROLL);
+    CHECK(!cal_detect_commit(d));
+    CHECK(cal_detect_commit(d, true));       // явное подтверждение
+    CHECK(d.assigned[CAL_PITCH] == 1);
+}
+
+// Тумблер не назначается осью: ни по классификации, ни по маске из центра.
+static void test_detect_switch_rejected() {
+    CalDetect d;
+    cal_detect_reset(d);
+    i16 base[CAL_CHANNELS];
+    fill_channels(base, 1500);
+    base[CAL_THROTTLE] = 1000;
+
+    cal_detect_begin(d, CAL_YAW, base);
+    for (u32 i = 0; i < 80; ++i) {
+        i16 s[CAL_CHANNELS];
+        for (u32 c = 0; c < CAL_CHANNELS; ++c) s[c] = base[c];
+        s[4] = ((i / 5) % 2) ? 2000 : 1000;   // CH5-тумблер
+        cal_detect_push(d, s);
+    }
+    CalDetectResult r = cal_detect_result(d);
+    CHECK(r.status == CAL_DETECT_RETRY);
+    CHECK(r.channel == 0xFF);
+
+    // Маска тумблеров из захвата центра тоже исключает канал.
+    cal_detect_reset(d);
+    cal_detect_ignore_switches(d, 0x01);
+    cal_detect_begin(d, CAL_ROLL, base);
+    drive_axis(d, base, 0, 1100, 1900);
+    r = cal_detect_result(d);
+    CHECK(r.status == CAL_DETECT_RETRY);
+}
+
+// Первый шаг: полный диапазон по всем каналам, тумблеры исключены.
+static void test_range_capture() {
+    CalRange r;
+    cal_range_begin(r);
+    for (u32 i = 0; i < 120; ++i) {
+        i16 ch[CAL_CHANNELS];
+        fill_channels(ch, 1500);
+        const u32 ph = i % 60;
+        i32 k;
+        if (ph < 5) k = 0;
+        else if (ph < 30) k = static_cast<i32>(ph - 5) * 1000 / 25;
+        else if (ph < 35) k = 1000;
+        else k = 1000 - static_cast<i32>(ph - 35) * 1000 / 25;
+        ch[CAL_ROLL] = static_cast<i16>(1000 + k);
+        ch[CAL_PITCH] = static_cast<i16>(2000 - k);
+        ch[CAL_THROTTLE] = static_cast<i16>(1000 + k);
+        ch[CAL_YAW] = static_cast<i16>(1000 + k);
+        ch[4] = ((i / 10) % 2) ? 2000 : 1000;   // CH5-тумблер
+        CHECK(cal_range_push(r, ch));          // окно не ограничено
+    }
+    CalRangeResult rr;
+    cal_range_finish(r, rr);
+    CHECK((rr.switch_mask & 0x10u) != 0);
+    CHECK((rr.moved_mask & 0x0Fu) == 0x0F);
+    CHECK(rr.complete);
+    CHECK(rr.moved_count >= CAL_AXES);
+    CHECK(std::abs(rr.min[CAL_ROLL] - 1000) <= 25);
+    CHECK(std::abs(rr.max[CAL_ROLL] - 2000) <= 25);
+    CHECK(std::abs(rr.max[CAL_THROTTLE] - 2000) <= 25);
+
+    // Неполный диапазон: двигались только две оси.
+    CalRange part;
+    cal_range_begin(part);
+    for (u32 i = 0; i < 60; ++i) {
+        i16 ch[CAL_CHANNELS];
+        fill_channels(ch, 1500);
+        ch[CAL_ROLL] = static_cast<i16>(1000 + static_cast<i32>(i % 60) * 16);
+        ch[CAL_PITCH] = static_cast<i16>(2000 - static_cast<i32>(i % 60) * 16);
+        cal_range_push(part, ch);
+    }
+    CalRangeResult pr;
+    cal_range_finish(part, pr);
+    CHECK(!pr.complete);
+    CHECK(pr.moved_count == 2);
+}
+
+// Порядок мастера: диапазон (все оси) -> по одной оси -> заполнение.
+// Заполняется только полный результат: все 4 оси и полные диапазоны.
+static void test_detect_fill() {
+    CalRange range;
+    cal_range_begin(range);
+    for (u32 i = 0; i < 120; ++i) {
+        i16 ch[CAL_CHANNELS];
+        fill_channels(ch, 1500);
+        const u32 ph = i % 60;
+        i32 k;
+        if (ph < 5) k = 0;
+        else if (ph < 30) k = static_cast<i32>(ph - 5) * 1000 / 25;
+        else if (ph < 35) k = 1000;
+        else k = 1000 - static_cast<i32>(ph - 35) * 1000 / 25;
+        ch[CAL_ROLL] = static_cast<i16>(1000 + k);
+        ch[CAL_PITCH] = static_cast<i16>(2000 - k);
+        ch[CAL_THROTTLE] = static_cast<i16>(1000 + k);
+        ch[CAL_YAW] = static_cast<i16>(1000 + k);
+        cal_range_push(range, ch);
+    }
+    CalRangeResult rr;
+    cal_range_finish(range, rr);
+    CHECK(rr.complete);
+
+    CalDetect d;
+    cal_detect_reset(d);
+    i16 base[CAL_CHANNELS];
+    fill_channels(base, 1500);
+    base[CAL_THROTTLE] = 1000;
+
+    cal_detect_begin(d, CAL_YAW, base);       // порядок подсказок мастера
+    drive_axis(d, base, 3, 1100, 1900);
+    CHECK(cal_detect_commit(d));
+
+    cal_detect_begin(d, CAL_THROTTLE, base);
+    drive_axis(d, base, 2, 1000, 2000);
+    CHECK(cal_detect_commit(d));
+
+    cal_detect_begin(d, CAL_ROLL, base);
+    drive_axis(d, base, 0, 1100, 1900);
+    CHECK(cal_detect_commit(d));
+
+    cal_detect_begin(d, CAL_PITCH, base);
+    drive_axis(d, base, 1, 1100, 1600);       // вниз доминирует -> инверсия
+    CHECK(cal_detect_commit(d));
+
+    CHECK(d.assigned[CAL_YAW] == 4);
+    CHECK(d.assigned[CAL_THROTTLE] == 3);
+    CHECK(d.assigned[CAL_ROLL] == 1);
+    CHECK(d.assigned[CAL_PITCH] == 2);
+
+    StickCalibration cal = cal_default();
+    CHECK(cal_detect_fill(d, rr, cal));
+    CHECK(cal_validate(cal));
+    CHECK(cal.reverse_mask == (1u << CAL_PITCH));
+    // Endpoints - из полного диапазона.
+    CHECK(std::abs(cal.min[CAL_ROLL] - 1000) <= 25);
+    CHECK(std::abs(cal.max[CAL_ROLL] - 2000) <= 25);
+    CHECK(std::abs(cal.center[CAL_ROLL] - 1500) <= 10);
+    CHECK(cal.deadband[CAL_ROLL] >= 5);
+    CHECK(cal.endpoint_lo[CAL_THROTTLE] >= 975 && cal.endpoint_lo[CAL_THROTTLE] <= 1025);
+    CHECK(cal.endpoint_hi[CAL_THROTTLE] >= 1975 && cal.endpoint_hi[CAL_THROTTLE] <= 2025);
+    CHECK(cal_apply_axis(cal, CAL_THROTTLE, 1000.0f) <= 0.03f);
+    CHECK(cal_apply_axis(cal, CAL_THROTTLE, 2000.0f) >= 0.95f);
+    CHECK_NEAR(cal_apply_axis(cal, CAL_ROLL, 2000.0f), 1.0f, 0.05f);
+    CHECK_NEAR(cal_apply_axis(cal, CAL_ROLL, 1000.0f), -1.0f, 0.05f);
+    // Pitch инвертирован: вниз -> +1, вверх -> -1.
+    CHECK_NEAR(cal_apply_axis(cal, CAL_PITCH, 1000.0f), 1.0f, 0.05f);
+    CHECK_NEAR(cal_apply_axis(cal, CAL_PITCH, 2000.0f), -1.0f, 0.05f);
+
+    // Частичный результат не применяется.
+    StickCalibration keep = cal_default();
+    CalDetect partial = d;
+    partial.solved_mask = static_cast<u8>(partial.solved_mask & ~(1u << CAL_YAW));
+    CHECK(!cal_detect_fill(partial, rr, keep));
+    CHECK(keep.min[CAL_ROLL] == CAL_RAW_MIN);
+    CalRangeResult narrow = rr;
+    narrow.min[0] = 1400;   // диапазон Roll не полный
+    narrow.max[0] = 1600;
+    CalDetect one = d;
+    one.assigned_p5[CAL_ROLL] = 1400;
+    one.assigned_p95[CAL_ROLL] = 1600;
+    CHECK(!cal_detect_fill(one, narrow, keep));
+}
+
 int main() {
     test_default_reset();
     test_validate();
@@ -389,6 +900,21 @@ int main() {
     test_capture_not_moved();
     test_capture_incomplete();
     test_serialize();
+    test_watch_classify();
+    test_aux_normalize();
+    test_center_stable();
+    test_center_switch_ignored();
+    test_center_ignore();
+    test_center_drift_not_captured();
+    test_capture_ignore_and_complete();
+    test_detect_unexpected_channel();
+    test_detect_inversion();
+    test_detect_no_movement();
+    test_detect_ambiguous();
+    test_detect_duplicate_channel();
+    test_detect_switch_rejected();
+    test_range_capture();
+    test_detect_fill();
     if (failures) {
         std::printf("test_calibration: FAILED (%d)\n", failures);
         return 1;
