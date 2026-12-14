@@ -9,9 +9,8 @@ namespace fs {
 
 namespace {
 
-// Окна захвата мастера. Семпл подаётся раз в кадр UI (~60 Гц):
-// центр ~1 с, диапазон ~4 с.
-constexpr u32 RADIO_CENTER_SAMPLES = 64;
+// Окно захвата диапазона. Семпл подаётся раз в кадр UI (~60 Гц), ~4 с.
+// Центр захватывается по устойчивости (A5-26), без таймаута.
 constexpr u32 RADIO_RANGE_SAMPLES  = 256;
 
 // Размах оси, при котором полоса прогресса в шаге RANGE считается полной.
@@ -23,7 +22,10 @@ constexpr f32 RADIO_DEADBAND_MAX = 200.0f;
 struct RadioState {
     StickCalibration draft;     // черновик мастера
     RadioCalStep step;
+    CalCenter center;           // A5-26: устойчивый захват центра
     CalCapture cap;
+    u8  switch_mask;            // каналы-тумблеры (не оси)
+    u8  shown_switches;         // что уже показано в статусе
     i16 live_min[CAL_AXES];      // живой размах текущего окна
     i16 live_max[CAL_AXES];
     f32 deadband;               // общий deadband-слайдер шага REVIEW
@@ -95,7 +97,11 @@ void radio_cal_start() {
     g_radio.draft = radio_cal_current();
     g_radio.deadband = static_cast<f32>(g_radio.draft.deadband[0]);
     g_radio.step = RADIO_CAL_CENTER;
-    begin_capture(RADIO_CENTER_SAMPLES);
+    // A5-26: центр по устойчивости, без таймаута; газ не центрируется.
+    cal_center_begin(g_radio.center, CAL_CENTER_HOLD);
+    cal_center_ignore(g_radio.center, static_cast<u8>(1u << CAL_THROTTLE));
+    g_radio.switch_mask = 0;
+    g_radio.shown_switches = 0;
     set_status("HOLD STICKS CENTER");
 }
 
@@ -107,35 +113,60 @@ void radio_cal_cancel() {
 
 void radio_cal_feed(const StickSample& s) {
     ensure_init();
-    if (g_radio.step != RADIO_CAL_CENTER && g_radio.step != RADIO_CAL_RANGE) return;
+
+    if (g_radio.step == RADIO_CAL_CENTER) {
+        // A5-26: ждём устойчивости всех профильных каналов. Таймаута нет:
+        // выход - только по готовности (или Cancel).
+        if (!cal_center_push(g_radio.center, s)) return;
+
+        // Сообщаем о распознанных тумблерах (CH5+ не оси).
+        const u8 sw = cal_center_switch_mask(g_radio.center);
+        if (sw != g_radio.shown_switches) {
+            g_radio.shown_switches = sw;
+            if (sw) {
+                u32 ch = 0;
+                while (ch + 1 < CAL_CHANNELS && !((sw >> ch) & 1u)) ++ch;
+                std::snprintf(g_radio.status, sizeof(g_radio.status),
+                              "CH%u: SWITCH IGNORED", static_cast<unsigned>(ch + 1));
+            }
+        }
+        if (!cal_center_done(g_radio.center)) return;
+
+        CalCenterResult cr;
+        cal_center_finish(g_radio.center, cr);
+        for (u32 a = 0; a < CAL_AXES; ++a) {
+            if ((cr.switch_mask >> a) & 1u) continue;   // тумблер не центр оси
+            // Центр не должен слипаться с краями: cal_validate требует порядок.
+            i16 c = cr.center[a];
+            if (c < g_radio.draft.min[a] + 10) c = g_radio.draft.min[a] + 10;
+            if (c > g_radio.draft.max[a] - 10) c = g_radio.draft.max[a] - 10;
+            g_radio.draft.center[a] = c;
+        }
+        g_radio.switch_mask = cr.switch_mask;
+        g_radio.step = RADIO_CAL_RANGE;
+        begin_capture(RADIO_RANGE_SAMPLES);
+        // Тумблеры не участвуют в захвате диапазона осей.
+        cal_capture_ignore(g_radio.cap, static_cast<u8>(cr.switch_mask & 0x0Fu));
+        set_status("MOVE ALL STICKS");
+        return;
+    }
+
+    if (g_radio.step != RADIO_CAL_RANGE) return;
     if (cal_capture_full(g_radio.cap)) return;
 
     cal_capture_push(g_radio.cap, s);
     for (u32 a = 0; a < CAL_AXES; ++a) {
+        if ((g_radio.switch_mask >> a) & 1u) continue;   // тумблер не ось
         if (s.ch[a] < g_radio.live_min[a]) g_radio.live_min[a] = s.ch[a];
         if (s.ch[a] > g_radio.live_max[a]) g_radio.live_max[a] = s.ch[a];
     }
     if (!cal_capture_full(g_radio.cap)) return;
 
-    CalCaptureResult r;
-    cal_capture_finish(g_radio.cap, r);
-    if (g_radio.step == RADIO_CAL_CENTER) {
-        // Центр не должен слипаться с краями: cal_validate требует строгий порядок.
-        for (u32 a = 0; a < CAL_AXES; ++a) {
-            i16 c = r.center[a];
-            if (c < g_radio.draft.min[a] + 10) c = g_radio.draft.min[a] + 10;
-            if (c > g_radio.draft.max[a] - 10) c = g_radio.draft.max[a] - 10;
-            g_radio.draft.center[a] = c;
-        }
-        g_radio.step = RADIO_CAL_RANGE;
+    // A5-26: частичный результат не применяется - каждая ось должна пройти.
+    if (!cal_capture_apply_complete(g_radio.cap, g_radio.draft)) {
+        // Не все оси двигались: окно заново, пользователь видит подсказку.
         begin_capture(RADIO_RANGE_SAMPLES);
-        set_status("MOVE ALL STICKS");
-        return;
-    }
-
-    if (!cal_capture_apply(g_radio.cap, g_radio.draft)) {
-        // Ни одна ось не двигалась: окно заново, пользователь видит подсказку.
-        begin_capture(RADIO_RANGE_SAMPLES);
+        cal_capture_ignore(g_radio.cap, static_cast<u8>(g_radio.switch_mask & 0x0Fu));
         set_status("NO MOVEMENT - RETRY");
         return;
     }
@@ -156,6 +187,7 @@ const char* radio_cal_status() {
 
 f32 radio_cal_progress() {
     ensure_init();
+    if (g_radio.step == RADIO_CAL_CENTER) return cal_center_progress(g_radio.center);
     if (g_radio.cap.target == 0) return 0.0f;
     if (g_radio.cap.count >= g_radio.cap.target) return 1.0f;
     return static_cast<f32>(g_radio.cap.count) / static_cast<f32>(g_radio.cap.target);
