@@ -71,4 +71,4 @@
 
 ### [DONE]
 - Отчёт: `audit/2026-12-14_08-34-32/radio-calibration-research.md` (453 строки): таблица фактов F1-F24 с источниками, 12 находок `A7-12-F01..F12` (2×P0, 4×P1, 5×P2, 1×P3), псевдокод мастера, классификация каналов, стратегия центра, 17 краевых случаев, задачи A4-17..21 / A5-26..34 / A6-23..27 с DoD.
-- Коммит: `A7-12: research: radio channel detection and calibration`.
+- Коммит: `A7-12: research: radio channel detection and calibration`.- PR: [#71](https://github.com/kotik-1337/fpv_sim/pull/71); не мержить.
