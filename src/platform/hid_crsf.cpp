@@ -210,6 +210,93 @@ HidAxisMap g_axis_map = {{0, 1, 2, 3}};                 // A4-21: AETR Mode 2
 StickSample g_last_sample{};
 bool g_have_last_sample = false;
 
+// ── A4-22: descriptor-driven нормализация осей ─────────────────────────
+//
+// Отчёт пульта может быть не только 11-битным EdgeTX: встречаются 12-битные
+// оси, 16-битные unsigned 0..65535, 16-битные signed -32768..32767 и
+// нестандартные logical min/max. Всё это описано в HID report descriptor,
+// поэтому оси читаются по битовому смещению/ширине поля, а диапазон
+// нормализуется как 1000 + (v-min)*1000/(max-min) с clamp [1000,2000].
+
+// Чтение битового поля (LSB-first внутри отчёта).
+bool rd_bits(const u8* p, u32 avail_bits, u32 off, u32 size, u32& out) {
+    if (!p || size == 0 || size > 32) return false;
+    if (off > avail_bits || size > avail_bits - off) return false;
+    u32 v = 0;
+    for (u32 b = 0; b < size; ++b) {
+        const u32 pos = off + b;
+        if (p[pos >> 3] & static_cast<u8>(1u << (pos & 7u))) v |= 1u << b;
+    }
+    out = v;
+    return true;
+}
+
+// Знаковое значение поля (two's complement) шириной bits.
+i64 sign_value(u32 raw, u32 bits) {
+    if (bits == 0 || bits >= 32) return static_cast<i32>(raw);
+    const u32 sign = 1u << (bits - 1);
+    if (raw & sign)
+        return static_cast<i64>(raw) - (static_cast<i64>(1) << bits);
+    return static_cast<i64>(raw);
+}
+
+// value в логическом диапазоне → 1000..2000 (clamp).
+i16 axis_range_us(i64 v, i32 min, i32 max) {
+    if (max <= min) return 1500;   // вырожденный диапазон — нейтраль
+    const i64 span = static_cast<i64>(max) - static_cast<i64>(min);
+    i64 rel = v - static_cast<i64>(min);
+    if (rel < 0) rel = 0;
+    if (rel > span) rel = span;
+    return static_cast<i16>(1000 + rel * 1000 / span);
+}
+
+// A4-22: разбор отчёта по битовым смещениям и диапазонам из дескриптора.
+// Оси читаются по Report Size (не фиксированные u16), кнопки — как битовое
+// поле по своему смещению (в classic они стоят до осей).
+bool parse_descriptor_report(const u8* p, u32 n, const HidReportDesc& desc,
+                             StickSample& out) {
+    if (!p || n == 0) return false;
+    u32 specs = desc.axis_specs;
+    if (specs > STICK_AXES_MAX) specs = STICK_AXES_MAX;
+    if (specs == 0) return false;
+    const u32 avail = n * 8;
+
+    for (u32 i = 0; i < specs; ++i) {
+        const HidAxisSpec& a = desc.axis[i];
+        u32 raw = 0;
+        if (!rd_bits(p, avail, a.bit_offset, a.bit_size, raw)) return false;
+        const i64 v = (a.flags & HID_AXIS_SIGNED)
+                          ? sign_value(raw, a.bit_size)
+                          : static_cast<i64>(raw);
+        out.ch[i] = axis_range_us(v, a.min, a.max);
+    }
+
+    // Кнопки: до 32 бит; если отчёт короче объявленного поля — берём
+    // доступные младшие биты (как раньше делал advanced-путь).
+    if (desc.button_bit_size > 0) {
+        u32 bits = desc.button_bit_size;
+        if (bits > 32) bits = 32;
+        u32 bv = 0;
+        if (rd_bits(p, avail, desc.button_bit_offset, bits, bv)) {
+            out.buttons = bv;
+        } else if (desc.button_bit_offset < avail) {
+            u32 part = avail - desc.button_bit_offset;
+            if (part > bits) part = bits;
+            if (rd_bits(p, avail, desc.button_bit_offset, part, bv))
+                out.buttons = bv;
+        }
+    }
+
+    out.axis_count = static_cast<u8>(specs);
+    u8 layout = desc.layout;
+    if (layout == HID_LAYOUT_UNKNOWN)
+        layout = (desc.button_bit_size > 0 &&
+                  desc.button_bit_offset < desc.axis[0].bit_offset)
+                     ? HID_LAYOUT_CLASSIC : HID_LAYOUT_ADVANCED;
+    out.layout = layout;
+    return true;
+}
+
 u16 rd_u16(const u8* p) {
     return static_cast<u16>(static_cast<u16>(p[0]) |
                             (static_cast<u16>(p[1]) << 8));
@@ -271,11 +358,8 @@ bool parse_advanced(const u8* p, u32 n, u32 axes, u32 button_bytes,
 } // namespace
 
 HidReportDesc hid_report_desc_default() {
-    HidReportDesc d;
-    d.layout = HID_LAYOUT_UNKNOWN;
-    d.axis_count = 0;
-    d.button_bytes = 0;
-    d.prefix_bytes = 0;
+    HidReportDesc d{};
+    d.layout = HID_LAYOUT_UNKNOWN;   // остальные поля — нули (AUTO/legacy)
     return d;
 }
 
@@ -300,20 +384,25 @@ bool hid_parse_report(const u8* data, u32 len, const HidReportDesc& desc,
     StickSample s{};
     for (u32 i = 0; i < STICK_AXES_MAX; ++i) s.ch[i] = 1500;   // нейтраль
 
-    u8 layout = desc.layout;
-    if (layout == HID_LAYOUT_UNKNOWN) {
-        if (n == EDGETX_CLASSIC_LEN) layout = HID_LAYOUT_CLASSIC;
-        else if (n >= 18) layout = HID_LAYOUT_ADVANCED;
-        else return false;
-    }
-
     bool ok = false;
-    if (layout == HID_LAYOUT_CLASSIC) {
-        ok = parse_classic(p, n, s);
-    } else if (layout == HID_LAYOUT_ADVANCED) {
-        u32 axes = desc.axis_count;
-        if (axes == 0) axes = EDGETX_CLASSIC_AXES;   // AUTO/§6.11
-        ok = parse_advanced(p, n, axes, desc.button_bytes, s);
+    if (desc.axis_specs > 0) {
+        // A4-22: axes с диапазонами/битовостью из дескриптора.
+        ok = parse_descriptor_report(p, n, desc, s);
+    } else {
+        // Без дескриптора — прежняя трактовка по длине (11-бит classic).
+        u8 layout = desc.layout;
+        if (layout == HID_LAYOUT_UNKNOWN) {
+            if (n == EDGETX_CLASSIC_LEN) layout = HID_LAYOUT_CLASSIC;
+            else if (n >= 18) layout = HID_LAYOUT_ADVANCED;
+            else return false;
+        }
+        if (layout == HID_LAYOUT_CLASSIC) {
+            ok = parse_classic(p, n, s);
+        } else if (layout == HID_LAYOUT_ADVANCED) {
+            u32 axes = desc.axis_count;
+            if (axes == 0) axes = EDGETX_CLASSIC_AXES;   // AUTO/§6.11
+            ok = parse_advanced(p, n, axes, desc.button_bytes, s);
+        }
     }
     if (!ok) return false;
 
@@ -334,25 +423,137 @@ bool hid_parse_crsf_report(const u8* data, u32 len, u64 t_us, u8 seq,
 // ── A4-21: разбор HID report descriptor ───────────────────────────────
 namespace {
 
-// Разбор коротких item'ов HID report descriptor: Global/ Local/Main.
-// Нас интересуют Input-поля: страница Generic Desktop с usage 0x30..0x37
-// (оси) и страница Button (кнопки). Порядок первых Input-полей различает
-// раскладки EdgeTX: classic = кнопки, затем оси; advanced = оси, затем
-// кнопки. Report ID делает первый байт отчёта префиксом на Windows/Linux.
-bool parse_desc(const u8* d, u32 len, HidReportDesc& out) {
-    u32 i = 0;
-    u32 usage_page = 0, report_count = 0, report_id = 0;
-    u32 axes = 0, buttons = 0;
-    u32 order = 0;
-    u32 axis_order = 0xFFFFFFFFu, button_order = 0xFFFFFFFFu;
-    u32 usages[32];
-    u32 usage_n = 0, usage_min = 0xFFFFFFFFu, usage_max = 0xFFFFFFFFu;
+// A4-22: Global-состояние дескриптора (Usage Page, Logical Min/Max,
+// Report Size/Count/ID). Push/Pop сохраняют и восстанавливают его.
+struct DescGlobal {
+    u32 usage_page;
+    i32 logical_min;
+    i32 logical_max;
+    u32 report_size;
+    u32 report_count;
+    u32 report_id;
+};
 
+// A4-22: поля одного input-отчёта (report ID): битовая позиция, порядок
+// Input-полей (classic = кнопки до осей), описания осей и поле кнопок.
+struct DescReport {
+    u32 id;
+    u32 bit_pos;
+    u32 order;
+    u32 axis_order, button_order;
+    u32 axes, buttons, button_bits;
+    u32 button_off;
+    u32 spec_n;
+    HidAxisSpec spec[HID_DESC_AXES_MAX];
+};
+
+constexpr u32 DESC_USAGE_NONE = 0xFFFFFFFFu;
+
+// Logical Minimum/Maximum item data: 1/2/4 байта со знаком; item size 0
+// (например 0x14) означает значение 0 без данных.
+i32 desc_sign_extend(u32 v, u32 bytes) {
+    if (bytes == 0) return 0;
+    if (bytes == 1) return static_cast<i32>(static_cast<i8>(static_cast<u8>(v)));
+    if (bytes == 2) return static_cast<i32>(static_cast<i16>(static_cast<u16>(v)));
+    return static_cast<i32>(v);
+}
+
+void desc_report_reset(DescReport& r, u32 id) {
+    std::memset(&r, 0, sizeof(r));
+    r.id = id;
+    r.axis_order = DESC_USAGE_NONE;
+    r.button_order = DESC_USAGE_NONE;
+}
+
+// Первый отчёт с осями становится описанием устройства; поля остальных
+// report ID (например, отдельного collection) в разбор не попадают.
+void desc_finalize(const DescReport& r, HidReportDesc& out, bool& have) {
+    if (r.axes == 0 || have) return;
+    have = true;
+    out.layout = (r.button_order < r.axis_order) ? HID_LAYOUT_CLASSIC
+                                                 : HID_LAYOUT_ADVANCED;
+    out.axis_count = static_cast<u8>(r.axes > STICK_AXES_MAX ? STICK_AXES_MAX : r.axes);
+    out.axis_specs = static_cast<u8>(r.spec_n > HID_DESC_AXES_MAX
+                                         ? HID_DESC_AXES_MAX : r.spec_n);
+    for (u32 i = 0; i < out.axis_specs; ++i) {
+        out.axis[i] = r.spec[i];
+        if (out.axis[i].flags & HID_AXIS_SIGNED) out.signed_mask |= 1u << i;
+    }
+    u32 bb = (r.buttons + 7) / 8;
+    if (bb > 4) bb = 4;
+    out.button_bytes = static_cast<u8>(bb);
+    out.button_bit_offset = static_cast<u16>(r.button_off);
+    out.button_bit_size = static_cast<u16>(r.button_bits);
+}
+
+// Usage: extended (32-бит) несёт страницу в старших 16 битах, иначе
+// действует текущая Global Usage Page.
+void desc_usage(const DescGlobal& g, u32 raw, u32& page, u32& id) {
+    const u32 upper = raw >> 16;
+    page = upper ? upper : g.usage_page;
+    id = raw & 0xFFFFu;
+}
+
+// Поле k внутри Input-item — ось Generic Desktop 0x30..0x37?
+bool desc_field_is_axis(const DescGlobal& g, const u32* usages, u32 usage_n,
+                        u32 usage_min, u32 usage_max, u32 k) {
+    u32 page = 0, id = 0;
+    if (usage_n > 0) {
+        desc_usage(g, usages[k < usage_n ? k : usage_n - 1], page, id);
+        return page == 0x01 && id >= 0x30 && id <= 0x37;
+    }
+    if (usage_min == DESC_USAGE_NONE) return false;
+    u32 last_page = 0, last_id = 0;
+    desc_usage(g, usage_min, page, id);
+    desc_usage(g, usage_max, last_page, last_id);
+    if (page != 0x01 || last_page != 0x01) return false;
+    u32 u = id + k;
+    if (u > last_id) u = last_id;
+    return u >= 0x30 && u <= 0x37;
+}
+
+bool desc_field_is_button(const DescGlobal& g, const u32* usages, u32 usage_n,
+                          u32 usage_min) {
+    u32 page = 0, id = 0;
+    if (usage_n > 0) {
+        desc_usage(g, usages[0], page, id);
+        return page == 0x09;
+    }
+    if (usage_min == DESC_USAGE_NONE) return false;
+    desc_usage(g, usage_min, page, id);
+    return page == 0x09;   // Button; padding-поля без usage не в счёт
+}
+
+// Разбор коротких item'ов HID report descriptor: Global/ Local/Main.
+// Input-поля: Generic Desktop 0x30..0x37 (оси) и Button (кнопки). Порядок
+// Input-полей различает раскладки EdgeTX: classic = кнопки, затем оси;
+// advanced = оси, затем кнопки. Report ID делает первый байт отчёта
+// префиксом на Windows/Linux. Для осей сохраняются Logical Min/Max,
+// Report Size и битовое смещение поля (A4-22).
+bool parse_desc(const u8* d, u32 len, HidReportDesc& out) {
+    DescGlobal g;
+    std::memset(&g, 0, sizeof(g));
+    DescGlobal stack[4];
+    std::memset(stack, 0, sizeof(stack));
+    u32 stack_n = 0;
+
+    u32 usages[64];
+    u32 usage_n = 0;
+    u32 usage_min = DESC_USAGE_NONE, usage_max = DESC_USAGE_NONE;
+    u32 report_id_seen = 0;
+
+    DescReport cur;
+    desc_report_reset(cur, 0);
+    bool have = false;
+
+    u32 i = 0;
     while (i < len) {
         const u8 b = d[i];
         if (b == 0xFE) {   // long item: 0xFE, size, tag, data
             if (i + 2 >= len) break;
-            i += 3 + d[i + 1];
+            const u32 n = d[i + 1];
+            if (i + 3 + n > len) break;
+            i += 3 + n;
             continue;
         }
         const u32 sz   = b & 0x03u;
@@ -366,38 +567,81 @@ bool parse_desc(const u8* d, u32 len, HidReportDesc& out) {
         i += 1 + dsz;
 
         if (type == 0) {            // Main
-            if (tag == 0x8) {      // Input
-                bool is_axis = false, is_button = false;
-                if (usage_page == 0x01) {   // Generic Desktop
-                    for (u32 u = 0; u < usage_n; ++u)
-                        if (usages[u] >= 0x30 && usages[u] <= 0x37) is_axis = true;
-                    if (usage_min != 0xFFFFFFFFu && usage_max >= 0x30 &&
-                        usage_min <= 0x37)
-                        is_axis = true;
+            if (tag == 0x8) {       // Input
+                // Новый report ID — начало отдельного input-отчёта.
+                if (g.report_id != cur.id) {
+                    desc_finalize(cur, out, have);
+                    desc_report_reset(cur, g.report_id);
                 }
-                if (usage_page == 0x09 &&
-                    (usage_n > 0 || usage_min != 0xFFFFFFFFu))
-                    is_button = true;   // Button; padding-поля без usage не в счёт
-                if (is_axis) {
-                    if (axis_order == 0xFFFFFFFFu) axis_order = order;
-                    axes += report_count ? report_count : 1;
-                    ++order;
-                } else if (is_button) {
-                    if (button_order == 0xFFFFFFFFu) button_order = order;
-                    buttons += report_count ? report_count : 1;
-                    ++order;
+                const u32 rc = g.report_count ? g.report_count : 1;
+                const u32 bits = g.report_size * rc;
+                const bool constant = (val & 0x01u) != 0;
+                if (!constant && g.report_size >= 1 && g.report_size <= 32) {
+                    bool axis_field = false, button_field = false;
+                    for (u32 k = 0; k < rc; ++k) {
+                        if (desc_field_is_axis(g, usages, usage_n, usage_min,
+                                               usage_max, k))
+                            axis_field = true;
+                    }
+                    button_field = desc_field_is_button(g, usages, usage_n, usage_min);
+                    if (axis_field) {
+                        if (cur.axis_order == DESC_USAGE_NONE)
+                            cur.axis_order = cur.order;
+                        for (u32 k = 0; k < rc; ++k) {
+                            if (!desc_field_is_axis(g, usages, usage_n, usage_min,
+                                                    usage_max, k))
+                                continue;
+                            if (cur.spec_n < HID_DESC_AXES_MAX) {
+                                HidAxisSpec& a = cur.spec[cur.spec_n++];
+                                a.min = g.logical_min;
+                                a.max = g.logical_max;
+                                a.bit_offset = static_cast<u16>(
+                                    cur.bit_pos + k * g.report_size);
+                                a.bit_size = static_cast<u8>(g.report_size);
+                                a.flags = (g.logical_min < 0) ? HID_AXIS_SIGNED : 0;
+                            }
+                            ++cur.axes;
+                        }
+                        ++cur.order;
+                    } else if (button_field) {
+                        if (cur.button_order == DESC_USAGE_NONE) {
+                            cur.button_order = cur.order;
+                            cur.button_off = cur.bit_pos;
+                        }
+                        cur.buttons += rc;
+                        cur.button_bits += bits;
+                        ++cur.order;
+                    }
                 }
+                cur.bit_pos += bits;
             }
             // Local-состояние сбрасывается после любого Main item.
             usage_n = 0;
-            usage_min = usage_max = 0xFFFFFFFFu;
+            usage_min = usage_max = DESC_USAGE_NONE;
         } else if (type == 1) {     // Global
-            if (tag == 0x0) usage_page = val;
-            else if (tag == 0x8) report_id = val;
-            else if (tag == 0x9) report_count = val;
+            if (tag == 0x0) {
+                g.usage_page = val;
+            } else if (tag == 0x1) {   // Logical Minimum (знаковый)
+                g.logical_min = desc_sign_extend(val, dsz);
+            } else if (tag == 0x2) {   // Logical Maximum
+                // Знаковый, только если Logical Minimum отрицательный.
+                g.logical_max = (g.logical_min < 0) ? desc_sign_extend(val, dsz)
+                                                    : static_cast<i32>(val);
+            } else if (tag == 0x7) {
+                g.report_size = val;
+            } else if (tag == 0x8) {
+                g.report_id = val;
+                if (val != 0) report_id_seen = val;
+            } else if (tag == 0x9) {
+                g.report_count = val;
+            } else if (tag == 0xA) {   // Push
+                if (stack_n < 4) stack[stack_n++] = g;
+            } else if (tag == 0xB) {   // Pop
+                if (stack_n > 0) g = stack[--stack_n];
+            }
         } else if (type == 2) {     // Local
             if (tag == 0x0) {
-                if (usage_n < 32) usages[usage_n++] = val;
+                if (usage_n < 64) usages[usage_n++] = val;
             } else if (tag == 0x1) {
                 usage_min = val;
             } else if (tag == 0x2) {
@@ -405,14 +649,9 @@ bool parse_desc(const u8* d, u32 len, HidReportDesc& out) {
             }
         }
     }
-    if (axes == 0) return false;
-    out.layout = (button_order < axis_order) ? HID_LAYOUT_CLASSIC
-                                             : HID_LAYOUT_ADVANCED;
-    out.axis_count = static_cast<u8>(axes > STICK_AXES_MAX ? STICK_AXES_MAX : axes);
-    u32 bb = (buttons + 7) / 8;
-    if (bb > 4) bb = 4;
-    out.button_bytes = static_cast<u8>(bb);
-    out.prefix_bytes = report_id ? 1 : 0;
+    desc_finalize(cur, out, have);
+    if (!have) return false;
+    out.prefix_bytes = report_id_seen ? 1 : 0;
     return true;
 }
 

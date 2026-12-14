@@ -699,3 +699,75 @@ advanced-отчёт EdgeTX содержит N осей и 3 байта кноп�
 а `ch[8]` не хранит число осей; плюс mapping «канал отчёта → логическая ось» в
 `StickCalibration` (`source_ch[CAL_AXES]`, CAL_VERSION=2). Требует согласования
 через оркестратора: меняет замороженный интерфейс и всех потребителей (loop, queue, replay).
+
+## A4-22 (P0) — descriptor-driven нормализация осей (Logical Min/Max, Report Size)
+
+Ветка: `agent/agent4-platform-input/A4-22-axis-normalization` (worktree `a4-axis-norm`, от origin/main `563bd30`).
+Симптом пользователя с реальным пультом: после калибровки оси перепутаны/реверсны, диапазоны и центр
+неверны, газ не доходит до 0/100, мастер не определяет каналы, тумблеры классифицируются неверно.
+Причина: `axis_to_us()` жёстко трактовал любой u16 как 11-бит EdgeTX `1000 + raw*1000/2048` (clamp 2048),
+а `parse_desc()` игнорировал Logical Minimum/Maximum, Report Size и битовую упаковку.
+
+### [PLAN]
+
+- Test-first: синтетические HID report descriptor + отчёт для classic EdgeTX (регрессия), 16-бит
+  unsigned 0..65535, 16-бит signed -32768..32767, 12-бит 0..4095, нестепенного 0..1000, знакового
+  узкого -100..100, report ID + кнопки после осей, несколько осей с constant padding.
+- `HidReportDesc` (только `include/platform/hid.h`): per-axis `HidAxisSpec { min, max, bit_offset,
+  bit_size, flags(SIGNED) }`, `axis_specs`, `signed_mask`, `button_bit_offset/bit_size`. Обратная
+  совместимость: конструкторы `{}` и `{layout, axis_count, button_bytes, prefix_bytes}`, дефолт = AUTO.
+- `parse_desc`: Global Logical Min/Max (знак, item size 0/1/2/4, Logical Max знаковый только при
+  отрицательном Min), Report Size/Count/ID, Push/Pop, Local usage list/range, Generic Desktop 0x30..0x37,
+  Button page 0x09, constant padding; пер-отчётное накопление (первый отчёт с осями), битовые смещения.
+- `hid_parse_report`: при `axis_specs > 0` читать оси по ширине/смещению (LSB-first), two's complement
+  для знаковых, `1000 + (v-min)*1000/(max-min)` с clamp [1000,2000]; кнопки — битовым полем по
+  смещению; `prefix_bytes` (report ID) учитывается. Без specs — прежний AUTO по длине (11-бит classic).
+- Не трогать `src/sim/radio_probe.cpp` (зона A4): поля дескриптора уже доступны через
+  `hid_report_desc()`, форматирование в probe — отдельная задача.
+
+### [PROGRESS]
+
+- Тесты добавлены первыми: `tests/test_hid.cpp` +9 функций (`test_a4_22_*`). На текущей реализации
+  (структура расширена, парсер ещё старый) прогон красный: **134 failed assertion**, `test_hid: FAILED (134)`.
+  Первые строки:
+  ```
+  FAIL tests/test_hid.cpp:831: d.axis_specs == 8
+  FAIL tests/test_hid.cpp:832: d.button_bit_offset == 0 && d.button_bit_size == 24
+  FAIL tests/test_hid.cpp:834: d.axis[i].min == 0 && d.axis[i].max == 2047
+  FAIL tests/test_hid.cpp:835: d.axis[i].bit_size == 16
+  FAIL tests/test_hid.cpp:836: d.axis[i].bit_offset == 24 + i * 16
+  ...
+  test_hid: FAILED (134)
+  ```
+- Реализация: `parse_descriptor_report()` (чтение битовых полей, знак, нормализация диапазона),
+  `parse_desc()` переписан на Global/Local/Main с Push/Pop и пер-отчётными `DescReport`.
+  `hid_parse_report()` выбирает descriptor-driven путь при `axis_specs > 0`, иначе прежний AUTO.
+- Классический EdgeTX descriptor (0..2047, 8×16 бит после 24 бит кнопок) разбирается как
+  `axis[i].bit_offset = 24 + i*16`; 2047 → 2000 (descriptor max), 2048 → clamp 2000.
+  AUTO без дескриптора не изменился: 2047 → 1999 (регрессия закреплена тестом).
+
+### [DONE]
+
+- **Тесты (что доказывают):**
+  - `test_a4_22_desc_classic_edgetx` — реальный classic EdgeTX: оси после 3 байт кнопок
+    (offset 24), центр 1024 → 1500, min/max 1000/2000, кнопки 0x0005; AUTO-регрессия 19 байт (1999).
+  - `test_a4_22_desc_u16_unsigned` — 16-бит unsigned 0..65535 (Logical Max 4-байтным item'ом,
+    Logical Min item size 0): 0→1000, 32768→1500, 65535→2000, 16384→1250, кнопки после осей;
+    короткий отчёт отвергается без изменения out.
+  - `test_a4_22_desc_i16_signed` — signed -32768..32767: знак, 0→1500, края 1000/2000, 16384→1750.
+  - `test_a4_22_desc_u12_packed` — 12-бит 0..4095, упаковка со смещениями 0/12/24/36, кнопки на бите 48.
+  - `test_a4_22_desc_nonpow2_range` — нестепенной 0..1000 (10 бит, центр 500) → 1500.
+  - `test_a4_22_desc_signed_narrow_range` — знаковый узкий -100..100 (1-байтный Logical Min со знаком),
+    два's complement: -100→1000, 0→1500, 100→2000, 50→1750.
+  - `test_a4_22_desc_prefix_buttons_after` — report ID (prefix_bytes=1), 0..4095, кнопки 0x1234 после осей.
+  - `test_a4_22_desc_padding_packed` — constant padding 8 бит между кнопками и осями: смещения
+    осей 24+i*16, padding не считается полем, buttons-first → classic.
+  - `test_a4_22_default_desc_compat` — дефолт (AUTO) пуст: axis_specs/signed_mask/button_bit_* = 0.
+- **Зелёный прогон:** `test_hid: PASS`; `ctest` **44/44 passed** (включая `test_radio_qa`,
+  `test_radio_calibration`, `test_replay`, `test_input`, `test_bounce`, `test_dynamic`,
+  `test_integration`, `test_physics`, `test_yaw_inertia`), exit 0.
+- **WASM:** `.\scripts\build_wasm.ps1` → exit 0 (`web/index.html`, ace.wasm 755.8 KB).
+- **Файлы:** `include/platform/hid.h`, `src/platform/hid_crsf.cpp`, `tests/test_hid.cpp`,
+  этот отчёт. `src/sim/radio_probe.cpp` и `CMakeLists.txt` не менялись.
+- **Ветка/коммит:** `agent/agent4-platform-input/A4-22-axis-normalization`,
+  `A4-22: hid: descriptor-driven axis normalization`.
