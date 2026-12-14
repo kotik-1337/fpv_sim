@@ -193,6 +193,24 @@ void verify_collisions(const Track& track) {
             if (blocked) ++g_baked.collision_failures;
         }
     }
+
+    // Нет дыр под трассой: в точках сплайна вертикальный свип сквозь землю
+    // обязан что-то задеть (террейн, препятствие или стойку ворот). Дыра
+    // означает, что дрон проваливается сквозь мир.
+    constexpr u32 CORRIDOR_SAMPLES = 64;
+    for (u32 i = 0; i < CORRIDOR_SAMPLES; ++i) {
+        Vec3 p, tan;
+        if (!track_layout_at(static_cast<f32>(i) / static_cast<f32>(CORRIDOR_SAMPLES),
+                             p, tan)) {
+            ++g_baked.corridor_holes;   // сплайн недоступен = покрытие не доказано
+            continue;
+        }
+        ++g_baked.corridor_samples;
+        const Vec3 from = {p.x, p.y, p.z + TERRAIN_HEIGHT_MAX + 10.0f};
+        const Vec3 to = {p.x, p.y, p.z - TERRAIN_HEIGHT_MAX - 10.0f};
+        if (!g_collision.sphere_sweep(from, to, DRONE_SPHERE_R, hit))
+            ++g_baked.corridor_holes;
+    }
 }
 
 // ── Merged VBO: секции (layer, material) → непрерывные диапазоны ─────
@@ -279,6 +297,26 @@ void merge_vertices(const WorldBuilder& b) {
                                 w * static_cast<u32>(sizeof(WorldVertex)));
 }
 
+// Контракт merged VBO: секции идут подряд без разрывов и перекрытий и
+// покрывают ровно [0, vert_count). Материал каждой секции - валидный ID
+// атласа (кроме служебного хвостового диапазона 0xFFFF).
+bool validate_sections() {
+    if (g_baked.section_count == 0 || g_baked.vert_count == 0) return false;
+    u32 expect = 0;
+    for (u32 i = 0; i < g_baked.section_count; ++i) {
+        const WorldSection& s = g_baked.sections[i];
+        if (s.count == 0) return false;
+        if (s.first != expect) return false;             // разрыв/перекрытие
+        if (s.material != 0xFFFFu && s.material >= WORLD_MATERIAL_COUNT) {
+            std::fprintf(stderr, "[world] bake: section %u material %u вне атласа\n",
+                         i, static_cast<u32>(s.material));
+            return false;
+        }
+        expect += s.count;
+    }
+    return expect == g_baked.vert_count;
+}
+
 } // namespace
 
 // ── Слой [6] контракта world_gen.h ────────────────────────────────────
@@ -291,6 +329,8 @@ void world_gen_bake(const WorldBuilder& b, const Track& track) {
 
     merge_vertices(b);
     g_baked.vert_bytes = g_baked.vert_count * static_cast<u32>(sizeof(WorldVertex));
+    g_baked.sections_ok = validate_sections();
+    if (!g_baked.sections_ok) g_baked.ok = false;
 
     // Коллизии: приоритет террейн → препятствия → стойки ворот.
     g_collision.clear();
@@ -335,18 +375,21 @@ void world_gen_bake(const WorldBuilder& b, const Track& track) {
     if (g_baked.non_finite > 0) g_baked.ok = false;
     if (g_baked.draw_calls > MAX_DRAW_CALLS) g_baked.ok = false;
     if (g_baked.collision_failures > 0) g_baked.ok = false;
+    if (g_baked.corridor_holes > 0) g_baked.ok = false;
 
     std::fprintf(stderr,
         "[world] bake: verts %u/%u sections %u draw %u | coll tris %u "
         "(terrain %u obs %u gate %u) hash %016llx/%08x | mem %u KB used, "
-        "%u KB static | checks fail %u buried %u non-finite %u | %s\n",
+        "%u KB static | checks fail %u buried %u non-finite %u | "
+        "sections %s corridor %u/%u | %s\n",
         g_baked.vert_count, g_baked.vert_capacity, g_baked.section_count,
         g_baked.draw_calls, g_baked.collision_tris, g_baked.terrain_tris,
         g_baked.obstacle_tris, g_baked.gate_post_tris,
         static_cast<unsigned long long>(g_baked.hash), g_baked.collision_hash,
         g_baked.vert_bytes / 1024u, static_cast<u32>(world_bake_static_bytes() / 1024u),
         g_baked.collision_failures, g_baked.obstacles_buried, g_baked.non_finite,
-        g_baked.ok ? "OK" : "CONTRACT ERROR");
+        g_baked.sections_ok ? "ok" : "BAD", g_baked.corridor_samples,
+        g_baked.corridor_holes, g_baked.ok ? "OK" : "CONTRACT ERROR");
 }
 
 const WorldBaked& world_bake_result() { return g_baked; }

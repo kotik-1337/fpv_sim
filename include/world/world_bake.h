@@ -44,6 +44,9 @@ struct WorldBaked {
     u32 obstacles_skipped;                  // препятствия без коллизии (бюджет)
     u32 obstacles_buried;                   // верх OBB под грубым террейном (диагностика)
     u32 non_finite;                         // вершин/треугольников с NaN/Inf
+    u32 corridor_samples;                   // точек вдоль трассы проверено
+    u32 corridor_holes;                     // точек без коллизии под трассой
+    bool sections_ok;                       // merged-секции непрерывны и полны
     u32 collision_failures;                 // проваленные проверки sphere_sweep
     u32 vert_bytes;                         // занятая память merged VBO, байт
     bool ok;
