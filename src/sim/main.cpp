@@ -1,11 +1,24 @@
 #include "sim/loop.h"
 #include "sim/loc_cli.h"
+#include "sim/radio_probe.h"
 #include "world/loc_dsl.h"
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 
 int main(int argc, char** argv) {
+    // A4-20: --radio-probe — интерактивная проверка пульта без окна и
+    // симуляции. Разбор чистый, запуск открывает HID.
+    fs::RadioProbeOptions probe{};
+    char probe_err[256] = {0};
+    if (!fs::radio_probe_parse(argc, argv, probe, probe_err, sizeof probe_err)) {
+        std::fprintf(stderr, "ace: %s\n", probe_err);
+        std::fprintf(stderr,
+            "usage: ace --radio-probe [--probe-out=FILE] [--probe-sec=2]\n");
+        return 1;
+    }
+    if (probe.enabled) return fs::radio_probe_run(probe);
+
     // A4-13: опции локаций разбирает чистая функция (тестируется без SDL).
     fs::LocCliOptions loc{};
     char loc_err[256] = {0};
