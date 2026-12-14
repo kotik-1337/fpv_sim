@@ -1,5 +1,6 @@
 // A3-06: тест ворот-триггеров lap timer.
 #include "world/lap.h"
+#include "core/constants.h"
 #include "core/math.h"
 #include <cstdio>
 #include <cmath>
@@ -27,8 +28,9 @@ static Track* make_track(u32 n) {
 
 // Перемещение без времени и без срабатывания детектора телепорта
 // (шаги ≤ 5 м; к точке старта ворот подходим всегда с локального +Y).
+// Лимит шагов с запасом: маршрутный тест возвращается к старту через всю трассу.
 static void move_to(Vec3 to) {
-    for (u32 k = 0; k < 64; ++k) {
+    for (u32 k = 0; k < 512; ++k) {
         const Vec3 d = v3_sub(to, g_pos);
         const f32 len = v3_len(d);
         if (len <= 5.0f) { lap_update(to, 0.0f); g_pos = to; return; }
@@ -44,6 +46,22 @@ static void cross_gate(const Track& t, u32 i, f32 dt = DT) {
     const Vec3 end = {p.x, p.y + 1.0f, p.z};
     lap_update(end, dt);
     g_pos = end;
+}
+
+// A3-58: трасса с полным бюджетом gate[100], но активным маршрутом из route_n
+// ворот: route[i] = i*3 (0, 3, 6, …) - порядок облёта не совпадает с gate[].
+static Track* make_route_track(u32 route_n) {
+    static Track t;
+    t = Track{};
+    t.gate_count = GATE_COUNT;
+    for (u32 i = 0; i < GATE_COUNT; ++i) {
+        t.gate[i].p = Vec3{ static_cast<f32>(i) * 10.0f, 0.0f, 2.0f };
+        t.gate[i].q = Quat{1.0f, 0.0f, 0.0f, 0.0f};   // Y = нормаль плоскости
+        t.gate[i].type = 0;
+    }
+    t.route_count = route_n;
+    for (u32 i = 0; i < route_n; ++i) t.route[i] = static_cast<u16>(i * 3u);
+    return &t;
 }
 
 static void start_at(Vec3 p) { g_pos = p; lap_update(p, 0.0f); }
@@ -134,6 +152,60 @@ int main() {
     lap_init(t);
     CHECK(!lap_info().has_best);
     CHECK(lap_info().lap == 0);
+
+    // ── A3-58: активный маршрут (route_count = 30) ─────────────────
+    // Бюджет gate[100] полный, но гонка идёт по маршруту из 30 ворот.
+    {
+        Track& rt = *make_route_track(30);
+        lap_init(rt);
+        CHECK(lap_gate_count() == 30);                 // N HUD = маршрут
+        CHECK(lap_gate(1) != nullptr &&
+              lap_gate(1)->p.x == rt.gate[rt.route[1]].p.x);   // порядок облёта
+        CHECK(lap_gate(30) == nullptr);
+        CHECK(lap_info().next_gate == 0);
+
+        // Полный круг по маршруту = один завершённый круг; сплиты (четверти
+        // маршрута) монотонны.
+        start_at(Vec3{0, -1, 2});
+        cross_gate(rt, rt.route[0], 0.4f);
+        CHECK(lap_info().lap == 1);
+        CHECK(lap_info().next_gate == 1);
+        for (u32 k = 1; k < rt.route_count; ++k) cross_gate(rt, rt.route[k], 0.4f);
+        CHECK(lap_info().next_gate == 0);
+        cross_gate(rt, rt.route[0], 0.4f);
+        {
+            const LapInfo li = lap_info();
+            CHECK(li.lap == 2);
+            CHECK(li.has_best);
+            CHECK(li.best_s > 0.0f);
+            CHECK(li.has_best_split);
+            for (u32 k = 0; k < LAP_MAX_SPLITS; ++k) {
+                CHECK(li.best_split_s[k] > 0.0f);
+                if (k > 0) CHECK(li.best_split_s[k] > li.best_split_s[k - 1]);
+            }
+        }
+
+        // Пропуск ворот маршрута не даёт прогресса и не закрывает круг.
+        lap_init(rt);
+        start_at(Vec3{0, -1, 2});
+        cross_gate(rt, rt.route[0], 0.4f);
+        CHECK(lap_info().next_gate == 1);
+        for (u32 k = 2; k < rt.route_count; ++k) cross_gate(rt, rt.route[k], 0.4f);
+        cross_gate(rt, rt.route[0], 0.4f);              // «финиш» при пропуске
+        CHECK(lap_info().next_gate == 1);
+        CHECK(!lap_info().has_best);                   // круг не засчитан
+        cross_gate(rt, rt.route[1], 0.4f);              // правильный порядок
+        CHECK(lap_info().next_gate == 2);
+
+        // Невалидный маршрут (дубликат) - прежний режим по всем воротам.
+        rt.route[2] = rt.route[1];
+        lap_init(rt);
+        CHECK(lap_gate_count() == rt.gate_count);
+    }
+
+    // Обратная совместимость: route_count == 0 - все ворота трассы.
+    lap_init(*make_track(4));
+    CHECK(lap_gate_count() == 4);
 
     if (failures) {
         std::printf("test_lap: FAILED (%d)\n", failures);

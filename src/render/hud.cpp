@@ -269,6 +269,8 @@ void hud_draw(const BodyState& s, const StickSample& in, bool armed) {
         text(300, 6, buf, 255, 220, 120);
 
         // Следующий ворот: номер, состояние FSM, стрелка и дистанция.
+        // A3-58: next - позиция в активном маршруте, lap_gate_count() = N
+        // маршрута (24-36), а не весь бюджет ворот; без маршрута - все ворота.
         const u32 next = lap.next_gate;
         const GateIndicator gi = lap_gate_indicator(next);
         const Gate* gate = lap_gate(next);
