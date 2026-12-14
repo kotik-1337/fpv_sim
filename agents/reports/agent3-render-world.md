@@ -850,3 +850,52 @@ FSM на ворота (`lap_gate_indicator(i)`), цвета - `gate_state_color(
 - Ветка: `agent/agent3-render-world/A3-57-multirect`.
 - Коммит: `A3-57: world: remove false MULTI_RECT aperture`.
 - PR: https://github.com/kotik-1337/fpv_sim/pull/69 (`C:\Program Files\GitHub CLI\gh.exe`, не мержить).
+
+## A3-58 (P1): HUD и лап по активному маршруту (V9-02-1)
+
+Ветка: `agent/agent3-render-world/A3-58-route-integration` (от `origin/main` `6fc0a37`).
+
+### [PLAN]
+1. `lap_init`: валидировать `Track::route/route_count` и копировать ворота в порядке облёта - логический индекс `i` = `route[i]`.
+2. Детекция (`gate_pass`), FSM, сплиты и HUD работают по логическим индексам: порядок ворот = маршрут, `N = route_count`.
+3. Обратная совместимость: `route_count == 0` или невалидный маршрут - прежнее поведение по `gate_count`.
+4. Тест `route_count = 30`: полный круг = 1 завершённый lap, пропуск ворот маршрута не даёт прогресса и круга, сплиты монотонны.
+5. Native build + ctest; WASM build + браузер (8765): HUD `N`, отсутствие JS-ошибок, screenshot.
+
+### [PROGRESS]
+- `src/world/lap.cpp` `lap_init`: маршрут проверяется (индексы в диапазоне, без дублей) и
+  разворачивается в копию ворот по порядку облёта (`g_gates[i] = track.gate[route[i]]`);
+  `g_gate_count = route_count`. Больше в лап-логике ничего не меняется: `next_gate`,
+  `gate_pass`, FSM-индикация и сплиты уже индексируются логически, а HUD печатает
+  `lap_gate_count()`.
+- `gate_pass`: порядок детекции - это порядок переданного массива ворот; лап-слой передаёт
+  ворота маршрута, т.е. детекция идёт по `route[]`, а не по сырому `gate[0..99]`. Код
+  `gate_pass.cpp` не менялся.
+- Сплиты: `split_gate` от `g_gate_count` = маршрут → четверти маршрута (30 ворот →
+  логические 6/14/21/29), а не 25/50/75 от 100.
+- `src/render/hud.cpp`: `GATE next+1/lap_gate_count()` - N уже равно числу ворот маршрута;
+  добавлен комментарий A3-58, лишнего не рисуется.
+- `tests/test_lap.cpp`: кейс маршрута 30 ворот на трассе из 100 (`route[i] = i*3`):
+  `lap_gate_count() == 30` и `lap_gate(i)` = `gate[route[i]]`; полный круг по маршруту
+  даёт завершённый lap, 4 сплита и монотонные best-сплиты; пропуск ворот не даёт
+  прогресса и не закрывает круг; дубликат в маршруте → fallback на 100; `route_count == 0`
+  → прежние 4 ворот.
+
+### [DONE]
+- HUD `GATE n/N`: **до** - `GATE n/100` (V9-02-1, лог `gates 100 route 30/331.8 m`);
+  **после** - `GATE 1/30` (декод HUD-текстуры в WASM: `GATE 1/30 NE T ^  5M`; `X` в
+  шрифте HUD отсутствует - это прежнее поведение шрифта).
+- Сплиты: до - 25/50/75 % от 100 ворот; после - четверти 30-воротного маршрута.
+- Изменённые файлы: `include/world/lap.h`, `src/world/lap.cpp`, `src/render/hud.cpp`,
+  `tests/test_lap.cpp`, `agents/reports/agent3-render-world.md`,
+  `agents/verification/A3-58_wasm_check.mjs`, `agents/verification/A3-58_wasm_route.png`,
+  `agents/verification/A3-58_wasm_check.log`.
+- Native: `.\scripts\build_native.ps1` → exit 0, ctest **44/44 passed**
+  (`test_lap`, `test_lap_seq`, `test_gate_pass`, `test_gate_qa`, `test_bounce`,
+  `test_dynamic`, `test_integration` зелёные).
+- WASM: `.\scripts\build_wasm.ps1` → exit 0; headless Chrome (CDP) на
+  `http://127.0.0.1:8765/index.html`: JS-исключений нет, в консоли
+  `[world] ... gates 100 route 30/331.8 m profile in ... OK`, HUD `GATE 1/30`,
+  screenshot `agents/verification/A3-58_wasm_route.png` (1284x705), лог
+  `agents/verification/A3-58_wasm_check.log`.
+- PR: см. ниже (`C:\Program Files\GitHub CLI\gh.exe`, не мержить).
