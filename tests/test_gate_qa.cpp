@@ -1,12 +1,14 @@
-// A6-19: независимые QA-тесты игрового цикла ворот (A3-35/A3-36/A3-37):
+// A6-19/A6-22: независимые QA-тесты игрового цикла ворот (A3-35/A3-36/A3-37):
 // маски классов и запас на винты, направления swept-сегмента, порядок и
-// cooldown трекера, FSM индикации, сплиты/лучший круг/дельта, интеграция
-// полного круга и инварианты. Дополняют авторские test_gate_pass/test_lap/
-// test_lap_seq и не дублируют их сценарии.
+// cooldown трекера, несколько ворот за тик (gate_pass_update_all), FSM
+// индикации, сплиты/лучший круг/дельта, интеграция полного круга и инварианты.
+// Дополняют авторские test_gate_pass/test_lap/test_lap_seq и не дублируют их.
 //
-// Найденные дефекты фиксируются диагностикой (printf) и инвариантами,
-// верными при любом фиксе: ctest остаётся зелёным до фикса владельца зоны,
-// а список findings с repro - в agents/reports/agent6-qa.md (A6-19-N).
+// A6-22: тесты синхронизированы с семантикой после фиксов A3-55/A3-56 (раньше
+// часть кейсов фиксировала баговое поведение). Оставшиеся дефекты фиксируются
+// диагностикой (printf) и инвариантами, верными при любом фиксе: ctest
+// остаётся зелёным до фикса владельца зоны, а findings с repro - в
+// agents/reports/agent6-qa.md (A6-19-N, A6-22-N).
 #include "world/gate_pass.h"
 #include "world/lap.h"
 #include "world/structures.h"
@@ -95,25 +97,52 @@ static void test_masks() {
     CHECK(!gate_aperture(GATE_MASK_HEX, 1.001f, 0.0f, 1.0f, 1.0f));
     CHECK(!gate_aperture(GATE_MASK_HEX, -0.75f, -0.501f, 1.0f, 1.0f));
 
-    // PLANE: без ограничений по координатам.
+    // PLANE: без ограничений по координатам и при крошечных полуразмерах.
     CHECK(gate_aperture(GATE_MASK_PLANE, 1e6f, -1e6f, 1.0f, 1.0f));
+    CHECK(gate_aperture(GATE_MASK_PLANE, 1e6f, -1e6f, 1e-3f, 1e-3f));
 
-    // MULTI_RECT (ladder, hh=1): центры проёмов 0, ±step, ±2·step.
-    const f32 step = 2.0f * 1.0f + 0.25f;
-    for (u32 k = 0; k < 3; ++k) {
-        const f32 w = static_cast<f32>(k) * step;
-        CHECK(gate_aperture(GATE_MASK_MULTI_RECT, 0.0f, w, 1.0f, 1.0f));
-        CHECK(gate_aperture(GATE_MASK_MULTI_RECT, 0.0f, -w, 1.0f, 1.0f));
+    // MULTI_RECT (ladder): три прямоугольных проёма столбиком (A3-56).
+    // Центры k·step вокруг Gate.p; step - ladder_pitch от НОМИНАЛЬНОГО
+    // полуразмера (структуры.h), маска получает полуразмер с запасом на
+    // винты, поэтому номинал = hh − GATE_PASS_DRONE_MARGIN.
+    const f32 hh_m = 1.0f;
+    const f32 step_m = ladder_pitch(hh_m - GATE_PASS_DRONE_MARGIN);
+    for (int k = -1; k <= 1; ++k) {
+        const f32 c = static_cast<f32>(k) * step_m;
+        CHECK(gate_aperture(GATE_MASK_MULTI_RECT, 0.0f, c, 1.0f, hh_m));
+        // Граница проёма: чуть внутри - да, чуть снаружи - нет.
+        CHECK(gate_aperture(GATE_MASK_MULTI_RECT, 0.0f, c + (hh_m - 1e-3f), 1.0f, hh_m));
+        CHECK(gate_aperture(GATE_MASK_MULTI_RECT, 0.0f, c - (hh_m - 1e-3f), 1.0f, hh_m));
+        CHECK(!gate_aperture(GATE_MASK_MULTI_RECT, 0.0f, c + (hh_m + 1e-3f), 1.0f, hh_m));
+        CHECK(!gate_aperture(GATE_MASK_MULTI_RECT, 0.0f, c - (hh_m + 1e-3f), 1.0f, hh_m));
     }
-    CHECK(!gate_aperture(GATE_MASK_MULTI_RECT, 0.0f, step * 0.5f, 1.0f, 1.0f));
-    CHECK(!gate_aperture(GATE_MASK_MULTI_RECT, 0.0f, 2.0f * step + 1.001f, 1.0f, 1.0f));
-    CHECK(!gate_aperture(GATE_MASK_MULTI_RECT, 1.001f, 0.0f, 1.0f, 1.0f));
+    // Промежутки-перекладины между соседними проёмами - не проём.
+    CHECK(!gate_aperture(GATE_MASK_MULTI_RECT, 0.0f, 0.5f * step_m, 1.0f, hh_m));
+    CHECK(!gate_aperture(GATE_MASK_MULTI_RECT, 0.0f, -0.5f * step_m, 1.0f, hh_m));
+    // Ширина: граница включительно, за ней - нет.
+    CHECK(gate_aperture(GATE_MASK_MULTI_RECT, 1.0f, 0.0f, 1.0f, hh_m));
+    CHECK(!gate_aperture(GATE_MASK_MULTI_RECT, 1.001f, 0.0f, 1.0f, hh_m));
+    // A6-22-1: маска принимает и «пятый» проём на ±2·step, хотя у ladder
+    // (emit_gate_ladder) проёмов ровно три. Не закрепляем баг положительной
+    // проверкой: печатаем факт; после фикса здесь будет строгий CHECK(!...).
+    const bool false_open = gate_aperture(GATE_MASK_MULTI_RECT, 0.0f, 2.0f * step_m,
+                                         1.0f, hh_m);
+    std::printf("  A6-22-1 MULTI_RECT: 2*step=%.3f accepted=%d (у ladder 3 проёма)\n",
+                static_cast<double>(2.0f * step_m), false_open ? 1 : 0);
 
-    // Вырожденные полуразмеры отсекаются до маски (наблюдение A6-19-6:
-    // PLANE тоже, хотя по спеке он «без ограничений»).
+    // Вырожденные полуразмеры отсекаются до маски - для масок, которым
+    // размеры нужны (наблюдение A6-19-6).
     CHECK(!gate_aperture(GATE_MASK_RECT, 0.0f, 0.0f, 0.0f, 1.0f));
     CHECK(!gate_aperture(GATE_MASK_ELLIPSE, 0.0f, 0.0f, 1.0f, 0.0f));
-    CHECK(!gate_aperture(GATE_MASK_PLANE, 0.0f, 0.0f, 0.0f, 0.0f));
+    // PLANE по контракту - «без ограничений» (structures.h), но ранняя
+    // проверка полуразмеров в gate_pass.cpp отвергает и его (A6-19-6 не
+    // закрыт). Не закрепляем баг: после фикса ветка станет строгой проверкой.
+    if (gate_aperture(GATE_MASK_PLANE, 0.0f, 0.0f, 0.0f, 0.0f)) {
+        CHECK(gate_aperture(GATE_MASK_PLANE, 123.0f, -456.0f, 0.0f, 0.0f));
+    } else {
+        std::printf("  XFAIL PLANE degenerate: aperture=0 при контракте "
+                    "«без ограничений» (A6-19-6)\n");
+    }
 }
 
 // ── Сегмент: направления, запас, спавн на плоскости, поворот/перенос ──
@@ -290,29 +319,44 @@ static void test_cooldown() {
     CHECK(feed(t, two, Vec3{0, 1, 0}, 0.05f) == 0);           // gate0 ещё в cooldown
 }
 
-// ── Высокая скорость: несколько ворот за тик ──────────────────────────
+// ── Высокая скорость: несколько ворот за тик (gate_pass_update_all) ───
 static void test_high_speed_multi_gate() {
     // Ворота друг за другом по курсу (нормаль +Y), по 10 м между плоскостями.
-    Gate gates[3] = {make_gate(Vec3{0, 0, 0}), make_gate(Vec3{0, 10, 0}),
-                     make_gate(Vec3{0, 20, 0})};
+    Gate gates[4] = {make_gate(Vec3{0, 0, 0}), make_gate(Vec3{0, 10, 0}),
+                     make_gate(Vec3{0, 20, 0}), make_gate(Vec3{0, 30, 0})};
     GatePassTracker t;
-    gate_pass_init(t, 3);
+    gate_pass_init(t, 4);
     feed(t, gates, Vec3{0, -1, 0}, 0.01f);
-    // 0.4 с и 31 м: правдоподобно (80 м/с), сегмент пересекает все три ворот.
     GatePassEvent ev[GATE_PASS_MAX_EVENTS];
-    const u32 n = gate_pass_update(t, gates, Vec3{0, 31, 0}, 0.4f, ev, GATE_PASS_MAX_EVENTS);
-    std::printf("  A6-19-2 high-speed 31 m/tick: events=%u next=%u\n",
-                static_cast<unsigned>(n), static_cast<unsigned>(t.next));
-    CHECK(n == 1);       // A6-19-2: за шаг детектируется только next
+
+    // 16 м за 0.4 с (40 м/с): сегмент пересекает 2 ворот. Оба события в
+    // порядке трассы, next продвинут на 2 (A3-55: скан всего сегмента).
+    u32 n = gate_pass_update_all(t, gates, Vec3{0, 15, 0}, 0.4f, ev, GATE_PASS_MAX_EVENTS);
+    CHECK(n == 2);
     CHECK(ev[0].gate == 0 && ev[0].kind == GATE_PASS_FORWARD);
-    CHECK(t.next == 1);  // ворота 1 и 2 пересечены, но потеряны
-    // Возврат и повторный пролёт восстанавливают прогресс.
-    CHECK(gate_pass_update(t, gates, Vec3{0, 9, 0}, 0.4f, ev, GATE_PASS_MAX_EVENTS) == 1);
-    CHECK(ev[0].gate == 1 && ev[0].kind == GATE_PASS_BACKWARD);
-    CHECK(t.next == 1);
-    CHECK(gate_pass_update(t, gates, Vec3{0, 11, 0}, 0.4f, ev, GATE_PASS_MAX_EVENTS) == 1);
-    CHECK(ev[0].gate == 1 && ev[0].kind == GATE_PASS_FORWARD);
+    CHECK(ev[1].gate == 1 && ev[1].kind == GATE_PASS_FORWARD);
+    CHECK(ev[0].t < ev[1].t);                    // в порядке пересечения
     CHECK(t.next == 2);
+
+    // Ещё 16 м: оставшиеся 2 ворот, next замыкается на 0.
+    n = gate_pass_update_all(t, gates, Vec3{0, 31, 0}, 0.4f, ev, GATE_PASS_MAX_EVENTS);
+    CHECK(n == 2);
+    CHECK(ev[0].gate == 2 && ev[1].gate == 3);
+    CHECK(t.next == 0);
+
+    // Три ворот за один длинный шаг: ни одно событие не теряется.
+    gate_pass_init(t, 4);
+    feed(t, gates, Vec3{0, -1, 0}, 0.01f);
+    n = gate_pass_update_all(t, gates, Vec3{0, 21, 0}, 0.4f, ev, GATE_PASS_MAX_EVENTS);
+    CHECK(n == 3);
+    CHECK(ev[0].gate == 0 && ev[1].gate == 1 && ev[2].gate == 2);
+    CHECK(t.next == 3);
+
+    // max_out ограничивает пачку; прогресс - по выданным событиям.
+    gate_pass_init(t, 4);
+    feed(t, gates, Vec3{0, -1, 0}, 0.01f);
+    n = gate_pass_update_all(t, gates, Vec3{0, 15, 0}, 0.4f, ev, 2);
+    CHECK(n == 2 && t.next == 2);
 }
 
 // ── Обвязка лап-тестов: свой трек, не авторский ───────────────────────
@@ -516,29 +560,24 @@ static void test_lap_splits() {
     const f32 best_lap = lap_info().best_s;
     const f32 best_split0 = lap_info().best_split_s[0];
 
-    // A6-19-1: дельта сплита считается от чужого сплита: g_split_best
-    // пишется по индексу ворот (finish_lap), а читается по индексу сплита.
-    // Второй круг идёт с тем же темпом (шаг клампится LAP_MAX_DT), т.е.
-    // ожидаемая дельта 0, но печатается «впереди».
+    // A6-19-1 fixed (A3-55): дельта берётся от своего сплита (та же
+    // индексация, что у записи g_split_best); второй круг в том же темпе -
+    // delta == split − best_split == 0.
     cross(1, 0.4f);
     {
         const LapInfo li = lap_info();
-        const f32 expect0 = li.split_s[0] - li.best_split_s[0];
-        std::printf("  A6-19-1 delta split0: actual %+.3f expected %+.3f "
-                    "(best lap %.3f best split0 %.3f)\n",
-                    static_cast<double>(li.delta_s), static_cast<double>(expect0),
-                    static_cast<double>(best_lap), static_cast<double>(best_split0));
         CHECK(li.has_delta);
         CHECK(std::isfinite(li.delta_s));
+        CHECK_NEAR(li.delta_s, li.split_s[0] - li.best_split_s[0], 1e-4f);
+        CHECK_NEAR(li.delta_s, 0.0f, 1e-4f);
+        CHECK(best_lap > 0.0f && best_split0 > 0.0f);
     }
     cross(2, 0.4f);
     cross(3, 0.4f);
     {
         const LapInfo li = lap_info();
-        const f32 expect1 = li.split_s[1] - li.best_split_s[1];
-        std::printf("  A6-19-1 delta split1: actual %+.3f expected %+.3f\n",
-                    static_cast<double>(li.delta_s), static_cast<double>(expect1));
-        CHECK(std::isfinite(li.delta_s));
+        CHECK_NEAR(li.delta_s, li.split_s[1] - li.best_split_s[1], 1e-4f);
+        CHECK_NEAR(li.delta_s, 0.0f, 1e-4f);
     }
 
     // Рестарт: прогресс и текущий круг сброшены, лучший круг сохранён.
@@ -636,39 +675,62 @@ static void test_teleport_guard_consistency() {
     lap_init(g_track);
     start_at(Vec3{0, -1, 2});
     cross(0, 0.4f);
-    cross(1, 0.4f);
+    for (u32 i = 1; i < 4; ++i) cross(i, 0.4f);
+    cross(0, 0.4f);                            // круг завершён, next=1, best есть
+    CHECK(lap_info().has_best);
     const f32 best_before = lap_info().best_s;
-    // A6-19-3: 15 м за 0.25 с = 60 м/с правдоподобны для gate_pass
-    // (GATE_PASS_MAX_SPEED = 80 м/с), но LAP_TELEPORT_M = 12 м фиксирован.
-    g_pos = Vec3{25.0f, 1.0f, 2.0f};
+    const u32 next_before = lap_info().next_gate;
+
+    // A6-19-3 fixed (A3-55): порог = max(12, GATE_PASS_MAX_SPEED·dt) = 20 м
+    // при dt 0.25 с; 15 м за 0.25 с (60 м/с) - правдоподобный полёт,
+    // круг не сбрасывается.
+    g_pos = Vec3{15.0f, 1.0f, 2.0f};
     lap_update(g_pos, 0.25f);
-    std::printf("  A6-19-3 teleport: 15 m @ 0.25 s (60 m/s): lap=%u running=%d next=%u\n",
-                static_cast<unsigned>(lap_info().lap), lap_info().running ? 1 : 0,
-                static_cast<unsigned>(lap_info().next_gate));
-    CHECK(lap_info().next_gate < g_track.gate_count);
-    CHECK(lap_info().best_s == best_before);   // best не теряется при любом фиксе
+    CHECK(lap_info().running);
+    CHECK(lap_info().next_gate == next_before);
+    CHECK(lap_info().best_s == best_before);
+
+    // Тот же отрезок за 0.1 с - уже неправдоподобно: прогресс сброшен,
+    // лучший круг сохранён.
+    g_pos = Vec3{30.0f, 1.0f, 2.0f};
+    lap_update(g_pos, 0.1f);
+    CHECK(!lap_info().running);
+    CHECK(lap_info().next_gate == 0);
+    CHECK(lap_info().best_s == best_before);
 }
 
-// ── Короткая трасса: underflow индекса сплита в lap_info ──────────────
+// ── Короткая трасса: N < LAP_MAX_SPLITS без crash (A6-19-4 fixed) ─────
 static void test_short_track() {
-    // A6-19-4: для gate_count < LAP_MAX_SPLITS (4) lap_info() вычисляет
-    // ((k+1)*N)/4 - 1 = 0 - 1 = 0xFFFFFFFF и читает g_split_cur[huge] →
-    // SEGV (падение подтверждено прогоном: test_gate_qa падал на N=1).
-    // Вызов не делаем (уронил бы ctest), фиксируем корень диагностикой.
+    // A6-19-4: для gate_count < LAP_MAX_SPLITS lap_info() вычислял
+    // ((k+1)*N)/4 − 1 = 0 − 1 = 0xFFFFFFFF и читал g_split_cur[huge] → SEGV.
+    // A3-55: split_gate клампит индекс в [0, N−1], полный круг безопасен.
     for (u32 n = 1; n < LAP_MAX_SPLITS; ++n) {
-        const u32 bad = ((0 + 1) * n) / LAP_MAX_SPLITS - 1;
-        std::printf("  A6-19-4 lap_info N=%u: split gate index k=0 -> %u (>= %u)\n",
-                    static_cast<unsigned>(n), static_cast<unsigned>(bad),
-                    static_cast<unsigned>(GATE_COUNT));
-        CHECK(bad >= GATE_COUNT);          // индекс заведомо вне массива
-        CHECK(n > 0 && n < LAP_MAX_SPLITS);
+        make_track(n);
+        lap_init(g_track);
+        {
+            const LapInfo li = lap_info();        // раньше - падение
+            CHECK(li.enabled);
+            CHECK(li.next_gate < n);
+        }
+        start_at(Vec3{0, -1, 2});
+        cross(0, 0.4f);
+        CHECK(lap_info().running);
+        for (u32 i = 1; i < n; ++i) cross(i, 0.4f);
+        cross(0, 0.4f);
+        const LapInfo li = lap_info();
+        CHECK(li.lap == 2);
+        CHECK(li.has_best);
+        for (u32 k = 0; k < LAP_MAX_SPLITS; ++k)
+            CHECK(std::isfinite(li.split_s[k]) && std::isfinite(li.best_split_s[k]));
     }
 
-    // N=4 - минимальная безопасная трасса: сплит на каждые ворота.
+    // N=4 - минимальная трасса, где сплит на каждые ворота.
     make_track(4);
     lap_init(g_track);
     CHECK(lap_split_for_gate(0, 4) == 0);
     CHECK(lap_split_for_gate(3, 4) == 3);
+    CHECK(lap_split_for_gate(0, 1) == 0);       // короткая трасса: всё клампится
+    CHECK(lap_split_for_gate(1, 1) == LAP_MAX_SPLITS);   // сплита у ворот 1 нет
     start_at(Vec3{0, -1, 2});
     CHECK(ind(0).state == GATE_STATE_NEXT);
     cross(0, 0.4f);
@@ -679,33 +741,37 @@ static void test_short_track() {
     CHECK(lap_info().has_best);
 }
 
-// ── MULTI_RECT: маска против реальной раскладки ladder ────────────────
+// ── MULTI_RECT: маска против реальной раскладки ladder (A3-56) ────────
 static void test_ladder_mask() {
     const u16 ladder = gate_type_encode(GATE_ARCH_SQUARE, GATE_CLASS_LADDER, 0);
     const GateClassSpec spec = gate_class_spec(ladder);
     CHECK(spec.mask == GATE_MASK_MULTI_RECT);
-    const f32 hh0 = spec.half_h;
-    const f32 hh = hh0 + GATE_PASS_DRONE_MARGIN;      // как в gate_pass_segment
-    // emit_gate_ladder (structures.cpp): перекладины в p.z + k·(2·hh0+0.25)
-    // со сдвигом, проёмы: центры 0.125 + k·(2·hh0+0.25), полувысота hh0+0.07.
-    const f32 pitch = 2.0f * hh0 + 0.25f;
-    const f32 open_half = hh0 + 0.07f;
-    const f32 mask_pitch = 2.0f * hh + 0.25f;         // маска берёт hh с запасом
-    // Проба в реальном среднем проёме (0.075 м до перекладины), но вне маски.
-    const f32 probe = 0.125f + open_half - 0.075f;
-    const bool mask_ok = gate_aperture(GATE_MASK_MULTI_RECT, 0.0f, probe, hh, hh);
-    std::printf("  A6-19-5 ladder: mask pitch %.3f vs real %.3f; "
-                "probe w=%.3f in real [%.3f..%.3f] mask=%d\n",
-                static_cast<double>(mask_pitch), static_cast<double>(pitch),
-                static_cast<double>(probe), static_cast<double>(0.125f - open_half),
-                static_cast<double>(0.125f + open_half), mask_ok ? 1 : 0);
-    // Инварианты, верные при любой раскладке: центр каждого реального
-    // проёма принимается маской.
-    for (u32 k = 0; k < 3; ++k) {
-        const f32 w = 0.125f + (static_cast<f32>(k) - 1.0f) * pitch;
-        CHECK(gate_aperture(GATE_MASK_MULTI_RECT, 0.0f, w, hh, hh));
+    const f32 hw = spec.half_w + GATE_PASS_DRONE_MARGIN;   // как в gate_pass_segment
+    const f32 hh = spec.half_h + GATE_PASS_DRONE_MARGIN;   // 0.81
+    const f32 pitch = ladder_pitch(spec.half_h);           // шаг проёмов (1.770)
+    const f32 cross = ladder_crossbar_half(spec.half_h, GATE_PASS_DRONE_MARGIN);
+    // Геометрия (emit_gate_ladder) и маска строятся из одних формул:
+    // перекладина занимает ровно промежуток между хит-зонами соседних проёмов.
+    CHECK_NEAR(cross, 0.5f * pitch - hh, 1e-6f);
+    for (int k = -1; k <= 1; ++k) {
+        const f32 c = static_cast<f32>(k) * pitch;
+        CHECK(gate_aperture(GATE_MASK_MULTI_RECT, 0.0f, c, hw, hh));         // проём
+        // Границы 0.81 ± 0.05: 0.76 от центра - внутри, 0.86 - уже нет.
+        CHECK(gate_aperture(GATE_MASK_MULTI_RECT, 0.0f, c + 0.76f, hw, hh));
+        CHECK(gate_aperture(GATE_MASK_MULTI_RECT, 0.0f, c - 0.76f, hw, hh));
+        CHECK(!gate_aperture(GATE_MASK_MULTI_RECT, 0.0f, c + 0.86f, hw, hh));
+        CHECK(!gate_aperture(GATE_MASK_MULTI_RECT, 0.0f, c - 0.86f, hw, hh));
     }
-    CHECK(!mask_ok);   // A6-19-5: реальный проём, но маска говорит «мимо»
+    // Перекладины (середины промежутков и оси перекладин) - не проём.
+    CHECK(!gate_aperture(GATE_MASK_MULTI_RECT, 0.0f, 0.5f * pitch, hw, hh));
+    CHECK(!gate_aperture(GATE_MASK_MULTI_RECT, 0.0f, -0.5f * pitch, hw, hh));
+    CHECK(!gate_aperture(GATE_MASK_MULTI_RECT, 0.0f, 1.5f * pitch, hw, hh));
+    CHECK(!gate_aperture(GATE_MASK_MULTI_RECT, 0.0f, -1.5f * pitch, hw, hh));
+    // A6-19-5 fixed (A3-56): проба 0.88 м за границей проёма 0.81 - не проход.
+    CHECK(!gate_aperture(GATE_MASK_MULTI_RECT, 0.0f, 0.88f, hw, hh));
+    // Ширина проёма: граница включительно, за ней - нет.
+    CHECK(gate_aperture(GATE_MASK_MULTI_RECT, hw, 0.0f, hw, hh));
+    CHECK(!gate_aperture(GATE_MASK_MULTI_RECT, hw + 1e-3f, 0.0f, hw, hh));
 }
 
 // ── Пределы: пустая трасса, клампинг gate_count ───────────────────────
