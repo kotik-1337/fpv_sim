@@ -1,4 +1,5 @@
 #include "platform/hid.h"
+#include <cstdio>
 #include <cstring>
 
 namespace fs {
@@ -15,10 +16,13 @@ i16 axis_to_us(u16 raw) {
     return static_cast<i16>(1000 + static_cast<u32>(raw) * 1000u / 2048u);
 }
 
-// A4-19: реальный EdgeTX classic report — ровно 19 байт (3 байта кнопок +
-// 8 × u16 осей). Advanced-отчёт не бывает длиной 19: N*2 + 3 кнопки +
-// батарея(+dpad) даёт 18 или 20+, поэтому длина однозначно различает layout.
-constexpr u32 EDGETX_CLASSIC_LEN = 19;
+// A4-19/A4-21: реальный EdgeTX classic report — ровно 19 байт (3 байта
+// кнопок + 8 × u16 осей). Advanced-отчёт с 8 осями и кнопками бывает
+// длиннее (кнопок до 4 байт + батарея), но без дескриптора 19 байт
+// однозначно трактуется как classic (см. hid_parse_report).
+constexpr u32 EDGETX_CLASSIC_LEN  = 19;
+constexpr u32 EDGETX_CLASSIC_AXES = 8;
+constexpr u32 STICK_AXES_MAX      = 16;   // размер StickSample.ch
 
 // ── A4-19: классификация каналов ─────────────────────────────────────
 // На канал хранится окно последних CH_WINDOW значений. По окну считаются
@@ -181,21 +185,277 @@ void ch_push_button(ChState& c, bool on) {
 }
 
 // Каждый успешный разбор отчёта обновляет историю каналов.
+// Слоты 0..axis_count-1 — оси отчёта; оставшиеся слоты 8..15 — кнопки
+// (CH9 = bit0, ... CH16 = bit7). Слоты axis_count..7 (advanced с < 8 осями)
+// не трогаются: у них нет физического источника.
 void channels_feed(const StickSample& s) {
-    for (u32 i = 0; i < 8; ++i)
-        ch_push(g_ch[i], clamp_us(s.ch[i]));
-    for (u32 i = 0; i < 8; ++i)
-        ch_push_button(g_ch[8 + i], ((s.buttons >> i) & 1u) != 0);
+    u32 axes = s.axis_count;
+    if (axes == 0) axes = EDGETX_CLASSIC_AXES;
+    if (axes > HID_CHANNELS) axes = HID_CHANNELS;
+    for (u32 i = 0; i < HID_CHANNELS; ++i) {
+        if (i < axes) ch_push(g_ch[i], clamp_us(s.ch[i]));
+        else if (i >= 8) ch_push_button(g_ch[i], ((s.buttons >> (i - 8)) & 1u) != 0);
+    }
 }
 
-// A4-20: диагностический перехват сырых отчётов (см. hid.h). Один на процесс;
-// проба ставит его на время захвата, игра не трогает.
-HidRawSink g_raw_sink = nullptr;
+// ── A4-20/A4-21: глобальное состояние платформенного слоя ─────────────
+HidRawSink g_raw_sink = nullptr;   // A4-20: диагностический перехват сырых отчётов
 void* g_raw_user = nullptr;
-u32 g_report_len = 0;
+u32 g_report_len = 0;             // объявленная длина input-отчёта (HIDP_CAPS)
+
+HidReportDesc g_desc = {HID_LAYOUT_UNKNOWN, 0, 0, 0};   // A4-21: AUTO по длине
+HidAxisMap g_axis_map = {{0, 1, 2, 3}};                 // A4-21: AETR Mode 2
+
+// A4-21: последний успешно разобранный отчёт для hid_dump_channels().
+StickSample g_last_sample{};
+bool g_have_last_sample = false;
+
+u16 rd_u16(const u8* p) {
+    return static_cast<u16>(static_cast<u16>(p[0]) |
+                            (static_cast<u16>(p[1]) << 8));
+}
+
+// Кнопки: до 4 байт little-endian (EdgeTX classic 3, advanced до 4).
+u32 rd_buttons(const u8* p, u32 bytes) {
+    u32 v = 0;
+    if (bytes > 4) bytes = 4;
+    for (u32 i = 0; i < bytes; ++i) v |= static_cast<u32>(p[i]) << (8 * i);
+    return v;
+}
+
+const char* layout_name(u8 layout) {
+    switch (layout) {
+    case HID_LAYOUT_CLASSIC:  return "classic";
+    case HID_LAYOUT_ADVANCED: return "advanced";
+    default:                 return "unknown";
+    }
+}
+
+const char* ch_type_name(HidChType t) {
+    switch (t) {
+    case HID_CH_PROPORTIONAL: return "PROP";
+    case HID_CH_SWITCH_2:     return "SW2";
+    case HID_CH_SWITCH_3:     return "SW3";
+    case HID_CH_MOMENTARY:    return "MOM";
+    default:                 return "UNK";
+    }
+}
+
+// Classic: [0..2] 24 кнопки, [3..18] 8 × u16 LE осей (X,Y,Z,Rx,Ry,Rz,S1,S2).
+bool parse_classic(const u8* p, u32 n, StickSample& out) {
+    if (n < 3 + EDGETX_CLASSIC_AXES * 2) return false;
+    out.buttons = rd_buttons(p, 3);
+    for (u32 i = 0; i < EDGETX_CLASSIC_AXES; ++i)
+        out.ch[i] = axis_to_us(rd_u16(p + 3 + i * 2));
+    out.axis_count = static_cast<u8>(EDGETX_CLASSIC_AXES);
+    out.layout = HID_LAYOUT_CLASSIC;
+    return true;
+}
+
+// Advanced: [0..N*2-1] оси, [N*2..] кнопки (button_bytes), затем батарея/dpad.
+bool parse_advanced(const u8* p, u32 n, u32 axes, u32 button_bytes,
+                    StickSample& out) {
+    if (axes == 0 || axes > STICK_AXES_MAX) return false;
+    if (n < axes * 2) return false;
+    for (u32 i = 0; i < axes; ++i)
+        out.ch[i] = axis_to_us(rd_u16(p + i * 2));
+    const u32 avail = n - axes * 2;
+    u32 bb = button_bytes ? button_bytes : (avail >= 3 ? 3 : avail);
+    if (bb > avail) bb = avail;
+    out.buttons = rd_buttons(p + axes * 2, bb);
+    out.axis_count = static_cast<u8>(axes);
+    out.layout = HID_LAYOUT_ADVANCED;
+    return true;
+}
 
 } // namespace
 
+HidReportDesc hid_report_desc_default() {
+    HidReportDesc d;
+    d.layout = HID_LAYOUT_UNKNOWN;
+    d.axis_count = 0;
+    d.button_bytes = 0;
+    d.prefix_bytes = 0;
+    return d;
+}
+
+void hid_set_report_desc(const HidReportDesc& desc) { g_desc = desc; }
+const HidReportDesc& hid_report_desc() { return g_desc; }
+
+// A4-21: единый разбор отчёта. Descriptor-driven путь используют бэкенды,
+// знающие HID report descriptor (hid_win/hid_linux → hid_parse_report_descriptor).
+// AUTO-путь (hid_parse_crsf_report) сохраняет прежнюю трактовку по длине:
+//   19 байт  → classic (3 байта кнопок + 8 осей);
+//   >= 18    → advanced §6.11: 8 осей, кнопки по смещению 16 (до 3 байт);
+//   < 18     → отказ.
+// 19-байтный отчёт неоднозначен (classic 3+16 или advanced 8 осей + 3 кнопки
+// без батареи) — его разрешает только дескриптор; в AUTO принят classic.
+bool hid_parse_report(const u8* data, u32 len, const HidReportDesc& desc,
+                      u64 t_us, u8 seq, StickSample& out) {
+    if (!data || len == 0) return false;
+    if (desc.prefix_bytes >= len) return false;
+    const u8* p = data + desc.prefix_bytes;
+    const u32 n = len - desc.prefix_bytes;
+
+    StickSample s{};
+    for (u32 i = 0; i < STICK_AXES_MAX; ++i) s.ch[i] = 1500;   // нейтраль
+
+    u8 layout = desc.layout;
+    if (layout == HID_LAYOUT_UNKNOWN) {
+        if (n == EDGETX_CLASSIC_LEN) layout = HID_LAYOUT_CLASSIC;
+        else if (n >= 18) layout = HID_LAYOUT_ADVANCED;
+        else return false;
+    }
+
+    bool ok = false;
+    if (layout == HID_LAYOUT_CLASSIC) {
+        ok = parse_classic(p, n, s);
+    } else if (layout == HID_LAYOUT_ADVANCED) {
+        u32 axes = desc.axis_count;
+        if (axes == 0) axes = EDGETX_CLASSIC_AXES;   // AUTO/§6.11
+        ok = parse_advanced(p, n, axes, desc.button_bytes, s);
+    }
+    if (!ok) return false;
+
+    s.t_us = t_us;
+    s.seq = seq;
+    out = s;
+    g_last_sample = s;
+    g_have_last_sample = true;
+    channels_feed(s);
+    return true;
+}
+
+bool hid_parse_crsf_report(const u8* data, u32 len, u64 t_us, u8 seq,
+                          StickSample& out) {
+    return hid_parse_report(data, len, g_desc, t_us, seq, out);
+}
+
+// ── A4-21: разбор HID report descriptor ───────────────────────────────
+namespace {
+
+// Разбор коротких item'ов HID report descriptor: Global/ Local/Main.
+// Нас интересуют Input-поля: страница Generic Desktop с usage 0x30..0x37
+// (оси) и страница Button (кнопки). Порядок первых Input-полей различает
+// раскладки EdgeTX: classic = кнопки, затем оси; advanced = оси, затем
+// кнопки. Report ID делает первый байт отчёта префиксом на Windows/Linux.
+bool parse_desc(const u8* d, u32 len, HidReportDesc& out) {
+    u32 i = 0;
+    u32 usage_page = 0, report_count = 0, report_id = 0;
+    u32 axes = 0, buttons = 0;
+    u32 order = 0;
+    u32 axis_order = 0xFFFFFFFFu, button_order = 0xFFFFFFFFu;
+    u32 usages[32];
+    u32 usage_n = 0, usage_min = 0xFFFFFFFFu, usage_max = 0xFFFFFFFFu;
+
+    while (i < len) {
+        const u8 b = d[i];
+        if (b == 0xFE) {   // long item: 0xFE, size, tag, data
+            if (i + 2 >= len) break;
+            i += 3 + d[i + 1];
+            continue;
+        }
+        const u32 sz   = b & 0x03u;
+        const u32 type = (b >> 2) & 0x03u;
+        const u32 tag  = (b >> 4) & 0x0Fu;
+        const u32 dsz  = (sz == 3) ? 4 : sz;
+        if (i + 1 + dsz > len) break;
+        u32 val = 0;
+        for (u32 k = 0; k < dsz; ++k)
+            val |= static_cast<u32>(d[i + 1 + k]) << (8 * k);
+        i += 1 + dsz;
+
+        if (type == 0) {            // Main
+            if (tag == 0x8) {      // Input
+                bool is_axis = false, is_button = false;
+                if (usage_page == 0x01) {   // Generic Desktop
+                    for (u32 u = 0; u < usage_n; ++u)
+                        if (usages[u] >= 0x30 && usages[u] <= 0x37) is_axis = true;
+                    if (usage_min != 0xFFFFFFFFu && usage_max >= 0x30 &&
+                        usage_min <= 0x37)
+                        is_axis = true;
+                }
+                if (usage_page == 0x09 &&
+                    (usage_n > 0 || usage_min != 0xFFFFFFFFu))
+                    is_button = true;   // Button; padding-поля без usage не в счёт
+                if (is_axis) {
+                    if (axis_order == 0xFFFFFFFFu) axis_order = order;
+                    axes += report_count ? report_count : 1;
+                    ++order;
+                } else if (is_button) {
+                    if (button_order == 0xFFFFFFFFu) button_order = order;
+                    buttons += report_count ? report_count : 1;
+                    ++order;
+                }
+            }
+            // Local-состояние сбрасывается после любого Main item.
+            usage_n = 0;
+            usage_min = usage_max = 0xFFFFFFFFu;
+        } else if (type == 1) {     // Global
+            if (tag == 0x0) usage_page = val;
+            else if (tag == 0x8) report_id = val;
+            else if (tag == 0x9) report_count = val;
+        } else if (type == 2) {     // Local
+            if (tag == 0x0) {
+                if (usage_n < 32) usages[usage_n++] = val;
+            } else if (tag == 0x1) {
+                usage_min = val;
+            } else if (tag == 0x2) {
+                usage_max = val;
+            }
+        }
+    }
+    if (axes == 0) return false;
+    out.layout = (button_order < axis_order) ? HID_LAYOUT_CLASSIC
+                                             : HID_LAYOUT_ADVANCED;
+    out.axis_count = static_cast<u8>(axes > STICK_AXES_MAX ? STICK_AXES_MAX : axes);
+    u32 bb = (buttons + 7) / 8;
+    if (bb > 4) bb = 4;
+    out.button_bytes = static_cast<u8>(bb);
+    out.prefix_bytes = report_id ? 1 : 0;
+    return true;
+}
+
+} // namespace
+
+bool hid_parse_report_descriptor(const u8* desc, u32 len, HidReportDesc& out) {
+    if (!desc || len == 0) return false;
+    HidReportDesc d = hid_report_desc_default();
+    if (!parse_desc(desc, len, d)) return false;
+    out = d;
+    return true;
+}
+
+// ── A4-21: axis mapping ───────────────────────────────────────────────
+HidAxisMap hid_axis_map_default() {
+    HidAxisMap m = {{0, 1, 2, 3}};
+    return m;
+}
+
+bool hid_axis_map_valid(const HidAxisMap& m) {
+    for (u32 a = 0; a < HID_AXIS_SLOTS; ++a) {
+        if (m.source_ch[a] >= HID_CHANNELS) return false;
+        for (u32 b = 0; b < a; ++b)
+            if (m.source_ch[b] == m.source_ch[a]) return false;
+    }
+    return true;
+}
+
+bool hid_axis_map_apply(const HidAxisMap& m, const StickSample& in,
+                        StickSample& out) {
+    out = in;
+    if (!hid_axis_map_valid(m)) return false;
+    for (u32 a = 0; a < HID_AXIS_SLOTS; ++a) out.ch[a] = in.ch[m.source_ch[a]];
+    return true;
+}
+
+void hid_set_axis_map(const HidAxisMap& m) {
+    if (hid_axis_map_valid(m)) g_axis_map = m;
+}
+
+const HidAxisMap& hid_axis_map() { return g_axis_map; }
+
+// ── A4-20: диагностика сырых отчётов ─────────────────────────────────
 void hid_set_raw_sink(HidRawSink sink, void* user) {
     g_raw_sink = sink;
     g_raw_user = user;
@@ -208,31 +468,48 @@ void hid_emit_raw_report(const u8* data, u32 len) {
 u32 hid_input_report_length() { return g_report_len; }
 void hid_set_input_report_length(u32 len) { g_report_len = len; }
 
-bool hid_parse_crsf_report(const u8* data, u32 len, u64 t_us, u8 seq, StickSample& out) {
-    if (!data || len < 18) return false;
-    if (len == EDGETX_CLASSIC_LEN) {
-        // Реальный EdgeTX classic: 3 байта кнопок впереди, затем оси.
-        // buttons u16 вмещает только CH9..CH24 (StickSample v2 нужен для 24).
-        out.buttons = static_cast<u16>(data[0] | (static_cast<u16>(data[1]) << 8));
-        for (u32 i = 0; i < 8; ++i) {
-            const u16 raw = static_cast<u16>(
-                data[3 + i * 2] | (static_cast<u16>(data[4 + i * 2]) << 8));
-            out.ch[i] = axis_to_us(raw);
-        }
+// ── A4-21: дамп каналов ───────────────────────────────────────────────
+void hid_dump_channels() {
+    const HidAxisMap& m = g_axis_map;
+    std::fprintf(stderr,
+                 "[hid] axis map: ROLL<-ch%u PITCH<-ch%u THR<-ch%u YAW<-ch%u%s\n",
+                 static_cast<unsigned>(m.source_ch[0]),
+                 static_cast<unsigned>(m.source_ch[1]),
+                 static_cast<unsigned>(m.source_ch[2]),
+                 static_cast<unsigned>(m.source_ch[3]),
+                 hid_axis_map_valid(m) ? "" : " (INVALID, ignored)");
+    if (g_have_last_sample) {
+        const StickSample& s = g_last_sample;
+        std::fprintf(stderr,
+                     "[hid] last report: layout=%s axes=%u buttons=%08x seq=%u t=%llu us\n",
+                     layout_name(s.layout), static_cast<unsigned>(s.axis_count),
+                     static_cast<unsigned>(s.buttons),
+                     static_cast<unsigned>(s.seq),
+                     static_cast<unsigned long long>(s.t_us));
+        std::fprintf(stderr, "[hid]   raw ch:");
+        for (u32 i = 0; i < STICK_AXES_MAX; ++i)
+            std::fprintf(stderr, " %d", static_cast<int>(s.ch[i]));
+        std::fprintf(stderr, "\n");
+        std::fprintf(stderr, "[hid]   logical:");
+        for (u32 a = 0; a < HID_AXIS_SLOTS; ++a)
+            std::fprintf(stderr, " %d", static_cast<int>(s.ch[m.source_ch[a] < STICK_AXES_MAX
+                                                                 ? m.source_ch[a]
+                                                                 : a]));
+        std::fprintf(stderr, "\n");
     } else {
-        // Advanced/§6.11: N × u16 осей сначала, затем 3 байта кнопок
-        // (StickSample.buttons u16 берёт первые два).
-        for (u32 i = 0; i < 8; ++i) {
-            const u16 raw = static_cast<u16>(
-                data[i * 2] | (static_cast<u16>(data[i * 2 + 1]) << 8));
-            out.ch[i] = axis_to_us(raw);
-        }
-        out.buttons = static_cast<u16>(data[16] | (static_cast<u16>(data[17]) << 8));
+        std::fprintf(stderr, "[hid] last report: none\n");
     }
-    out.t_us = t_us;
-    out.seq = seq;
-    channels_feed(out);
-    return true;
+    std::fprintf(stderr, "[hid] channels (CH9.. = buttons bit0..):\n");
+    for (u32 i = 0; i < HID_CHANNELS; ++i) {
+        const HidChannelInfo& c = g_ch[i].pub;
+        std::fprintf(stderr, "  CH%-2u %4u [%4u..%4u] %-3s %s distinct=%u\n",
+                     static_cast<unsigned>(i + 1),
+                     static_cast<unsigned>(c.value),
+                     static_cast<unsigned>(c.min_seen),
+                     static_cast<unsigned>(c.max_seen),
+                     ch_type_name(c.type), c.pressed ? "PRESSED" : "       ",
+                     static_cast<unsigned>(c.distinct));
+    }
 }
 
 u32 hid_channel_count() {

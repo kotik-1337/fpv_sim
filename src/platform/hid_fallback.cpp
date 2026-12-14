@@ -54,13 +54,17 @@ public:
             SDL_GameControllerGetAxis(gc_, SDL_CONTROLLER_AXIS_RIGHTY)));
         out.ch[2] = axis_throttle(SDL_GameControllerGetAxis(gc_, SDL_CONTROLLER_AXIS_LEFTY));
         out.ch[3] = axis_centered(SDL_GameControllerGetAxis(gc_, SDL_CONTROLLER_AXIS_LEFTX));
-        for (u32 i = 4; i < 8; ++i) out.ch[i] = 1500;
-        u16 btn = 0;
+        for (u32 i = 4; i < 16; ++i) out.ch[i] = 1500;
+        u32 btn = 0;
         btn |= SDL_GameControllerGetButton(gc_, SDL_CONTROLLER_BUTTON_A) ? 0x0001u : 0u;
         btn |= SDL_GameControllerGetButton(gc_, SDL_CONTROLLER_BUTTON_B) ? 0x0002u : 0u;
         btn |= SDL_GameControllerGetButton(gc_, SDL_CONTROLLER_BUTTON_X) ? 0x0004u : 0u;
         btn |= SDL_GameControllerGetButton(gc_, SDL_CONTROLLER_BUTTON_Y) ? 0x0008u : 0u;
         out.buttons = btn;
+        // A4-21: геймпад уже отдаёт логический AETR-порядок — это не отчёт
+        // пульта, раскладка неизвестна (axis mapping к нему не применяется).
+        out.axis_count = 8;
+        out.layout = HID_LAYOUT_UNKNOWN;
         out.t_us = timer_now_us();
         out.seq = ++seq_;
         return true;

@@ -8,23 +8,30 @@ namespace fs {
 // TASK-15r: запись/воспроизведение входного таймлайна (seed + timeline).
 // Хранилище без heap: вызывающий передаёт буфер фиксированного размера.
 //
-// Формат (little-endian):
+// Формат (little-endian), версия 2 (A4-21: StickSample v2):
 //   header 32 B: magic 'F','S','R','P' u32 | version u16 | flags u16 |
 //                seed u32 | frames u32 | first_tick u64 | FNV-1a64 header
-//   frame  40 B: t_us u64 | ch[8] i16 | tick u32 | buttons u16 | seq u8 |
-//                flags u8 (bit0 armed, bit1 reset) | reserved[8] = 0
+//   frame v2 56 B: t_us u64 | ch[16] i16 | tick u32 | buttons u32 |
+//                seq u8 | layout u8 | axis_count u8 | flags u8 |
+//                reserved[4] = 0
+//   frame v1 40 B (читается, не пишется): t_us u64 | ch[8] i16 | tick u32 |
+//                buttons u16 | seq u8 | flags u8 | reserved[8] = 0
 //   trailer 16 B: end magic 'R','E','N','D' u32 | frames u32 |
 //                 FNV-1a64 по header+кадрам
 //
 // Кадр фиксирует эффективный StickSample на тике (после poll) плюс armed/reset.
 // Между кадрами вход удерживается последним значением. FCInput отдельно не
 // пишется: gyro/vbat/rpm выводятся из детерминированного состояния, rc из стиков.
+// Записи v1 (до StickSample v2) по-прежнему воспроизводятся: старшие каналы
+// (ch[8..15]) получают нейтраль 1500, buttons расширяются из u16, layout = UNKNOWN.
 
-constexpr u32 REPLAY_VERSION     = 1;
+constexpr u32 REPLAY_VERSION     = 2;
+constexpr u32 REPLAY_VERSION_V1  = 1;
 constexpr u32 REPLAY_HEADER_SIZE = 32;
-constexpr u32 REPLAY_FRAME_SIZE  = 40;
+constexpr u32 REPLAY_FRAME_SIZE  = 56;
+constexpr u32 REPLAY_FRAME_SIZE_V1 = 40;
 constexpr u32 REPLAY_TRAILER_SIZE = 16;
-// 65536 кадров: ~65 с записи при опросе входа 1 кГц, ~2.5 МБ.
+// 65536 кадров: ~65 с записи при опросе входа 1 кГц, ~3.7 МБ.
 constexpr u32 REPLAY_MAX_FRAMES  = 1u << 16;
 constexpr u32 REPLAY_BYTES_MAX   =
     REPLAY_HEADER_SIZE + REPLAY_MAX_FRAMES * REPLAY_FRAME_SIZE + REPLAY_TRAILER_SIZE;
@@ -63,6 +70,7 @@ struct ReplayPlayer {
     u32  seed;
     u64  first_tick;
     u32  cursor;
+    u32  frame_size;   // A4-21: 56 (v2) или 40 (v1)
     u64  timeline_hash;
     bool valid;
 };

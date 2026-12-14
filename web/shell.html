@@ -48,13 +48,65 @@ var Module = {
 
   function setLabel(text) { label.textContent = text; }
 
+  // A4-21: раскладка input-отчёта из WebHID collections. Возвращает
+  // [layout, axis_count, button_bytes]; [0,0,0] = неизвестна (AUTO в C).
+  // layout: 1 = classic (кнопки первыми), 2 = advanced (оси первыми).
+  // usages в WebHID 32-битные: старшие 16 бит — usage page.
+  function layoutOf(device) {
+    try {
+      var axes = 0, buttons = 0, firstAxis = -1, firstButton = -1, order = 0;
+      var cols = device.collections || [];
+      for (var c = 0; c < cols.length; ++c) {
+        var reports = cols[c].inputReports || [];
+        for (var r = 0; r < reports.length; ++r) {
+          var items = reports[r].items || [];
+          for (var i = 0; i < items.length; ++i) {
+            var it = items[i];
+            if (it.isConstant) continue;
+            var count = it.reportCount || 0;
+            var page = -1, hasAxis = false;
+            var list = it.usages || [];
+            for (var u = 0; u < list.length; ++u) {
+              var pg = (list[u] >>> 16) & 0xFFFF, id = list[u] & 0xFFFF;
+              if (page < 0) page = pg;
+              if (pg === 0x01 && id >= 0x30 && id <= 0x37) hasAxis = true;
+            }
+            if (page < 0 && typeof it.usageMinimum === 'number')
+              page = (it.usageMinimum >>> 16) & 0xFFFF;
+            if (typeof it.usageMinimum === 'number' &&
+                typeof it.usageMaximum === 'number' &&
+                ((it.usageMinimum >>> 16) & 0xFFFF) === 0x01) {
+              var lo = it.usageMinimum & 0xFFFF, hi = it.usageMaximum & 0xFFFF;
+              if (hi >= 0x30 && lo <= 0x37) hasAxis = true;
+            }
+            if (page === 0x01 && hasAxis) {
+              if (firstAxis < 0) firstAxis = order;
+              axes += count;
+              ++order;
+            } else if (page === 0x09) {
+              if (firstButton < 0) firstButton = order;
+              buttons += count;
+              ++order;
+            }
+          }
+        }
+      }
+      if (!axes) return [0, 0, 0];
+      var layout = (firstButton >= 0 && firstButton < firstAxis) ? 1 : 2;
+      return [layout, axes, Math.min(4, Math.ceil(buttons / 8))];
+    } catch (e) {
+      return [0, 0, 0];
+    }
+  }
+
   function onReport(event) {
     if (typeof Module._fs_hid_push !== 'function' ||
         typeof Module._fs_hid_buffer !== 'function') return;
     var len = Math.min(event.data.byteLength, 64);
     var bytes = new Uint8Array(event.data.buffer, event.data.byteOffset, len);
     Module.HEAPU8.set(bytes, Module._fs_hid_buffer());
-    Module._fs_hid_push(event.timeStamp * 1000, len);
+    var lay = layoutOf(event.device);
+    Module._fs_hid_push(event.timeStamp * 1000, len, lay[0], lay[1], lay[2]);
   }
 
   // A4-16: строки в wasm-память без malloc (TextEncoder → HEAPU8).

@@ -12,6 +12,7 @@
 #include <hidsdi.h>
 #include <hidpi.h>
 #include <setupapi.h>
+#include <cstdio>
 #include <cstring>
 
 namespace fs {
@@ -20,6 +21,12 @@ namespace {
 
 // ТЗ §2.8: HID_REPORT_SIZE = 64.
 constexpr DWORD REPORT_MAX = 64;
+
+// A4-21: IOCTL_HID_GET_REPORT_DESCRIPTOR из hidport.h:
+// CTL_CODE(FILE_DEVICE_KEYBOARD, 1, METHOD_NEITHER, FILE_ANY_ACCESS).
+// hidport.h не входит в SDK, поэтому код задан явно.
+constexpr DWORD IOCTL_HID_GET_REPORT_DESCRIPTOR_A21 =
+    (0x0000000BUL << 16) | (1u << 2) | 3u;   // 0x000B0007
 
 // A4-16: найденный интерфейс HID: описание для UI + путь для CreateFileW.
 // Путь хранится рядом, потому что HidDeviceInfo (публичный контракт) его не
@@ -217,6 +224,48 @@ HANDLE open_index(u8 index) {
                        OPEN_EXISTING, FILE_FLAG_OVERLAPPED, nullptr);
 }
 
+// A4-21: сырой HID report descriptor через IOCTL_HID_GET_REPORT_DESCRIPTOR.
+// IOCTL METHOD_NEITHER, а handle открыт с FILE_FLAG_OVERLAPPED, поэтому
+// запрос идёт с OVERLAPPED и ожиданием события.
+bool read_report_descriptor(HANDLE h, u8* buf, u32 cap, u32& len) {
+    len = 0;
+    OVERLAPPED ov;
+    std::memset(&ov, 0, sizeof(ov));
+    ov.hEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    if (!ov.hEvent) return false;
+    DWORD bytes = 0;
+    BOOL ok = DeviceIoControl(h, IOCTL_HID_GET_REPORT_DESCRIPTOR_A21,
+                              nullptr, 0, buf, cap, &bytes, &ov);
+    if (!ok && GetLastError() == ERROR_IO_PENDING) {
+        WaitForSingleObject(ov.hEvent, 1000);
+        ok = GetOverlappedResult(h, &ov, &bytes, FALSE);
+    }
+    CloseHandle(ov.hEvent);
+    if (!ok || bytes == 0) return false;
+    len = bytes;
+    return true;
+}
+
+// A4-21: раскладка отчёта из дескриптора; при отказе остаётся AUTO по длине.
+void query_report_desc(HANDLE h) {
+    u8 raw[256];
+    u32 n = 0;
+    HidReportDesc desc;
+    if (read_report_descriptor(h, raw, sizeof(raw), n) &&
+        hid_parse_report_descriptor(raw, n, desc)) {
+        hid_set_report_desc(desc);
+        std::fprintf(stderr,
+                     "[hid] descriptor: layout=%s axes=%u buttons=%uB prefix=%u\n",
+                     desc.layout == HID_LAYOUT_CLASSIC ? "classic" : "advanced",
+                     static_cast<unsigned>(desc.axis_count),
+                     static_cast<unsigned>(desc.button_bytes),
+                     static_cast<unsigned>(desc.prefix_bytes));
+        return;
+    }
+    hid_set_report_desc(hid_report_desc_default());
+    std::fprintf(stderr, "[hid] descriptor unavailable: layout by length\n");
+}
+
 // A4-15: WM_DEVICECHANGE без правки window_sdl.cpp (его зона — Agent 3).
 // Message-only окно живёт в HID-слое; SDL_PollEvent диспетчеризует сообщения
 // чужих окон в их WndProc, поэтому событие доходит до g_rescan_flag.
@@ -285,6 +334,8 @@ public:
                 hid_set_input_report_length(caps.InputReportByteLength);
             HidD_FreePreparsedData(pp);
         }
+        // A4-21: раскладка отчёта (classic/advanced, оси, кнопки, report ID).
+        query_report_desc(handle_);
         pending_ = false;
         return true;
     }
@@ -311,8 +362,13 @@ public:
             const u64 t = timer_now_us();
             // A4-20: сырой отчёт для --radio-probe (sink в игре не задан).
             hid_emit_raw_report(buf_, static_cast<u32>(bytes));
-            parsed = hid_parse_crsf_report(buf_, static_cast<u32>(bytes),
-                                          t, ++seq_, out);
+            parsed = hid_parse_report(buf_, static_cast<u32>(bytes),
+                                      hid_report_desc(), t, ++seq_, out);
+            // A4-21: дескриптор мог описать не тот collection (или report ID
+            // не входит в фактические данные) — пробуем AUTO по длине.
+            if (!parsed && hid_report_desc().layout != HID_LAYOUT_UNKNOWN)
+                parsed = hid_parse_report(buf_, static_cast<u32>(bytes),
+                                          hid_report_desc_default(), t, seq_, out);
         }
         begin_read();   // сразу ставим следующее чтение в очередь
         return parsed;

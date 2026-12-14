@@ -47,13 +47,23 @@ EMSCRIPTEN_KEEPALIVE unsigned char* fs_hid_buffer() { return g_web_report; }
 
 // t_us — event.timeStamp * 1000: та же шкала performance.now, что у
 // timer_now_us() (emscripten_get_now), поэтому popNearest сравнивает корректно.
-EMSCRIPTEN_KEEPALIVE void fs_hid_push(double t_us, int len) {
+// A4-21: shell.html передаёт раскладку из WebHID collections (layout,
+// axis_count, button_bytes); 0 = неизвестна → AUTO по длине отчёта.
+// WebHID отдаёт event.data без report ID, поэтому prefix_bytes = 0.
+EMSCRIPTEN_KEEPALIVE void fs_hid_push(double t_us, int len, int layout,
+                                     int axis_count, int button_bytes) {
     if (len <= 0) return;
     // A4-20: сырой отчёт для --radio-probe (sink в игре не задан).
     fs::hid_emit_raw_report(g_web_report, static_cast<fs::u32>(len));
+    fs::HidReportDesc desc = fs::hid_report_desc_default();
+    if (layout == fs::HID_LAYOUT_CLASSIC || layout == fs::HID_LAYOUT_ADVANCED) {
+        desc.layout = static_cast<fs::u8>(layout);
+        desc.axis_count = static_cast<fs::u8>(axis_count);
+        desc.button_bytes = static_cast<fs::u8>(button_bytes);
+    }
     fs::StickSample s{};
-    if (fs::hid_parse_crsf_report(g_web_report, static_cast<fs::u32>(len),
-                                 static_cast<fs::u64>(t_us), ++g_web_seq, s)) {
+    if (fs::hid_parse_report(g_web_report, static_cast<fs::u32>(len), desc,
+                             static_cast<fs::u64>(t_us), ++g_web_seq, s)) {
         g_web_q.push(s);
     }
 }

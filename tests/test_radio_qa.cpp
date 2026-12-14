@@ -1252,6 +1252,38 @@ static void test_gate_follows_persisted_calibration() {
     reset_state();
 }
 
+// A4-21: axis mapping применяется к отчётам пульта до калибровки.
+// Layout UNKNOWN (эмулятор/геймпад) не переставляется.
+static void test_gate_axis_mapping() {
+    reset_state();
+    apply_cal(cal_default());
+    g_radio_connected = true;
+    g_replay_playing = false;
+    g_sample = sample4(2000, 1000, 1500, 1500);   // ch0=2000 ch1=1000 ch2=ch3=1500
+    g_sample.layout = HID_LAYOUT_UNKNOWN;
+    g_sample.axis_count = 8;
+
+    const HidAxisMap taer = {{1, 2, 0, 3}};
+    hid_set_axis_map(taer);
+    // Эмулятор уже в логическом порядке: mapping не применяется.
+    FCInput in = make_fc_input(BodyState{}, 1);
+    CHECK_NEAR(in.rc[1], 1.0f, 1e-6f);    // roll = ch0
+    CHECK_NEAR(in.rc[2], -1.0f, 1e-6f);   // pitch = ch1
+    CHECK_NEAR(in.rc[0], 0.5f, 1e-6f);    // throttle = ch2 = 1500
+
+    // Реальный отчёт classic: TAER переставляет каналы до cal_apply.
+    g_sample.layout = HID_LAYOUT_CLASSIC;
+    in = make_fc_input(BodyState{}, 2);
+    CHECK_NEAR(in.rc[1], -1.0f, 1e-6f);   // roll     ← ch1 = 1000
+    CHECK_NEAR(in.rc[2], 0.0f, 1e-6f);    // pitch    ← ch2 = 1500
+    CHECK_NEAR(in.rc[0], 1.0f, 1e-6f);    // throttle ← ch0 = 2000
+    CHECK_NEAR(in.rc[3], 0.0f, 1e-6f);    // yaw      ← ch3 = 1500
+    check_rc_invariants(in.rc);
+
+    hid_set_axis_map(hid_axis_map_default());
+    reset_state();
+}
+
 } // namespace gate_test
 
 // ── main ─────────────────────────────────────────────────────────────
@@ -1299,6 +1331,7 @@ int main() {
     gate_test::test_gate_open_calibrated();
     gate_test::test_gate_emulator_passthrough();
     gate_test::test_gate_replay();
+    gate_test::test_gate_axis_mapping();
     gate_test::test_gate_invariants();
     gate_test::test_gate_follows_persisted_calibration();
 

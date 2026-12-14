@@ -10,8 +10,13 @@ namespace {
 // Смещения формата (см. include/sim/replay.h).
 constexpr u32 HDR_MAGIC = 0, HDR_VERSION = 4, HDR_SEED = 8,
               HDR_FRAMES = 12, HDR_FIRST_TICK = 16, HDR_HASH = 24;
-constexpr u32 FRM_T_US = 0, FRM_CH = 8, FRM_TICK = 24, FRM_BUTTONS = 28,
-              FRM_SEQ = 30, FRM_FLAGS = 31, FRM_RESERVED = 32;
+// A4-21: кадр v2 (StickSample v2): 56 байт.
+constexpr u32 FRM_T_US = 0, FRM_CH = 8, FRM_TICK = 40, FRM_BUTTONS = 44,
+              FRM_SEQ = 48, FRM_LAYOUT = 49, FRM_AXIS = 50, FRM_FLAGS = 51,
+              FRM_RESERVED = 52;
+// Кадр v1 (до StickSample v2): только чтение старых записей, 40 байт.
+constexpr u32 V1_FRM_T_US = 0, V1_FRM_CH = 8, V1_FRM_TICK = 24,
+              V1_FRM_BUTTONS = 28, V1_FRM_SEQ = 30, V1_FRM_FLAGS = 31;
 constexpr u32 TRL_MAGIC = 0, TRL_FRAMES = 4, TRL_HASH = 8;
 constexpr u32 REPLAY_MAGIC = 0x50525346u;      // 'F','S','R','P' LE
 constexpr u32 REPLAY_END_MAGIC = 0x444E4552u;  // 'R','E','N','D' LE
@@ -154,14 +159,16 @@ bool replay_record_sample(ReplayRecorder& r, u32 tick, const StickSample& s,
     }
     u8* f = r.buf + r.used;
     put_u64(f + FRM_T_US, s.t_us);
-    for (u32 i = 0; i < 8; ++i)
+    for (u32 i = 0; i < 16; ++i)
         put_u16(f + FRM_CH + i * 2, static_cast<u16>(s.ch[i]));
     put_u32(f + FRM_TICK, tick);
-    put_u16(f + FRM_BUTTONS, s.buttons);
+    put_u32(f + FRM_BUTTONS, s.buttons);
     f[FRM_SEQ] = s.seq;
+    f[FRM_LAYOUT] = s.layout;
+    f[FRM_AXIS] = s.axis_count;
     f[FRM_FLAGS] = static_cast<u8>((armed ? REPLAY_FLAG_ARMED : 0u) |
                                   (reset ? REPLAY_FLAG_RESET : 0u));
-    for (u32 i = 0; i < 8; ++i) f[FRM_RESERVED + i] = 0;
+    for (u32 i = 0; i < 4; ++i) f[FRM_RESERVED + i] = 0;
 
     r.used += REPLAY_FRAME_SIZE;
     ++r.frames;
@@ -199,12 +206,17 @@ bool replay_play_begin(ReplayPlayer& p, const u8* data, u32 size) {
     p = ReplayPlayer{};
     if (!data || size < REPLAY_HEADER_SIZE + REPLAY_TRAILER_SIZE) return false;
     if (get_u32(data + HDR_MAGIC) != REPLAY_MAGIC) return false;
-    if (get_u16(data + HDR_VERSION) != REPLAY_VERSION) return false;
+    // A4-21: v2 пишется, v1 (StickSample до 16 каналов) читается.
+    const u16 version = get_u16(data + HDR_VERSION);
+    u32 frame_size = 0;
+    if (version == REPLAY_VERSION_V1) frame_size = REPLAY_FRAME_SIZE_V1;
+    else if (version == REPLAY_VERSION) frame_size = REPLAY_FRAME_SIZE;
+    else return false;
     if (get_u64(data + HDR_HASH) != hash_header(data)) return false;
 
     const u32 frames = get_u32(data + HDR_FRAMES);
     const u64 expect = static_cast<u64>(REPLAY_HEADER_SIZE) +
-                       static_cast<u64>(frames) * REPLAY_FRAME_SIZE + REPLAY_TRAILER_SIZE;
+                       static_cast<u64>(frames) * frame_size + REPLAY_TRAILER_SIZE;
     if (expect != static_cast<u64>(size)) return false;
 
     const u8* t = data + size - REPLAY_TRAILER_SIZE;
@@ -219,6 +231,7 @@ bool replay_play_begin(ReplayPlayer& p, const u8* data, u32 size) {
     p.frames = frames;
     p.seed = get_u32(data + HDR_SEED);
     p.first_tick = get_u64(data + HDR_FIRST_TICK);
+    p.frame_size = frame_size;
     p.timeline_hash = payload_hash;
     p.valid = true;
     return true;
@@ -228,16 +241,30 @@ bool replay_play_tick(ReplayPlayer& p, u32 tick, StickSample& s,
                       bool& armed, bool& reset) {
     reset = false;
     if (!p.valid) return false;
+    const bool v1 = p.frame_size == REPLAY_FRAME_SIZE_V1;
     bool applied = false;
     while (p.cursor < p.frames) {
-        const u8* f = p.data + REPLAY_HEADER_SIZE + p.cursor * REPLAY_FRAME_SIZE;
-        if (get_u32(f + FRM_TICK) > tick) break;
-        s.t_us = get_u64(f + FRM_T_US);
-        for (u32 i = 0; i < 8; ++i)
-            s.ch[i] = static_cast<i16>(get_u16(f + FRM_CH + i * 2));
-        s.buttons = get_u16(f + FRM_BUTTONS);
-        s.seq = f[FRM_SEQ];
-        const u8 flags = f[FRM_FLAGS];
+        const u8* f = p.data + REPLAY_HEADER_SIZE + p.cursor * p.frame_size;
+        if (get_u32(f + (v1 ? V1_FRM_TICK : FRM_TICK)) > tick) break;
+        const u8 flags = f[v1 ? V1_FRM_FLAGS : FRM_FLAGS];
+        if (v1) {
+            s.t_us = get_u64(f + V1_FRM_T_US);
+            for (u32 i = 0; i < 8; ++i)
+                s.ch[i] = static_cast<i16>(get_u16(f + V1_FRM_CH + i * 2));
+            for (u32 i = 8; i < 16; ++i) s.ch[i] = 1500;   // в v1 их не было
+            s.buttons = get_u16(f + V1_FRM_BUTTONS);
+            s.seq = f[V1_FRM_SEQ];
+            s.layout = HID_LAYOUT_UNKNOWN;
+            s.axis_count = 8;
+        } else {
+            s.t_us = get_u64(f + FRM_T_US);
+            for (u32 i = 0; i < 16; ++i)
+                s.ch[i] = static_cast<i16>(get_u16(f + FRM_CH + i * 2));
+            s.buttons = get_u32(f + FRM_BUTTONS);
+            s.seq = f[FRM_SEQ];
+            s.layout = f[FRM_LAYOUT];
+            s.axis_count = f[FRM_AXIS];
+        }
         armed = (flags & REPLAY_FLAG_ARMED) != 0;
         if (flags & REPLAY_FLAG_RESET) reset = true;
         ++p.cursor;
