@@ -49,6 +49,8 @@ EMSCRIPTEN_KEEPALIVE unsigned char* fs_hid_buffer() { return g_web_report; }
 // timer_now_us() (emscripten_get_now), поэтому popNearest сравнивает корректно.
 EMSCRIPTEN_KEEPALIVE void fs_hid_push(double t_us, int len) {
     if (len <= 0) return;
+    // A4-20: сырой отчёт для --radio-probe (sink в игре не задан).
+    fs::hid_emit_raw_report(g_web_report, static_cast<fs::u32>(len));
     fs::StickSample s{};
     if (fs::hid_parse_crsf_report(g_web_report, static_cast<fs::u32>(len),
                                  static_cast<fs::u64>(t_us), ++g_web_seq, s)) {

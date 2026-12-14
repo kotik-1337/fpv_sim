@@ -32,6 +32,24 @@ IHid* hid_create_emulator();     // TASK-08a: клавиатура
 // Порядок каналов CRSF/EdgeTX classic: CH1=Roll, CH2=Pitch, CH3=Throttle, CH4=Yaw.
 bool hid_parse_crsf_report(const u8* data, u32 len, u64 t_us, u8 seq, StickSample& out);
 
+// ── A4-20: диагностика сырых отчётов для --radio-probe ────────────────
+// Ресерч A7-12 подозревает неверный layout (3 байта кнопок + 8×u16 осей,
+// центр 11-битных осей 1024 вместо 2048). Проба пишет в лог реальные байты,
+// поэтому бэкенды отдают сырой отчёт через этот перехват до разбора.
+// Sink не меняет поведение ввода: в игре он не задан.
+using HidRawSink = void (*)(const u8* data, u32 len, void* user);
+
+// Установить/снять перехват (nullptr = выключить). Глобальный, один на процесс.
+void hid_set_raw_sink(HidRawSink sink, void* user);
+
+// Вызывается бэкендами при получении отчёта (для hid_win/hid_linux/hid_web).
+void hid_emit_raw_report(const u8* data, u32 len);
+
+// Объявленная длина input-отчёта открытого устройства (HIDP_CAPS.
+// InputReportByteLength), 0 = неизвестна. Заполняет бэкенд при open().
+u32 hid_input_report_length();
+void hid_set_input_report_length(u32 len);
+
 // ── A4-15/A4-16: список устройств, выбор пульта и hot plug ──────────────
 
 // A4-16: описание найденного пульта для UI и выбора конкретного устройства.

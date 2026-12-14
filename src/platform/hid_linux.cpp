@@ -136,6 +136,8 @@ public:
         u8 buf[HID_REPORT_SIZE];
         const ssize_t n = ::read(fd_, buf, sizeof(buf));
         if (n <= 0) return false;   // EAGAIN: нового отчёта нет
+        // A4-20: сырой отчёт для --radio-probe (sink в игре не задан).
+        hid_emit_raw_report(buf, static_cast<u32>(n));
         return hid_parse_crsf_report(buf, static_cast<u32>(n), monotonic_us(),
                                     ++seq_, out);
     }

@@ -13,7 +13,25 @@ i16 raw_to_us(u16 raw) {
     return static_cast<i16>(1500 + v * 500 / 1024);
 }
 
+// A4-20: диагностический перехват сырых отчётов (см. hid.h). Один на процесс;
+// проба ставит его на время захвата, игра не трогает.
+HidRawSink g_raw_sink = nullptr;
+void* g_raw_user = nullptr;
+u32 g_report_len = 0;
+
 } // namespace
+
+void hid_set_raw_sink(HidRawSink sink, void* user) {
+    g_raw_sink = sink;
+    g_raw_user = user;
+}
+
+void hid_emit_raw_report(const u8* data, u32 len) {
+    if (g_raw_sink) g_raw_sink(data, len, g_raw_user);
+}
+
+u32 hid_input_report_length() { return g_report_len; }
+void hid_set_input_report_length(u32 len) { g_report_len = len; }
 
 bool hid_parse_crsf_report(const u8* data, u32 len, u64 t_us, u8 seq, StickSample& out) {
     if (!data || len < 18) return false;
