@@ -1004,11 +1004,18 @@ static void test_wizard_disconnect_during_calibration() {
     CHECK(hp.poll(0, &info) == fs::HID_EVT_CONNECTED);
 
     fs::radio_cal_start();
-    CHECK(fs::radio_cal_step() == fs::RADIO_CAL_CENTER);
-    for (u32 i = 0; i < 64; ++i) fs::radio_cal_feed(neutral_sample());
     CHECK(fs::radio_cal_step() == fs::RADIO_CAL_RANGE);
+    // Шаг RANGE без таймаута: полный ход по всем осям, затем Enter.
+    for (u32 i = 0; i < 64; ++i) {
+        const i16 lo = static_cast<i16>(1000 + static_cast<i16>(i) * 16);
+        const i16 hi = static_cast<i16>(2000 - static_cast<i16>(i) * 16);
+        fs::radio_cal_feed(sample4(hi, lo, lo, hi));
+    }
+    fs::radio_cal_feed(neutral_sample());
+    fs::radio_cal_range_finish();
+    CHECK(fs::radio_cal_step() == fs::RADIO_CAL_DETECT);
 
-    // Пульт выключили в середине захвата диапазона.
+    // Пульт выключили в середине автодетекта.
     b.clear();
     CHECK(hp.poll(600000, &info) == fs::HID_EVT_DISCONNECTED);
     CHECK(!hp.connected());
@@ -1017,13 +1024,16 @@ static void test_wizard_disconnect_during_calibration() {
 
     // В цикле ввод переключился на fallback; мастер обязан выдержать
     // дальнейшие семплы, не потерять прогресс и не сохранить мусор.
-    for (u32 i = 0; i < 256; ++i) {
-        const i16 lo = static_cast<i16>(1000 + static_cast<i16>(i % 64) * 8);
-        const i16 hi = static_cast<i16>(2000 - static_cast<i16>(i % 64) * 8);
-        fs::radio_cal_feed(sample4(hi, lo, lo, hi));
+    for (u32 a = 0; a < fs::CAL_AXES; ++a) {
+        for (u32 i = 0; i < 32; ++i) {
+            fs::StickSample s = neutral_sample();
+            s.ch[a] = static_cast<i16>(1000 + static_cast<i32>(i) * 1000 / 31);
+            fs::radio_cal_feed(s);
+        }
+        fs::radio_cal_detect_next();
     }
     CHECK(fs::radio_cal_step() == fs::RADIO_CAL_REVIEW);
-    CHECK_NEAR(fs::radio_cal_progress(), 1.0f, 1e-6f);
+    CHECK(fs::radio_cal_can_save());   // все оси найдены, диапазон полный
     fs::radio_cal_cancel();
     CHECK(fs::radio_cal_step() == fs::RADIO_CAL_IDLE);
     CHECK(!fs::radio_cal_is_calibrated());   // ничего не сохранено
@@ -1034,7 +1044,7 @@ static void test_wizard_disconnect_during_calibration() {
     b.add("Pocket", "S1");
     CHECK(hp.poll(1200000, &info) == fs::HID_EVT_CONNECTED);
     fs::radio_cal_start();
-    CHECK(fs::radio_cal_step() == fs::RADIO_CAL_CENTER);
+    CHECK(fs::radio_cal_step() == fs::RADIO_CAL_RANGE);
     fs::radio_cal_cancel();
 
     std::remove(path);

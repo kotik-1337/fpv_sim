@@ -27,12 +27,17 @@ constexpr i16 CAL_RAW_LIMIT_LO = 800;
 constexpr i16 CAL_RAW_LIMIT_HI = 2200;
 
 // Версия раскладки: несовпадение при load = отказ (старый профиль не ломает загрузку).
-constexpr u16 CAL_VERSION = 1;
+// v1: без source_ch (порядок каналов считался AETR).
+// v2 (A5-32): source_ch[CAL_AXES] — логическая ось -> индекс StickSample.ch.
+constexpr u16 CAL_VERSION = 2;
 
 // POD калибровки пульта. Все значения — raw us (как StickSample.ch),
-// кроме version/reverse_mask.
+// кроме version/source_ch/reverse_mask.
 struct StickCalibration {
     u16 version;               // == CAL_VERSION
+    // A5-32: какой канал отчёта питает логическую ось (0 Roll, 1 Pitch,
+    // 2 Throttle, 3 Yaw). Применяется через hid_axis_map() до cal_apply.
+    u8  source_ch[CAL_AXES];
     i16 min[CAL_AXES];         // снятый минимум
     i16 max[CAL_AXES];         // снятый максимум
     i16 center[CAL_AXES];      // центр (покой стика)
@@ -52,7 +57,8 @@ StickCalibration cal_default();
 void cal_reset(StickCalibration& cal);
 
 // Проверка структуры: версия, диапазоны, порядок min < center < max,
-// endpoint_lo < center < endpoint_hi, допустимые trim/deadband/reverse_mask.
+// endpoint_lo < center < endpoint_hi, допустимые trim/deadband/reverse_mask,
+// source_ch в пределах CAL_CHANNELS и без дублей.
 // Используется при загрузке профиля (A5-11/A5-19) и перед сохранением.
 bool cal_validate(const StickCalibration& cal);
 
@@ -370,19 +376,21 @@ bool cal_detect_commit(CalDetect& d, bool confirm = false);
 //
 // Частичный результат не применяется: нужны все 4 оси и полный диапазон
 // каждой (span >= CAL_AXIS_MIN_SPAN), иначе false и cal не меняется.
-// Раскладка канал -> ось остаётся в CalDetect: для рантайма нужен
-// source_ch в профиле (A5-30).
+// A5-32: раскладка канал -> ось пишется в cal.source_ch (для hid_axis_map).
 bool cal_detect_fill(const CalDetect& d, const CalRangeResult& range,
                      StickCalibration& cal);
 
-// --- Сериализация POD в профиль (A5-22d) ---
+// --- Сериализация POD в профиль (A5-22d/A5-32) ---
 
-// Размер blob'а: version(2) + 7 массивов по 4 i16 + reverse_mask(1) = 59 байт.
-constexpr u32 CAL_BLOB_SIZE = 2 + CAL_AXES * 2 * 7 + 1;
+// v1 (59 байт): version(2) + 7 массивов по 4 i16 + reverse_mask(1).
+constexpr u32 CAL_BLOB_SIZE_V1 = 2 + CAL_AXES * 2 * 7 + 1;
+// v2 (63 байта): version(2) + source_ch(4) + 7 массивов по 4 i16 + reverse(1).
+constexpr u32 CAL_BLOB_SIZE = 2 + CAL_AXES + CAL_AXES * 2 * 7 + 1;
 
-// Little-endian сериализация в буфер профиля. cal_save отказывает для
-// невалидной калибровки или короткого буфера; cal_load проверяет
-// версию и валидирует результат, при ошибке cal не меняется.
+// Little-endian сериализация в буфер профиля. cal_save пишет текущую версию
+// (v2) и отказывает для невалидной калибровки или короткого буфера.
+// cal_load принимает v1 (порядок каналов AETR 0..3) и v2, проверяет версию
+// и валидирует результат, при ошибке cal не меняется.
 bool cal_save(const StickCalibration& cal, u8* buf, u32 len);
 bool cal_load(StickCalibration& cal, const u8* buf, u32 len);
 

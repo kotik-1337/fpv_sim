@@ -102,18 +102,23 @@ bool radio_cal_load(StickCalibration& cal) {
     u8 buf[RADIO_CAL_FILE_SIZE];
     u32 size = 0;
     if (!read_all(g_path, buf, sizeof(buf), size)) return false;
-    if (size != RADIO_CAL_FILE_SIZE) return false;
+    if (size < 8) return false;
     for (u32 i = 0; i < 4; ++i) {
         if (buf[i] != FILE_MAGIC[i]) return false;
     }
-    if (get_u16(buf + 4) != RADIO_CAL_FILE_VERSION) return false;
-    if (get_u16(buf + 6) != static_cast<u16>(CAL_BLOB_SIZE)) return false;
-    const u32 body = FILE_HEADER + CAL_BLOB_SIZE;
-    if (get_u32(buf + body) != fnv1a32(buf, body)) return false;
+    // A5-32: v1 (без source_ch) читается с миграцией, v2 - текущий формат.
+    const u16 version = get_u16(buf + 4);
+    u32 payload = 0;
+    if (version == RADIO_CAL_FILE_VERSION_V1)      payload = CAL_BLOB_SIZE_V1;
+    else if (version == RADIO_CAL_FILE_VERSION)    payload = CAL_BLOB_SIZE;
+    else return false;
+    if (get_u16(buf + 6) != static_cast<u16>(payload)) return false;
+    if (size != 8 + payload + 4) return false;
+    if (get_u32(buf + 8 + payload) != fnv1a32(buf, 8 + payload)) return false;
 
     // cal_load проверяет версию раскладки и cal_validate; при ошибке cal не меняется.
     StickCalibration t{};
-    if (!cal_load(t, buf + FILE_HEADER, CAL_BLOB_SIZE)) return false;
+    if (!cal_load(t, buf + 8, payload)) return false;
     cal = t;
     return true;
 }

@@ -528,7 +528,7 @@ void screen_main() {
     }
 }
 
-// --- A5-25: экран Radio и мастер калибровки пульта -------------------------
+// --- A5-25/A5-32: экран Radio и мастер калибровки пульта -------------------
 
 // HUD-шрифт знает только заглавные: имя HID приводим к верхнему регистру.
 void radio_upper(char* dst, i32 cap, const char* src) {
@@ -557,78 +557,151 @@ const char* axis_name(u32 a) {
     return a < CAL_AXES ? n[a] : "?";
 }
 
-// Строка канала: имя, трек 1000..2000, raw и (для первых 4) нормализованное.
-void radio_channel_row(f32 x, f32 y, f32 w, const char* name, i32 raw,
-                       bool has_norm, bool norm_valid, f32 norm, Col fill) {
-    const f32 t = clampf((static_cast<f32>(raw) - 1000.0f) / 1000.0f, 0.0f, 1.0f);
-    push_text(x, y, name, COL_TEXT_DIM);
+const char* axis_full_name(u32 a) {
+    static const char* const n[CAL_AXES] = {"ROLL", "PITCH", "THROTTLE", "YAW"};
+    return a < CAL_AXES ? n[a] : "?";
+}
+
+// A5-32: подсказка действия для оси (Mode 2, порядок мастера YAW/THR/ROL/PIT).
+const char* detect_prompt(u32 axis) {
+    switch (axis) {
+    case CAL_YAW:      return "MOVE LEFT STICK LEFT-RIGHT";
+    case CAL_THROTTLE: return "MOVE LEFT STICK UP-DOWN";
+    case CAL_ROLL:     return "MOVE RIGHT STICK LEFT-RIGHT";
+    case CAL_PITCH:    return "MOVE RIGHT STICK UP-DOWN";
+    default:           return "MOVE STICK";
+    }
+}
+
+// Тип канала для панели: тумблеры и кнопки не оси.
+const char* channel_kind_name(CalChannelKind k) {
+    switch (k) {
+    case CAL_CH_PROPORTIONAL: return "PROP";
+    case CAL_CH_2POS:
+    case CAL_CH_3POS:
+    case CAL_CH_NPOS:         return "SWITCH";
+    case CAL_CH_MOMENTARY:    return "MOMENT";
+    case CAL_CH_STATIC:       return "-";
+    default:                  return "?";
+    }
+}
+
+// Компактная строка панели каналов: CHn value type (CH9+ - кнопки).
+void radio_channel_line(f32 x, f32 y, u32 ch) {
+    const i32 raw = static_cast<i32>(radio_cal_channel_value(ch));
+    const char* type = ch < CAL_CHANNELS
+                           ? channel_kind_name(radio_cal_channel_kind(ch))
+                           : "BTN";
+    const bool sw = ch < CAL_CHANNELS && radio_cal_channel_is_switch(ch);
+    push_text(x, y, fmt_text("CH%u %4d %s", static_cast<unsigned>(ch + 1), raw, type),
+              sw ? COL_KNOB : COL_TEXT_DIM);
+}
+
+// Строка шага RANGE: канал, живая полоса хода и тип.
+void radio_range_row(f32 x, f32 y, f32 w, u32 ch) {
+    const bool sw = radio_cal_channel_is_switch(ch);
+    push_text(x, y, fmt_text("CH%u", static_cast<unsigned>(ch + 1)), COL_TEXT_DIM);
     const f32 bx = x + 24.0f;
-    const f32 bw = w - 24.0f - 70.0f;
-    push_rect(bx, y, bw, 7.0f, COL_TRACK);
-    push_rect(bx, y, bw * t, 7.0f, fill);
-    rect_outline(bx, y, bw, 7.0f, COL_TRACK_EDGE);
-    push_text(x + w - 64.0f, y, fmt_text("%4d", static_cast<int>(raw)), COL_TEXT);
-    if (!has_norm) return;
-    if (norm_valid)
-        push_text(x + w - 34.0f, y, fmt_text("%+.2f", static_cast<double>(norm)), COL_TEXT_DIM);
-    else
-        push_text(x + w - 34.0f, y, "--.--", COL_TEXT_OFF);
+    const f32 bw = w - 24.0f - 76.0f;
+    radio_progress(bx, y, bw, radio_cal_range_progress(ch), sw ? COL_OFF : COL_FILL);
+    push_text(x + w - 70.0f, y, fmt_text("%4d", static_cast<int>(radio_cal_channel_value(ch))),
+              COL_TEXT);
+    push_text(x + w - 34.0f, y, sw ? "SW" : "AXIS", sw ? COL_KNOB : COL_TEXT_DIM);
 }
 
 void screen_radio_wizard(const UiContext& ctx) {
+    (void)ctx;
     const RadioCalStep step = radio_cal_step();
-    const char* title = step == RADIO_CAL_CENTER ? "CALIBRATE 1/3"
-                      : step == RADIO_CAL_RANGE  ? "CALIBRATE 2/3"
-                                                : "CALIBRATE 3/3";
+    const char* title = step == RADIO_CAL_RANGE  ? "CALIBRATE 1/3 RANGE"
+                      : step == RADIO_CAL_DETECT ? "CALIBRATE 2/3 DETECT"
+                                                : "CALIBRATE 3/3 REVIEW";
     const PanelBox b = screen_panel(480.0f, 216.0f, title);
     const f32 x = b.x + 10.0f, w = b.w - 20.0f;
     const f32 btn_y = b.y + b.h - ROW_H - 8.0f;
 
     bool save = false, reset_btn = false, cancel = false;
 
-    if (step == RADIO_CAL_CENTER) {
-        push_text(x, b.row, radio_cal_status(), COL_TEXT);
-        radio_progress(x, b.row + 14.0f, w, radio_cal_progress(), COL_FILL);
-        push_text(x, b.row + 26.0f,
-                  fmt_text("CAPTURE %3.0f%%", static_cast<double>(radio_cal_progress() * 100.0f)),
-                  COL_TEXT_DIM);
-        // Живые raw-значения осей: видно, что стики действительно в центре.
-        for (u32 a = 0; a < CAL_AXES; ++a) {
-            const i32 raw = ctx.stick ? static_cast<i32>(ctx.stick->ch[a]) : 1500;
-            push_text(x + static_cast<f32>(a % 2) * (w * 0.5f),
-                      b.row + 42.0f + static_cast<f32>(a / 2) * 10.0f,
-                      fmt_text("%s %4d", axis_name(a), raw), COL_TEXT_DIM);
-        }
-        ui_button(ui_id("CAL CANCEL"), "CANCEL", x, btn_y, w, ROW_H, &cancel);
-        if (cancel) radio_cal_cancel();
-        return;
-    }
-
+    // Шаг 1: полный диапазон по всем каналам, тумблеры не оси. Без таймаута:
+    // Enter = закончить/пропустить (неполный диапазон заблокирует SAVE).
     if (step == RADIO_CAL_RANGE) {
         push_text(x, b.row, radio_cal_status(), COL_TEXT);
-        for (u32 a = 0; a < CAL_AXES; ++a) {
-            const f32 y = b.row + 14.0f + static_cast<f32>(a) * 16.0f;
-            push_text(x, y + 1.0f, axis_name(a), COL_TEXT_DIM);
-            radio_progress(x + 26.0f, y, w - 26.0f - 34.0f, radio_cal_axis_progress(a),
-                           radio_cal_axis_moved(a) ? COL_ON : COL_FILL);
-            push_text(x + w - 30.0f, y + 1.0f,
-                      fmt_text("%3.0f%%", static_cast<double>(radio_cal_axis_progress(a) * 100.0f)),
-                      COL_TEXT_DIM);
-        }
-        push_text(x, b.row + 14.0f + 4.0f * 16.0f + 4.0f, "SPAN 700 US PER CH",
-                  COL_TEXT_OFF);
-        ui_button(ui_id("CAL CANCEL"), "CANCEL", x, btn_y, w, ROW_H, &cancel);
+        for (u32 ch = 0; ch < CAL_CHANNELS; ++ch)
+            radio_range_row(x, b.row + 12.0f + static_cast<f32>(ch) * 13.0f, w, ch);
+        push_text(x, b.row + 12.0f + static_cast<f32>(CAL_CHANNELS) * 13.0f + 2.0f,
+                  "MOVE ALL STICKS - ENTER TO FINISH", COL_TEXT_OFF);
+        const f32 bw = (w - 5.0f) * 0.5f;
+        bool finish = false;
+        ui_button(ui_id("CAL RANGE OK"), "FINISH", x, btn_y, bw, ROW_H, &finish);
+        ui_button(ui_id("CAL CANCEL"), "CANCEL", x + bw + 5.0f, btn_y, bw, ROW_H, &cancel);
+        if (finish) radio_cal_range_finish();
         if (cancel) radio_cal_cancel();
         return;
     }
 
-    // REVIEW: таблица осей, инверсия по осям, общий deadband.
+    // Шаг 2: автодетект по одной оси. NEXT фиксирует найденный канал, RETRY
+    // начинает шаг заново, SKIP пропускает ось. Без таймаута.
+    if (step == RADIO_CAL_DETECT) {
+        const u32 axis = radio_cal_detect_axis();
+        push_text(x, b.row, radio_cal_status(), COL_TEXT);
+        push_text(x, b.row + 12.0f, detect_prompt(axis), COL_TEXT);
+        push_text(x, b.row + 24.0f,
+                  fmt_text("TARGET %s STEP %u/4", axis_full_name(axis),
+                           static_cast<unsigned>(radio_cal_detect_step_no())),
+                  COL_TEXT_DIM);
+
+        const u8 st = radio_cal_detect_status();
+        const u32 ch = radio_cal_detect_channel();
+        const char* line = "NO DATA";
+        Col col = COL_TEXT_DIM;
+        if (st == CAL_DETECT_FOUND) {
+            line = fmt_text("DETECTED CH%u %s %s", static_cast<unsigned>(ch + 1),
+                            axis_full_name(axis),
+                            radio_cal_detect_inverted() ? "INVERTED" : "DIR +");
+            col = COL_ON;
+        } else if (st == CAL_DETECT_CONFLICT) {
+            line = fmt_text("CONFLICT CH%u - RETRY OR SKIP", static_cast<unsigned>(ch + 1));
+            col = COL_KNOB;
+        } else if (st == CAL_DETECT_RETRY) {
+            line = "NO MOVEMENT - MOVE THE STICK";
+            col = COL_KNOB;
+        }
+        push_text(x, b.row + 38.0f, line, col);
+
+        for (u32 c = 0; c < CAL_CHANNELS; ++c) {
+            const f32 cx = x + static_cast<f32>(c % 2) * (w * 0.5f);
+            const f32 cy = b.row + 54.0f + static_cast<f32>(c / 2) * 10.0f;
+            push_text(cx, cy, fmt_text("CH%u %4d", static_cast<unsigned>(c + 1),
+                                      static_cast<int>(radio_cal_channel_value(c))),
+                      COL_TEXT_DIM);
+        }
+        push_text(x, b.row + 98.0f, "NO TIMEOUT - REPEAT UNTIL FOUND", COL_TEXT_OFF);
+
+        const f32 bw = (w - 3.0f * 4.0f) / 4.0f;
+        bool next = false, retry = false, skip = false;
+        ui_button_ex(ui_id("CAL NEXT"), "NEXT", x, btn_y, bw, ROW_H,
+                     st == CAL_DETECT_FOUND, &next);
+        ui_button(ui_id("CAL RETRY"), "RETRY", x + bw + 4.0f, btn_y, bw, ROW_H, &retry);
+        ui_button(ui_id("CAL SKIP"), "SKIP", x + 2.0f * (bw + 4.0f), btn_y, bw, ROW_H, &skip);
+        ui_button(ui_id("CAL CANCEL"), "CANCEL", x + 3.0f * (bw + 4.0f), btn_y, bw, ROW_H,
+                  &cancel);
+        if (next) radio_cal_detect_next();
+        if (retry) radio_cal_detect_retry();
+        if (skip) radio_cal_detect_skip();
+        if (cancel) radio_cal_cancel();
+        return;
+    }
+
+    // Шаг 3 REVIEW: таблица осей (канал из детекта), инверсия по осям и общий
+    // deadband. SAVE активен только при полном маппинге и полном диапазоне.
     const StickCalibration& d = radio_cal_draft();
     static const char* const inv_ids[CAL_AXES] = {"INV ROL", "INV PIT", "INV THR", "INV YAW"};
     for (u32 a = 0; a < CAL_AXES; ++a) {
-        const f32 y = b.row + 12.0f + static_cast<f32>(a) * 16.0f;
-        push_text(x, y + 4.0f,
-                  fmt_text("%s MIN%4d C%4d MAX%4d", axis_name(a),
+        const f32 y = b.row + 10.0f + static_cast<f32>(a) * 17.0f;
+        const u32 ch = radio_cal_axis_channel(a);
+        const char* chs = ch < CAL_CHANNELS ? fmt_text("%u", static_cast<unsigned>(ch + 1))
+                                           : "--";
+        push_text(x, y + 3.0f,
+                  fmt_text("%s CH%s MIN%4d C%4d MAX%4d", axis_name(a), chs,
                            static_cast<int>(d.min[a]), static_cast<int>(d.center[a]),
                            static_cast<int>(d.max[a])),
                   COL_TEXT);
@@ -638,14 +711,14 @@ void screen_radio_wizard(const UiContext& ctx) {
     }
 
     f32 db = radio_cal_deadband();
-    if (ui_slider(ui_id("RADIO DEADBAND"), "DEADBAND US", x, b.row + 82.0f, w, &db,
+    if (ui_slider(ui_id("RADIO DEADBAND"), "DEADBAND US", x, b.row + 80.0f, w, &db,
                   0.0f, 200.0f, 5.0f))
         radio_cal_set_deadband(db);
 
-    push_text(x, b.row + 112.0f, radio_cal_status(), COL_TEXT_DIM);
+    push_text(x, b.row + 108.0f, radio_cal_status(), COL_TEXT_DIM);
 
     const f32 bw = (w - 2.0f * 5.0f) / 3.0f;
-    ui_button_ex(ui_id("CAL SAVE"), "SAVE", x, btn_y, bw, ROW_H, true, &save);
+    ui_button_ex(ui_id("CAL SAVE"), "SAVE", x, btn_y, bw, ROW_H, radio_cal_can_save(), &save);
     ui_button_ex(ui_id("CAL RESET"), "RESET", x + bw + 5.0f, btn_y, bw, ROW_H, true, &reset_btn);
     ui_button_ex(ui_id("CAL CANCEL"), "CANCEL", x + 2.0f * (bw + 5.0f), btn_y, bw, ROW_H,
                  true, &cancel);
@@ -655,7 +728,8 @@ void screen_radio_wizard(const UiContext& ctx) {
 }
 
 void screen_radio(const UiContext& ctx) {
-    // Мастер захватывает живой семпл раз в кадр (окна CENTER/RANGE).
+    // Мастер захватывает живой семпл раз в кадр; панель каналов классифицируется
+    // и вне мастера (feed работает в любом шаге).
     if (ctx.stick) radio_cal_feed(*ctx.stick);
     if (radio_cal_step() != RADIO_CAL_IDLE) {
         screen_radio_wizard(ctx);
@@ -682,18 +756,13 @@ void screen_radio(const UiContext& ctx) {
     push_text(x + w - static_cast<f32>(text_w(in_state)), b.row + 9.0f, in_state,
               connected && ok ? COL_ON : COL_TEXT_OFF);
 
-    static const char* const names[8] = {"ROL", "PIT", "THR", "YAW",
-                                        "CH5", "CH6", "CH7", "CH8"};
-    f32 norm[CAL_AXES] = {0.0f, 0.0f, 0.0f, 0.0f};
-    if (ok && ctx.stick) cal_apply(radio_cal_current(), *ctx.stick, norm);
-
-    for (u32 i = 0; i < 8; ++i) {
-        const i32 raw = ctx.stick ? static_cast<i32>(ctx.stick->ch[i]) : 1500;
-        const bool has_norm = i < CAL_AXES;
-        radio_channel_row(x, b.row + 22.0f + static_cast<f32>(i) * 10.0f, w, names[i], raw,
-                          has_norm, ok, has_norm ? norm[i] : 0.0f,
-                          i == CAL_THROTTLE ? COL_KNOB : COL_FILL);
+    // A5-32: все 16 каналов с типом. CH5+ (тумблеры/кнопки) не участвуют в осях.
+    for (u32 i = 0; i < 16; ++i) {
+        const f32 cx = x + static_cast<f32>(i / 8) * (w * 0.5f);
+        const f32 cy = b.row + 20.0f + static_cast<f32>(i % 8) * 10.0f;
+        radio_channel_line(cx, cy, i);
     }
+    push_text(x, b.row + 102.0f, "CH5+ SWITCHES ARE NOT AXES", COL_TEXT_OFF);
 
     const f32 bw = (w - 2.0f * 5.0f) / 3.0f;
     const f32 row_y = b.y + b.h - ROW_H - 8.0f - ROW_H - 4.0f;

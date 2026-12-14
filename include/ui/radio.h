@@ -5,7 +5,7 @@
 
 namespace fs {
 
-// A5-25: экран Radio и мастер калибровки пульта.
+// A5-25/A5-32: экран Radio и мастер калибровки пульта.
 //
 // Слои:
 //   - src/ui/radio.cpp: мастер (шаги/захват/черновик) и обёртки над
@@ -17,12 +17,18 @@ namespace fs {
 //
 // Пока пульт не откалиброван, его сигналы не попадают в FCInput (нейтраль
 // Mode 2). Клавиатурный эмулятор не гейтится.
+//
+// A5-32: шаги без таймаутов, каждый завершается действием пользователя:
+//   RANGE  - двигать все стики по полному ходу, Enter = закончить/пропустить;
+//   DETECT - по одной оси (YAW, THROTTLE, ROLL, PITCH), NEXT/RETRY/SKIP;
+//   REVIEW - таблица осей, invert/deadband, SAVE/RESET/CANCEL.
+// SAVE доступен только когда все 4 оси найдены и диапазоны полные.
 
 // Шаг мастера калибровки.
 enum RadioCalStep : u8 {
     RADIO_CAL_IDLE = 0,  // мастер закрыт: экран Radio
-    RADIO_CAL_CENTER,   // шаг 1: стики в центре
-    RADIO_CAL_RANGE,    // шаг 2: полный диапазон
+    RADIO_CAL_RANGE,    // шаг 1: полный диапазон всех каналов
+    RADIO_CAL_DETECT,   // шаг 2: автодетект осей (CAL_AXES подшагов)
     RADIO_CAL_REVIEW    // шаг 3: review, deadband/reverse, Save
 };
 
@@ -34,35 +40,75 @@ bool radio_cal_is_calibrated();
 const StickCalibration& radio_cal_current();
 
 // Проверить, сохранить в ace_radio.cal и зафиксировать калибровку в
-// DroneProfile (гейт открывается). false = невалидна или файл не записался.
+// DroneProfile (гейт открывается), затем применить source_ch к hid_axis_map.
+// false = невалидна или файл не записался.
 bool radio_cal_commit(const StickCalibration& cal);
-// Сброс: удалить файл профиля и закрыть гейт (кнопка Reset).
+// Сброс: удалить файл профиля, закрыть гейт и вернуть AETR-mapping (кнопка Reset).
 void radio_cal_clear();
 
 // --- Модель мастера калибровки ---
 
-// Начать мастер: черновик = текущая калибровка, шаг CENTER.
+// Начать мастер: черновик = текущая калибровка, шаг RANGE.
 void radio_cal_start();
 // Отмена: черновик отбрасывается, сохранённая калибровка не меняется.
 void radio_cal_cancel();
-// Подать живой семпл (раз в кадр): продвигает захват CENTER/RANGE.
+// Подать живой семпл (раз в кадр): RANGE копит диапазон, DETECT - шаг оси,
+// панель каналов классифицируется всегда.
 void radio_cal_feed(const StickSample& s);
 
 RadioCalStep radio_cal_step();
 const char* radio_cal_status();     // подсказка шага (HUD-строка)
-f32 radio_cal_progress();           // прогресс окна захвата 0..1
-f32 radio_cal_axis_progress(u32 axis); // прогресс оси в шаге RANGE 0..1
-bool radio_cal_axis_moved(u32 axis);
 
-// Черновик и правки шага REVIEW.
+// --- Шаг RANGE ---
+// Прогресс полного хода канала 0..7 (0 у тумблеров).
+f32 radio_cal_range_progress(u32 channel);
+// Тумблер/кнопка по живой классификации (не участвует в осях).
+bool radio_cal_channel_is_switch(u32 channel);
+// Enter: посчитать диапазон и перейти к DETECT (даже если ход неполный:
+// SAVE в REVIEW тогда недоступен).
+void radio_cal_range_finish();
+
+// --- Шаг DETECT ---
+u32  radio_cal_detect_axis();      // текущая ось CAL_ROLL..CAL_YAW
+u32  radio_cal_detect_step_no();   // 1..CAL_AXES для подписи «N/4»
+u32  radio_cal_detect_channel();   // найденный канал 0..7 или 0xFF
+bool radio_cal_detect_inverted();  // движение против ожидаемого направления
+u8   radio_cal_detect_status();    // CalDetectStatus
+// NEXT: зафиксировать найденный канал и перейти к следующей оси (на последней -
+// в REVIEW). CONFLICT/RETRY не фиксируются.
+void radio_cal_detect_next();
+// RETRY: начать шаг оси заново (назначения прошлых осей сохраняются).
+void radio_cal_detect_retry();
+// SKIP: перейти к следующей оси без назначения (в REVIEW будет неполный маппинг).
+void radio_cal_detect_skip();
+
+// --- Шаг REVIEW ---
+// Черновик: min/max/center/endpoints/source_ch заполнены cal_detect_fill,
+// reverse_mask/deadband правятся пользователем.
 const StickCalibration& radio_cal_draft();
+// Канал оси по итогам детекта (0..7) или 0xFF, если ось не найдена.
+u32 radio_cal_axis_channel(u32 axis);
+// Все 4 оси найдены и диапазоны полные - только тогда SAVE активен.
+bool radio_cal_can_save();
 void radio_cal_set_deadband(f32 us);
-f32 radio_cal_deadband();
+f32  radio_cal_deadband();
 void radio_cal_set_invert(u32 axis, bool on);
 bool radio_cal_inverted(u32 axis);
-// Reset на REVIEW: черновик к пресету (не сохраняется).
+// Reset на REVIEW: черновик к пресету и маппинг сбрасывается (SAVE станет
+// недоступен, не сохраняется).
 void radio_cal_draft_reset();
-// Save на REVIEW: validate + radio_cal_commit. true при успехе (шаг закрывается).
+// Save на REVIEW: validate + radio_cal_commit. true при успехе (шаг закрывается,
+// status = "SAVED").
 bool radio_cal_draft_commit();
+
+// --- Панель каналов (A5-32) ---
+// Последний поданный семпл (нули, если ещё не было).
+const StickSample& radio_cal_sample();
+// Значение слота 0..15: оси 0..7 из семпла, CH9..16 из битов кнопок (1000/2000).
+i16 radio_cal_channel_value(u32 ch);
+// Живая классификация осей 0..7 (для 8..15 - CAL_CH_NONE, это кнопки).
+CalChannelKind radio_cal_channel_kind(u32 ch);
+// Кнопка CH9..CH16 нажата (bit ch-8).
+bool radio_cal_button_pressed(u32 ch);
 
 } // namespace fs
