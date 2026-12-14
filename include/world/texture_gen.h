@@ -40,6 +40,40 @@ enum WorldMaterial : u16 {
 };
 constexpr u32 WORLD_MAT_TILE_COUNT = 16;  // == TEX_TILE_COUNT (§2.6)
 
+// ── A3-53: реестр смыслов тайлов ──────────────────────────────────────
+// Роль фиксирует, что именно изображает тайл. Отображение «роль → тайл»
+// обязано быть биекцией 16↔16 (проверяет texture_validate): два разных
+// смысла не могут незаметно слиться в одном тайле, а каждый тайл имеет
+// ровно один смысл. Роли внутри одного семейства (скала/меза/обрыв)
+// намеренно делят тайл камня, но разные семейства (камень ≠ дерево)
+// не пересекаются.
+enum WorldMaterialRole : u16 {
+    WORLD_ROLE_GROUND = 0,   // трава/песок/грунт
+    WORLD_ROLE_GROUND_ROCK,  // каменистый грунт, осыпь, галечник
+    WORLD_ROLE_TRACK,        // утоптанная трасса, асфальт разметки
+    WORLD_ROLE_CONCRETE,     // бетон: плиты, опоры, порталы
+    WORLD_ROLE_BRICK,        // кирпичная кладка
+    WORLD_ROLE_METAL,        // металл: рамы, фермы, мачты
+    WORLD_ROLE_GATE_FRAME,   // акцентная рама ворот/стартовая арка
+    WORLD_ROLE_FLAG,         // ткань: флаги, баннеры, панели
+    WORLD_ROLE_TUNNEL,       // тоннель: тёмная арка с разметкой
+    WORLD_ROLE_OBSTACLE,     // ржавое препятствие (общий)
+    WORLD_ROLE_ROCK,         // скала/меза/обрыв: слоистый камень
+    WORLD_ROLE_WOOD,         // дерево: доски, столбы, древки
+    WORLD_ROLE_FOLIAGE,      // листва/кустарник
+    WORLD_ROLE_DRONE,        // корпус дрона (карбон)
+    WORLD_ROLE_EMISSIVE,     // LED/эмиссия: ворота, старт, маркеры
+    WORLD_ROLE_HAZARD,       // hazard-полосы
+    WORLD_ROLE_COUNT
+};
+
+// nullptr вне 0..WORLD_MAT_TILE_COUNT-1; имена машинные ("rock", …).
+const char* world_material_name(MaterialId id);
+// WORLD_ROLE_COUNT для невалидного ID.
+u32 world_material_role(MaterialId id);
+// WORLD_MAT_NONE для невалидной роли.
+MaterialId world_material_for_role(u32 role);
+
 // Устаревший алиас одиночного тайла (используется scene.cpp до интеграции).
 constexpr u32 TEX_SIZE = TEX_TILE_SIZE;
 
@@ -150,6 +184,26 @@ Vec3 world_sector_sky(u32 sector, f32 up);
 // отличима от грунта). true = палитра читается в grayscale.
 bool world_sector_palette_contrast_ok(u32 sector);
 
+// ── A3-53: палитры трёх архетипов мира ────────────────────────────────
+// Порядок архетипов = LocArchetype (.loc DSL, loc_dsl.h): open, garage,
+// stadium. world_sector_palette(s) остаётся open-палитрой (совместимость
+// с 3b); когда архетип текущей локации известен, 3b/3c читают
+// world_archetype_palette(archetype, sector). Все 3×4 палитры проходят
+// value-контраст (world_archetype_palette_contrast_ok).
+enum WorldPaletteArchetype : u32 {
+    WORLD_PAL_OPEN = 0,     // открытое пространство
+    WORLD_PAL_GARAGE,       // подземная парковка: бетон, неон, hazard
+    WORLD_PAL_STADIUM,      // стадион: газон, трибуны, прожекторы
+    WORLD_PAL_COUNT
+};
+
+// sector приводится по модулю SECTOR_THEME_COUNT; archetype вне
+// [0, WORLD_PAL_COUNT) трактуется как open (безопасный дефолт).
+const SectorPalette& world_archetype_palette(u32 archetype, u32 sector);
+// Машинное имя темы ("sandstone_day", "neon_bay", "field_night", …).
+const char* world_archetype_palette_name(u32 archetype, u32 sector);
+bool world_archetype_palette_contrast_ok(u32 archetype, u32 sector);
+
 // ── A3-43: материалы контента Open Space ──────────────────────────────
 // Архетипы кита open_rocks_v1. Соглашение с 3b (structures.cpp):
 // primary идёт в WorldBuilder::push_quad, secondary (если не NONE) —
@@ -219,6 +273,55 @@ void world_material_uv_rect(MaterialId id, f32& u0, f32& v0, f32& u1, f32& v1);
 MaterialId world_gate_material(u32 archetype);
 MaterialId world_obstacle_material(u32 archetype);
 MaterialId world_decor_material(u32 archetype);
+
+// ── A3-53: валидатор атласа ───────────────────────────────────────────
+// Проверяет текущий сгенерированный атлас (если он ещё не готов, вызывает
+// ленивую генерацию дефолтным seed'ом, как texture_ground):
+//   LAYOUT   POT-размеры, padding ≥ 2, ATLAS = TILE·4, цепочка до 1×1;
+//   BORDER   каждый пиксель рамки padding = продолжению периода контента;
+//   MIPS     ручная цепочка box 2×2 совпадает с пересчётом из уровня 0
+//            (уровни с тайлом ≥ 1 px строго по тайлам, без bleeding);
+//   ALPHA    все тексели непрозрачны (атлас рисуется без blend);
+//   EMPTY    каждый тайл не пуст (есть разброс яркости);
+//   ROLES    «роль ↔ тайл» — биекция 16↔16;
+//   EMITTERS функции-эмиттеры материалов возвращают тайл своей роли;
+//   PALETTE  value-контраст всех 3×4 палитр;
+//   TIME     время генерации < 100 мс (бюджет §6.7.6).
+// errors = 0 означает, что атлас корректен. atlas_hash (FNV-1a по всем
+// уровням) позволяет проверять детерминизм между прогонами.
+enum TextureCheck : u32 {
+    TEX_CHECK_OK = 0,
+    TEX_CHECK_LAYOUT   = 1u << 0,
+    TEX_CHECK_BORDER   = 1u << 1,
+    TEX_CHECK_MIPS     = 1u << 2,
+    TEX_CHECK_ALPHA    = 1u << 3,
+    TEX_CHECK_EMPTY    = 1u << 4,
+    TEX_CHECK_ROLES    = 1u << 5,
+    TEX_CHECK_EMITTERS = 1u << 6,
+    TEX_CHECK_PALETTE  = 1u << 7,
+    TEX_CHECK_TIME     = 1u << 8
+};
+
+// Бюджет генерации атласа, мкс (§6.7.6: < 100 мс).
+constexpr u64 TEX_GEN_BUDGET_US = 100000;
+
+struct TextureValidation {
+    u32 errors;            // маска TextureCheck; 0 = атлас корректен
+    u32 atlas_hash;        // FNV-1a по уровням 0..TEX_MIP_LEVELS-1
+    u64 gen_us;            // world_atlas_last_gen_us()
+    u32 tiles_checked;     // проверено тайлов (16)
+    u32 border_texels;     // проверено текселей рамки
+    u32 border_failures;
+    u32 mip_texels;        // проверено текселей мипмапов
+    u32 mip_failures;
+    u32 alpha_failures;
+    u32 empty_tiles;
+    u32 role_failures;     // нарушения биекции «роль ↔ тайл»
+    u32 emitter_failures;  // эмиттер вернул не тот тайл/невалидный ID
+    u32 palette_failures;  // (архетип, сектор) с невалидным контрастом
+};
+
+TextureValidation texture_validate();
 
 // ── Совместимость с текущим рендером ──────────────────────────────────
 // Одиночный тайл земли 256² до интеграции атласа в scene.cpp.
