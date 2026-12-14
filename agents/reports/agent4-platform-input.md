@@ -546,7 +546,7 @@ UNKNOWN) не переставляются. A5c остаётся: хранить
   `test_radio_qa` зелёные); `.\scripts\build_wasm.ps1` → exit 0 (ace.wasm 750.8 KB).
 - **Ветка:** `agent/agent4-platform-input/A4-21-sticksample-v2`; коммит
   `A4-21: hid: StickSample v2 (16 channels, buttons, axis mapping)`.
-- **PR:** см. ссылку внизу (не мержить: решение оркестратора).
+- **PR:** #78 — https://github.com/kotik-1337/fpv_sim/pull/78 (не мержить: решение оркестратора).
 
 ## A4-20 (P1) — интерактивная проверка пульта `--radio-probe`
 
