@@ -769,5 +769,6 @@ advanced-отчёт EdgeTX содержит N осей и 3 байта кноп�
 - **WASM:** `.\scripts\build_wasm.ps1` → exit 0 (`web/index.html`, ace.wasm 755.8 KB).
 - **Файлы:** `include/platform/hid.h`, `src/platform/hid_crsf.cpp`, `tests/test_hid.cpp`,
   этот отчёт. `src/sim/radio_probe.cpp` и `CMakeLists.txt` не менялись.
-- **Ветка/коммит:** `agent/agent4-platform-input/A4-22-axis-normalization`,
-  `A4-22: hid: descriptor-driven axis normalization`.
+- **Ветка/коммиты:** `agent/agent4-platform-input/A4-22-axis-normalization`,
+  `803cfc8` `A4-22: hid: descriptor-driven axis normalization` (+ коммит с ссылкой на PR).
+- **PR:** #81 — https://github.com/kotik-1337/fpv_sim/pull/81 (не мержить: решение оркестратора).
