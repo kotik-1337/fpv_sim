@@ -418,6 +418,38 @@ static void radio_focus_to(i32 target, const StickSample* s) {
         radio_frame(s, UI_KEY_DOWN);
 }
 
+// Подать серию семплов, двигая один канал треугольником lo -> hi -> lo.
+static void radio_sweep_channel(StickSample& cur, u32 ch, i16 lo, i16 hi) {
+    constexpr u32 N = 40;
+    for (u32 i = 0; i < N; ++i) {
+        const i32 half = static_cast<i32>(N / 2);
+        const i32 t = static_cast<i32>(i);
+        const i32 v = t < half ? lo + (hi - lo) * t / half
+                              : hi - (hi - lo) * (t - half) / half;
+        cur.ch[ch] = static_cast<i16>(v);
+        radio_frame(&cur);
+    }
+    cur.ch[ch] = 1500;
+    radio_frame(&cur);
+}
+
+// Шаг RANGE: полный ход всех стиков + CH5 как тумблер.
+static void radio_range_sweep(StickSample& cur) {
+    for (u32 i = 0; i < 64; ++i) {
+        const i32 t = static_cast<i32>(i % 32);
+        const i16 up = static_cast<i16>(1000 + t * 1000 / 31);
+        const i16 dn = static_cast<i16>(2000 - t * 1000 / 31);
+        cur = radio_sample(up, dn, up, dn);
+        radio_frame(&cur);
+    }
+    // CH5 - двухпозиционный тумблер: два устойчивых кластера.
+    for (u32 k = 0; k < 4; ++k) { cur.ch[4] = 1000; radio_frame(&cur); }
+    for (u32 k = 0; k < 4; ++k) { cur.ch[4] = 2000; radio_frame(&cur); }
+    for (u32 k = 0; k < 4; ++k) { cur.ch[4] = 1000; radio_frame(&cur); }
+    cur = radio_sample(1500, 1500, 1000, 1500);
+    radio_frame(&cur);
+}
+
 static void test_radio_calibration() {
     // A2-15: калибровка живёт в профиле и в ace_radio.cal; тест на своём пути.
     radio_cal_set_path("test_radio_cal.bin");
@@ -425,48 +457,84 @@ static void test_radio_calibration() {
     CHECK(!radio_cal_is_calibrated());
     CHECK(!drone_profile_current().radio_cal_valid);
 
-    // Без калибровки гейт реального пульта закрыт: loop.cpp отдаёт нейтраль
-    // Mode 2 (rc = 0), к сырому семплу калибровка не применяется.
+    // Mapping до сохранения отличается от AETR: SAVE обязан его перезаписать.
+    HidAxisMap odd_map{};
+    odd_map.source_ch[0] = 3; odd_map.source_ch[1] = 2;
+    odd_map.source_ch[2] = 1; odd_map.source_ch[3] = 0;
+    hid_set_axis_map(odd_map);
+
     ui_clear_screens();
     ui_push_screen(UI_SCREEN_RADIO);
-    const StickSample center = radio_center();
-    radio_frame(&center);                 // раскладка: фокус на CALIBRATE
-    radio_frame(&center, UI_KEY_ENTER);    // старт мастера
-    CHECK(radio_cal_step() == RADIO_CAL_CENTER);
-
-    // Шаг 1 CENTER: 64 центрированных семпла -> RANGE.
-    for (u32 i = 0; i < 64; ++i) radio_frame(&center);
+    StickSample cur = radio_center();
+    radio_frame(&cur);                    // раскладка: фокус на CALIBRATE
+    // CH9+ - кнопки из StickSample.buttons (бит 0 = CH9), не оси.
+    cur.buttons = 0x0003;
+    radio_frame(&cur);
+    CHECK(radio_cal_button_pressed(8));
+    CHECK(radio_cal_channel_value(8) == 2000);
+    CHECK(radio_cal_channel_value(9) == 2000);
+    CHECK(radio_cal_channel_value(10) == 1000);
+    cur.buttons = 0;
+    radio_frame(&cur, UI_KEY_ENTER);       // старт мастера -> RANGE
     CHECK(radio_cal_step() == RADIO_CAL_RANGE);
 
-    // Шаг 2 RANGE: 256 семплов полного размаха по всем осям -> REVIEW.
-    for (u32 i = 0; i < 256; ++i) {
-        const i32 t = static_cast<i32>(i % 64);
-        const i16 up = static_cast<i16>(1000 + t * 1000 / 63);
-        const i16 dn = static_cast<i16>(2000 - t * 1000 / 63);
-        const StickSample sweep = radio_sample(up, dn, up, dn);
-        radio_frame(&sweep);
-    }
-    CHECK(radio_cal_step() == RADIO_CAL_REVIEW);
-    CHECK(radio_cal_draft().min[CAL_ROLL] > 950);
-    CHECK(radio_cal_draft().max[CAL_ROLL] < 2050);
-    CHECK(radio_cal_draft().max[CAL_ROLL] - radio_cal_draft().min[CAL_ROLL] > 500);
+    // Шаг 1 RANGE: полный ход, CH5 классифицируется как тумблер (не ось).
+    radio_range_sweep(cur);
+    CHECK(radio_cal_channel_is_switch(4));
+    const CalChannelKind ch5 = radio_cal_channel_kind(4);
+    CHECK(ch5 == CAL_CH_2POS || ch5 == CAL_CH_3POS || ch5 == CAL_CH_MOMENTARY);
+    CHECK(radio_cal_range_progress(0) > 0.5f);
+    radio_frame(&cur, UI_KEY_ENTER);       // FINISH -> DETECT
+    CHECK(radio_cal_step() == RADIO_CAL_DETECT);
+    CHECK(radio_cal_detect_axis() == CAL_YAW);
 
-    // REVIEW: фокус 0 = INV ROL. Инверсия + deadband, затем SAVE (фокус 5).
-    radio_frame(&center, UI_KEY_ENTER);              // INV ROL
+    // Шаг 2 DETECT x4: YAW, THROTTLE, ROLL, PITCH.
+    radio_sweep_channel(cur, 3, 1000, 2000);
+    radio_frame(&cur, UI_KEY_ENTER);       // NEXT
+    CHECK(radio_cal_axis_channel(CAL_YAW) == 3);
+    CHECK(radio_cal_detect_axis() == CAL_THROTTLE);
+
+    radio_sweep_channel(cur, 2, 1000, 2000);
+    radio_frame(&cur, UI_KEY_ENTER);
+    CHECK(radio_cal_axis_channel(CAL_THROTTLE) == 2);
+    CHECK(radio_cal_detect_axis() == CAL_ROLL);
+
+    radio_sweep_channel(cur, 0, 1000, 2000);
+    radio_frame(&cur, UI_KEY_ENTER);
+    CHECK(radio_cal_axis_channel(CAL_ROLL) == 0);
+    CHECK(radio_cal_detect_axis() == CAL_PITCH);
+
+    radio_sweep_channel(cur, 1, 1000, 2000);
+    radio_frame(&cur, UI_KEY_ENTER);       // последняя ось -> REVIEW
+    CHECK(radio_cal_step() == RADIO_CAL_REVIEW);
+    CHECK(radio_cal_can_save());
+
+    // source_ch заполнен детектом (Mode 2 AETR).
+    const StickCalibration& draft = radio_cal_draft();
+    CHECK(draft.source_ch[CAL_ROLL] == 0);
+    CHECK(draft.source_ch[CAL_PITCH] == 1);
+    CHECK(draft.source_ch[CAL_THROTTLE] == 2);
+    CHECK(draft.source_ch[CAL_YAW] == 3);
+
+    // Шаг 3 REVIEW: инверсия ROL + deadband, затем SAVE.
+    radio_frame(&cur, UI_KEY_ENTER);      // INV ROL (фокус 0)
     CHECK(radio_cal_inverted(CAL_ROLL));
-    radio_focus_to(4, &center);                      // deadband-слайдер
-    for (i32 i = 0; i < 4; ++i) radio_frame(&center, UI_KEY_RIGHT);
+    radio_focus_to(4, &cur);               // deadband-слайдер
+    for (i32 i = 0; i < 4; ++i) radio_frame(&cur, UI_KEY_RIGHT);
     CHECK(radio_cal_deadband() > 0.0f);
-    radio_focus_to(5, &center);                      // SAVE
-    radio_frame(&center, UI_KEY_ENTER);
+    radio_focus_to(5, &cur);               // SAVE
+    radio_frame(&cur, UI_KEY_ENTER);
     CHECK(radio_cal_step() == RADIO_CAL_IDLE);
     CHECK(radio_cal_is_calibrated());
     CHECK(drone_profile_current().radio_cal_valid);
     CHECK(radio_cal_current().reverse_mask == 1u);
     CHECK(radio_cal_current().deadband[CAL_ROLL] > 0);
+    CHECK(radio_cal_current().source_ch[CAL_YAW] == 3);
+    // Mapping применён к HID сразу после сохранения.
+    CHECK(hid_axis_map().source_ch[0] == 0 && hid_axis_map().source_ch[3] == 3);
 
-    // После Save калибровка применяется так же, как в loop.cpp: центр в
-    // мёртвой зоне, инверсия меняет знак, газ в середине ~0.5.
+    // Калибровка применяется так же, как в loop.cpp: центр в мёртвой зоне,
+    // инверсия меняет знак, газ в середине ~0.5.
     f32 out[CAL_AXES];
     cal_apply(drone_profile_current().radio_cal, radio_sample(1500, 1500, 1500, 1500), out);
     CHECK(std::fabs(out[CAL_ROLL]) < 1e-3f);
@@ -475,28 +543,70 @@ static void test_radio_calibration() {
     cal_apply(drone_profile_current().radio_cal, radio_sample(1500, 1500, 1500, 1500), out);
     CHECK(out[CAL_THROTTLE] > 0.4f && out[CAL_THROTTLE] < 0.6f);
 
-    // A2-15-файл записан: загрузка даёт те же значения.
+    // A2-15-файл записан: загрузка даёт те же значения, source_ch пережил.
     StickCalibration saved{};
     CHECK(radio_cal_load(saved));
     CHECK(saved.reverse_mask == 1u);
     CHECK(saved.deadband[CAL_ROLL] > 0);
+    CHECK(saved.source_ch[CAL_ROLL] == 0 && saved.source_ch[CAL_YAW] == 3);
 
-    // Отмена мастера не трогает сохранённую калибровку.
-    radio_focus_to(0, &center);                      // CALIBRATE
-    radio_frame(&center, UI_KEY_ENTER);
-    CHECK(radio_cal_step() == RADIO_CAL_CENTER);
-    radio_frame(&center);                           // один семпл захвата
-    radio_frame(&center, UI_KEY_ENTER);              // CANCEL (фокус 0)
+    // Отмена в RANGE не трогает сохранённую калибровку.
+    radio_focus_to(0, &cur);               // CALIBRATE
+    radio_frame(&cur, UI_KEY_ENTER);
+    CHECK(radio_cal_step() == RADIO_CAL_RANGE);
+    radio_focus_to(1, &cur);               // CANCEL
+    radio_frame(&cur, UI_KEY_ENTER);
     CHECK(radio_cal_step() == RADIO_CAL_IDLE);
     CHECK(radio_cal_is_calibrated());
     CHECK(radio_cal_current().reverse_mask == 1u);
 
-    // Reset закрывает гейт, удаляет файл профиля и возвращает пресет.
-    radio_focus_to(2, &center);                      // RESET
-    radio_frame(&center, UI_KEY_ENTER);
+    // SKIP/RETRY: без движения RETRY не меняет шаг, SKIP пропускает ось.
+    radio_focus_to(0, &cur);
+    radio_frame(&cur, UI_KEY_ENTER);       // старт -> RANGE
+    radio_range_sweep(cur);
+    radio_frame(&cur, UI_KEY_ENTER);       // FINISH -> DETECT (YAW)
+    CHECK(radio_cal_detect_axis() == CAL_YAW);
+    radio_focus_to(1, &cur);               // RETRY
+    radio_frame(&cur, UI_KEY_ENTER);
+    CHECK(radio_cal_step() == RADIO_CAL_DETECT);
+    CHECK(radio_cal_detect_axis() == CAL_YAW);
+    radio_focus_to(2, &cur);               // SKIP
+    radio_frame(&cur, UI_KEY_ENTER);
+    CHECK(radio_cal_detect_axis() == CAL_THROTTLE);
+    for (i32 i = 0; i < 3; ++i) {          // пропустить остальные оси
+        radio_focus_to(2, &cur);
+        radio_frame(&cur, UI_KEY_ENTER);
+    }
+    CHECK(radio_cal_step() == RADIO_CAL_REVIEW);
+    CHECK(!radio_cal_can_save());          // неполный маппинг: SAVE недоступен
+    radio_focus_to(5, &cur);               // SAVE (disabled)
+    radio_frame(&cur, UI_KEY_ENTER);
+    CHECK(radio_cal_step() == RADIO_CAL_REVIEW);
+    radio_focus_to(7, &cur);               // CANCEL
+    radio_frame(&cur, UI_KEY_ENTER);
+    CHECK(radio_cal_step() == RADIO_CAL_IDLE);
+
+    // Неполный диапазон (Enter сразу после старта) -> SAVE недоступен.
+    radio_focus_to(0, &cur);
+    radio_frame(&cur, UI_KEY_ENTER);       // старт -> RANGE
+    radio_frame(&cur, UI_KEY_ENTER);       // FINISH без движения
+    CHECK(radio_cal_step() == RADIO_CAL_DETECT);
+    for (u32 ch = 0; ch < CAL_AXES; ++ch) {
+        radio_sweep_channel(cur, ch, 1000, 2000);
+        radio_frame(&cur, UI_KEY_ENTER);
+    }
+    CHECK(radio_cal_step() == RADIO_CAL_REVIEW);
+    CHECK(!radio_cal_can_save());          // диапазон не снят
+    radio_focus_to(7, &cur);               // CANCEL
+    radio_frame(&cur, UI_KEY_ENTER);
+
+    // Reset закрывает гейт, удаляет файл профиля и возвращает AETR-mapping.
+    radio_focus_to(2, &cur);               // RESET
+    radio_frame(&cur, UI_KEY_ENTER);
     CHECK(!radio_cal_is_calibrated());
     CHECK(!drone_profile_current().radio_cal_valid);
     CHECK(radio_cal_current().min[CAL_ROLL] == CAL_RAW_MIN);
+    CHECK(hid_axis_map().source_ch[0] == 0 && hid_axis_map().source_ch[1] == 1);
     StickCalibration none{};
     CHECK(!radio_cal_load(none));
 

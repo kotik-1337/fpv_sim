@@ -12,13 +12,19 @@ namespace fs {
 //   [0..3]  magic 'F','S','R','C'
 //   [4..5]  версия файла u16 (RADIO_CAL_FILE_VERSION)
 //   [6..7]  размер payload u16 (== CAL_BLOB_SIZE)
-//   [8..]   payload cal_save(): version u16 + 7 массивов по 4 i16 + reverse_mask
+//   [8..]   payload cal_save(): version u16 + source_ch[4] + 7 массивов по 4 i16
+//           + reverse_mask (v2; v1 без source_ch)
 //   [..+3]  FNV-1a32 контрольная сумма всех предыдущих байт
 // Битый файл, чужая версия или невалидная калибровка (cal_validate) →
 // radio_cal_load возвращает false, cal не меняется.
+//
+// A5-32: версия файла 2 (payload v2). Файл v1 читается с миграцией:
+// source_ch = 0..3 (AETR).
 
-constexpr u16 RADIO_CAL_FILE_VERSION = 1;
+constexpr u16 RADIO_CAL_FILE_VERSION = 2;
+constexpr u16 RADIO_CAL_FILE_VERSION_V1 = 1;
 constexpr u32 RADIO_CAL_FILE_SIZE = 4 + 2 + 2 + CAL_BLOB_SIZE + 4;
+constexpr u32 RADIO_CAL_FILE_SIZE_V1 = 4 + 2 + 2 + CAL_BLOB_SIZE_V1 + 4;
 constexpr u32 RADIO_CAL_PATH_MAX = 260;
 constexpr const char* RADIO_CAL_DEFAULT_PATH = "ace_radio.cal";
 

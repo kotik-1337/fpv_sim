@@ -54,6 +54,8 @@ static void put_u16(u8* p, u16 v) {
     p[1] = static_cast<u8>(v >> 8);
 }
 
+static void put_i16(u8* p, i16 v) { put_u16(p, static_cast<u16>(v)); }
+
 static void put_u32(u8* p, u32 v) {
     p[0] = static_cast<u8>(v & 0xFFu);
     p[1] = static_cast<u8>((v >> 8) & 0xFFu);
@@ -74,6 +76,7 @@ static void make_file(u8* buf, const u8* payload) {
 static bool same_cal(const StickCalibration& a, const StickCalibration& b) {
     if (a.version != b.version || a.reverse_mask != b.reverse_mask) return false;
     for (u32 i = 0; i < CAL_AXES; ++i) {
+        if (a.source_ch[i] != b.source_ch[i]) return false;
         if (a.min[i] != b.min[i] || a.max[i] != b.max[i] || a.center[i] != b.center[i]) return false;
         if (a.trim[i] != b.trim[i] || a.deadband[i] != b.deadband[i]) return false;
         if (a.endpoint_lo[i] != b.endpoint_lo[i] || a.endpoint_hi[i] != b.endpoint_hi[i]) return false;
@@ -130,6 +133,38 @@ int main() {
         StickCalibration d = cal_default();
         CHECK(!radio_cal_load(d));
         CHECK(radio_cal_reset());
+    }
+
+    // ── миграция v1: старый файл без source_ch читается как AETR 0..3 ──
+    {
+        StickCalibration c = cal_default();
+        c.min[0] = 980; c.max[0] = 2020; c.center[0] = 1505;
+        u8 payload[CAL_BLOB_SIZE_V1];
+        u32 o = 0;
+        put_u16(payload + o, 1);   // версия раскладки v1
+        o += 2;
+        const i16* fields[7] = {c.min, c.max, c.center, c.trim,
+                                c.deadband, c.endpoint_lo, c.endpoint_hi};
+        for (u32 f = 0; f < 7; ++f)
+            for (u32 a = 0; a < CAL_AXES; ++a) { put_i16(payload + o, fields[f][a]); o += 2; }
+        payload[o] = c.reverse_mask;
+
+        u8 buf[RADIO_CAL_FILE_SIZE];
+        std::memset(buf, 0, sizeof(buf));
+        buf[0] = 'F'; buf[1] = 'S'; buf[2] = 'R'; buf[3] = 'C';
+        put_u16(buf + 4, RADIO_CAL_FILE_VERSION_V1);
+        put_u16(buf + 6, static_cast<u16>(CAL_BLOB_SIZE_V1));
+        std::memcpy(buf + 8, payload, CAL_BLOB_SIZE_V1);
+        put_u32(buf + 8 + CAL_BLOB_SIZE_V1, fnv1a32(buf, 8 + CAL_BLOB_SIZE_V1));
+        CHECK(write_bytes(TEST_PATH, buf, RADIO_CAL_FILE_SIZE_V1));
+
+        StickCalibration d = cal_default();
+        CHECK(radio_cal_load(d));
+        CHECK(d.version == CAL_VERSION);
+        CHECK(d.source_ch[0] == 0 && d.source_ch[1] == 1 &&
+              d.source_ch[2] == 2 && d.source_ch[3] == 3);
+        CHECK(d.min[0] == 980 && d.max[0] == 2020 && d.center[0] == 1505);
+        cleanup();
     }
 
     // ── невалидную калибровку не сохраняем ──────────────────────────────

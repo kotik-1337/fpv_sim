@@ -9,26 +9,33 @@ namespace fs {
 
 namespace {
 
-// Окно захвата диапазона. Семпл подаётся раз в кадр UI (~60 Гц), ~4 с.
-// Центр захватывается по устойчивости (A5-26), без таймаута.
-constexpr u32 RADIO_RANGE_SAMPLES  = 256;
-
-// Размах оси, при котором полоса прогресса в шаге RANGE считается полной.
+// Размах оси, при котором полоса прогресса шага RANGE считается полной.
 constexpr f32 RADIO_SPAN_TARGET = 700.0f;
 
 // Предел deadband в UI (cal_validate допускает до 500).
 constexpr f32 RADIO_DEADBAND_MAX = 200.0f;
 
+// A5-32: порядок подсказок автодетекта (Mode 2). Ось не предполагается по
+// номеру канала - пользователь двигает названный стик, детект ищет канал.
+constexpr u32 RADIO_DETECT_ORDER[CAL_AXES] = {
+    CAL_YAW,       // левый стик влево-вправо
+    CAL_THROTTLE,  // левый стик вверх-вниз
+    CAL_ROLL,      // правый стик влево-вправо
+    CAL_PITCH     // правый стик вверх-вниз
+};
+
 struct RadioState {
-    StickCalibration draft;     // черновик мастера
+    StickCalibration draft;      // черновик мастера
     RadioCalStep step;
-    CalCenter center;           // A5-26: устойчивый захват центра
-    CalCapture cap;
-    u8  switch_mask;            // каналы-тумблеры (не оси)
-    u8  shown_switches;         // что уже показано в статусе
-    i16 live_min[CAL_AXES];      // живой размах текущего окна
-    i16 live_max[CAL_AXES];
-    f32 deadband;               // общий deadband-слайдер шага REVIEW
+    CalRange range;              // шаг RANGE: гистограммы и классификация
+    CalRangeResult range_res;    // итог RANGE (после Enter)
+    CalDetect detect;            // шаг DETECT: сессия назначений осей
+    u32 detect_pos;              // 0..CAL_AXES: текущий подшаг
+    bool draft_filled;           // cal_detect_fill прошёл: SAVE разрешён
+    CalChannelWatch monitor[CAL_CHANNELS];  // живая классификация панели
+    StickSample last;            // последний семпл (панель/базовая линия)
+    bool has_last;
+    f32 deadband;                // общий deadband-слайдер шага REVIEW
     char status[48];
 };
 
@@ -40,25 +47,59 @@ void ensure_init() {
     // Калибровка живёт в профиле (A2-15), здесь только состояние мастера.
     g_radio.draft = drone_profile_current().radio_cal;
     g_radio.step = RADIO_CAL_IDLE;
+    g_radio.detect_pos = 0;
+    g_radio.draft_filled = false;
     g_radio.deadband = 0.0f;
     g_radio.status[0] = '\0';
+    g_radio.has_last = false;
+    std::memset(&g_radio.last, 0, sizeof(g_radio.last));
+    std::memset(&g_radio.range_res, 0, sizeof(g_radio.range_res));
+    cal_range_begin(g_radio.range);
+    cal_detect_reset(g_radio.detect);
+    for (u32 c = 0; c < CAL_CHANNELS; ++c) cal_watch_reset(g_radio.monitor[c]);
     g_radio_ready = true;
-}
-
-void live_reset() {
-    for (u32 a = 0; a < CAL_AXES; ++a) {
-        g_radio.live_min[a] = CAL_RAW_LIMIT_HI;
-        g_radio.live_max[a] = CAL_RAW_LIMIT_LO;
-    }
-}
-
-void begin_capture(u32 window) {
-    cal_capture_begin(g_radio.cap, window);
-    live_reset();
 }
 
 void set_status(const char* s) {
     std::snprintf(g_radio.status, sizeof(g_radio.status), "%s", s ? s : "");
+}
+
+// source_ch профиля -> hid_axis_map (перестановка до cal_apply и до UI).
+void apply_axis_map(const StickCalibration& cal) {
+    HidAxisMap m{};
+    for (u32 a = 0; a < CAL_AXES; ++a) m.source_ch[a] = cal.source_ch[a];
+    hid_set_axis_map(m);
+}
+
+u32 detect_axis_at(u32 pos) {
+    return pos < CAL_AXES ? RADIO_DETECT_ORDER[pos] : 0xFFFFFFFFu;
+}
+
+void detect_begin() {
+    const u32 axis = detect_axis_at(g_radio.detect_pos);
+    if (axis >= CAL_AXES) return;
+    cal_detect_begin(g_radio.detect, axis,
+                     g_radio.has_last ? g_radio.last.ch : nullptr);
+}
+
+void enter_review() {
+    g_radio.step = RADIO_CAL_REVIEW;
+    g_radio.draft_filled = cal_detect_fill(g_radio.detect, g_radio.range_res, g_radio.draft);
+    if (g_radio.draft_filled) {
+        g_radio.deadband = static_cast<f32>(g_radio.draft.deadband[0]);
+        set_status("CHECK AND SAVE");
+    } else {
+        set_status("MAPPING INCOMPLETE");
+    }
+}
+
+void detect_advance() {
+    ++g_radio.detect_pos;
+    if (g_radio.detect_pos >= CAL_AXES) {
+        enter_review();
+        return;
+    }
+    detect_begin();
 }
 
 } // namespace
@@ -81,6 +122,8 @@ bool radio_cal_commit(const StickCalibration& cal) {
     // A2-15: apply санитайзит калибровку и обновляет физику/FC профилем.
     // Побочный эффект: fc_set_pid переинициализирует PID (см. A2-10).
     drone_profile_apply(prof);
+    // A5-32: раскладка каналов вступает в силу сразу (до cal_apply).
+    apply_axis_map(cal);
     return true;
 }
 
@@ -90,89 +133,43 @@ void radio_cal_clear() {
     prof.radio_cal = cal_default();
     prof.radio_cal_valid = false;
     drone_profile_apply(prof);
+    hid_set_axis_map(hid_axis_map_default());
 }
 
 void radio_cal_start() {
     ensure_init();
     g_radio.draft = radio_cal_current();
     g_radio.deadband = static_cast<f32>(g_radio.draft.deadband[0]);
-    g_radio.step = RADIO_CAL_CENTER;
-    // A5-26: центр по устойчивости, без таймаута; газ не центрируется.
-    cal_center_begin(g_radio.center, CAL_CENTER_HOLD);
-    cal_center_ignore(g_radio.center, static_cast<u8>(1u << CAL_THROTTLE));
-    g_radio.switch_mask = 0;
-    g_radio.shown_switches = 0;
-    set_status("HOLD STICKS CENTER");
+    g_radio.step = RADIO_CAL_RANGE;
+    g_radio.detect_pos = 0;
+    g_radio.draft_filled = false;
+    std::memset(&g_radio.range_res, 0, sizeof(g_radio.range_res));
+    cal_range_begin(g_radio.range);
+    cal_detect_reset(g_radio.detect);
+    set_status("MOVE ALL STICKS");
 }
 
 void radio_cal_cancel() {
     ensure_init();
     g_radio.step = RADIO_CAL_IDLE;
+    g_radio.draft_filled = false;
     set_status("CANCELED");
 }
 
 void radio_cal_feed(const StickSample& s) {
     ensure_init();
+    g_radio.last = s;
+    g_radio.has_last = true;
 
-    if (g_radio.step == RADIO_CAL_CENTER) {
-        // A5-26: ждём устойчивости всех профильных каналов. Таймаута нет:
-        // выход - только по готовности (или Cancel).
-        if (!cal_center_push(g_radio.center, s)) return;
+    // Панель каналов классифицируется всегда (в т.ч. вне мастера), чтобы
+    // CH5+ показывались как SWITCH/MOMENTARY, а не как оси.
+    for (u32 c = 0; c < CAL_CHANNELS; ++c) cal_watch_push(g_radio.monitor[c], s.ch[c]);
 
-        // Сообщаем о распознанных тумблерах (CH5+ не оси).
-        const u8 sw = cal_center_switch_mask(g_radio.center);
-        if (sw != g_radio.shown_switches) {
-            g_radio.shown_switches = sw;
-            if (sw) {
-                u32 ch = 0;
-                while (ch + 1 < CAL_CHANNELS && !((sw >> ch) & 1u)) ++ch;
-                std::snprintf(g_radio.status, sizeof(g_radio.status),
-                              "CH%u: SWITCH IGNORED", static_cast<unsigned>(ch + 1));
-            }
-        }
-        if (!cal_center_done(g_radio.center)) return;
-
-        CalCenterResult cr;
-        cal_center_finish(g_radio.center, cr);
-        for (u32 a = 0; a < CAL_AXES; ++a) {
-            if ((cr.switch_mask >> a) & 1u) continue;   // тумблер не центр оси
-            // Центр не должен слипаться с краями: cal_validate требует порядок.
-            i16 c = cr.center[a];
-            if (c < g_radio.draft.min[a] + 10) c = g_radio.draft.min[a] + 10;
-            if (c > g_radio.draft.max[a] - 10) c = g_radio.draft.max[a] - 10;
-            g_radio.draft.center[a] = c;
-        }
-        g_radio.switch_mask = cr.switch_mask;
-        g_radio.step = RADIO_CAL_RANGE;
-        begin_capture(RADIO_RANGE_SAMPLES);
-        // Тумблеры не участвуют в захвате диапазона осей.
-        cal_capture_ignore(g_radio.cap, static_cast<u8>(cr.switch_mask & 0x0Fu));
-        set_status("MOVE ALL STICKS");
-        return;
+    if (g_radio.step == RADIO_CAL_RANGE) {
+        cal_range_push(g_radio.range, s);
+    } else if (g_radio.step == RADIO_CAL_DETECT) {
+        cal_detect_push(g_radio.detect, s);
     }
-
-    if (g_radio.step != RADIO_CAL_RANGE) return;
-    if (cal_capture_full(g_radio.cap)) return;
-
-    cal_capture_push(g_radio.cap, s);
-    for (u32 a = 0; a < CAL_AXES; ++a) {
-        if ((g_radio.switch_mask >> a) & 1u) continue;   // тумблер не ось
-        if (s.ch[a] < g_radio.live_min[a]) g_radio.live_min[a] = s.ch[a];
-        if (s.ch[a] > g_radio.live_max[a]) g_radio.live_max[a] = s.ch[a];
-    }
-    if (!cal_capture_full(g_radio.cap)) return;
-
-    // A5-26: частичный результат не применяется - каждая ось должна пройти.
-    if (!cal_capture_apply_complete(g_radio.cap, g_radio.draft)) {
-        // Не все оси двигались: окно заново, пользователь видит подсказку.
-        begin_capture(RADIO_RANGE_SAMPLES);
-        cal_capture_ignore(g_radio.cap, static_cast<u8>(g_radio.switch_mask & 0x0Fu));
-        set_status("NO MOVEMENT - RETRY");
-        return;
-    }
-    g_radio.step = RADIO_CAL_REVIEW;
-    g_radio.deadband = static_cast<f32>(g_radio.draft.deadband[0]);
-    set_status("CHECK AND SAVE");
 }
 
 RadioCalStep radio_cal_step() {
@@ -185,33 +182,117 @@ const char* radio_cal_status() {
     return g_radio.status;
 }
 
-f32 radio_cal_progress() {
-    ensure_init();
-    if (g_radio.step == RADIO_CAL_CENTER) return cal_center_progress(g_radio.center);
-    if (g_radio.cap.target == 0) return 0.0f;
-    if (g_radio.cap.count >= g_radio.cap.target) return 1.0f;
-    return static_cast<f32>(g_radio.cap.count) / static_cast<f32>(g_radio.cap.target);
-}
+// --- Шаг RANGE -------------------------------------------------------------
 
-f32 radio_cal_axis_progress(u32 axis) {
+f32 radio_cal_range_progress(u32 channel) {
     ensure_init();
-    if (axis >= CAL_AXES) return 0.0f;
-    const i32 span = static_cast<i32>(g_radio.live_max[axis]) - g_radio.live_min[axis];
+    if (channel >= CAL_CHANNELS) return 0.0f;
+    const CalChannelWatch& w = g_radio.range.watch[channel];
+    if (w.is_switch) return 0.0f;   // тумблер не ось
+    const i32 span = static_cast<i32>(w.hi) - w.lo;
     if (span <= 0) return 0.0f;
     f32 t = static_cast<f32>(span) / RADIO_SPAN_TARGET;
     if (t > 1.0f) t = 1.0f;
     return t;
 }
 
-bool radio_cal_axis_moved(u32 axis) {
+bool radio_cal_channel_is_switch(u32 channel) {
     ensure_init();
-    if (axis >= CAL_AXES) return false;
-    return static_cast<i32>(g_radio.live_max[axis]) - g_radio.live_min[axis] >= CAL_MOVE_MIN;
+    if (channel >= CAL_CHANNELS) return false;
+    return g_radio.monitor[channel].is_switch;
 }
+
+void radio_cal_range_finish() {
+    ensure_init();
+    if (g_radio.step != RADIO_CAL_RANGE) return;
+    cal_range_finish(g_radio.range, g_radio.range_res);
+    g_radio.step = RADIO_CAL_DETECT;
+    g_radio.detect_pos = 0;
+    // Тумблеры из RANGE не участвуют в автодетекте осей.
+    cal_detect_ignore_switches(g_radio.detect, g_radio.range_res.switch_mask);
+    detect_begin();
+    set_status(g_radio.range_res.complete ? "RANGE OK" : "RANGE INCOMPLETE");
+}
+
+// --- Шаг DETECT ------------------------------------------------------------
+
+u32 radio_cal_detect_axis() {
+    ensure_init();
+    return g_radio.step == RADIO_CAL_DETECT ? detect_axis_at(g_radio.detect_pos)
+                                            : 0xFFFFFFFFu;
+}
+
+u32 radio_cal_detect_step_no() {
+    ensure_init();
+    return g_radio.detect_pos < CAL_AXES ? g_radio.detect_pos + 1 : CAL_AXES;
+}
+
+u32 radio_cal_detect_channel() {
+    ensure_init();
+    if (g_radio.step != RADIO_CAL_DETECT) return 0xFF;
+    return cal_detect_result(g_radio.detect).channel;
+}
+
+bool radio_cal_detect_inverted() {
+    ensure_init();
+    if (g_radio.step != RADIO_CAL_DETECT) return false;
+    return cal_detect_result(g_radio.detect).inverted;
+}
+
+u8 radio_cal_detect_status() {
+    ensure_init();
+    if (g_radio.step != RADIO_CAL_DETECT) return CAL_DETECT_NONE;
+    return static_cast<u8>(cal_detect_result(g_radio.detect).status);
+}
+
+void radio_cal_detect_next() {
+    ensure_init();
+    if (g_radio.step != RADIO_CAL_DETECT) return;
+    const CalDetectResult r = cal_detect_result(g_radio.detect);
+    if (r.status == CAL_DETECT_FOUND) {
+        if (cal_detect_commit(g_radio.detect)) detect_advance();
+        else set_status("COMMIT FAILED");
+        return;
+    }
+    if (r.status == CAL_DETECT_CONFLICT) {
+        set_status("CONFLICT - RETRY OR SKIP");
+        return;
+    }
+    set_status("NO MOVEMENT - RETRY");
+}
+
+void radio_cal_detect_retry() {
+    ensure_init();
+    if (g_radio.step != RADIO_CAL_DETECT) return;
+    detect_begin();
+    set_status("TRY AGAIN");
+}
+
+void radio_cal_detect_skip() {
+    ensure_init();
+    if (g_radio.step != RADIO_CAL_DETECT) return;
+    detect_advance();
+}
+
+// --- Шаг REVIEW ------------------------------------------------------------
 
 const StickCalibration& radio_cal_draft() {
     ensure_init();
     return g_radio.draft;
+}
+
+u32 radio_cal_axis_channel(u32 axis) {
+    ensure_init();
+    if (axis >= CAL_AXES || g_radio.detect.assigned[axis] == 0) return 0xFF;
+    return static_cast<u32>(g_radio.detect.assigned[axis] - 1);
+}
+
+bool radio_cal_can_save() {
+    ensure_init();
+    if (g_radio.step != RADIO_CAL_REVIEW) return false;
+    // Полный диапазон по всем осям (шаг RANGE) и все 4 оси найдены (DETECT).
+    return g_radio.range_res.complete && g_radio.draft_filled &&
+           cal_validate(g_radio.draft);
 }
 
 void radio_cal_set_deadband(f32 us) {
@@ -244,14 +325,17 @@ bool radio_cal_inverted(u32 axis) {
 void radio_cal_draft_reset() {
     ensure_init();
     cal_reset(g_radio.draft);
+    // Маппинг отброшен: SAVE недоступен до нового прохода DETECT.
+    g_radio.detect.solved_mask = 0;
+    g_radio.draft_filled = false;
     g_radio.deadband = 0.0f;
     set_status("DEFAULTS - NOT SAVED");
 }
 
 bool radio_cal_draft_commit() {
     ensure_init();
-    if (!cal_validate(g_radio.draft)) {
-        set_status("INVALID CAL");
+    if (!radio_cal_can_save()) {
+        set_status("SAVE DISABLED");
         return false;
     }
     if (!radio_cal_commit(g_radio.draft)) {
@@ -259,8 +343,35 @@ bool radio_cal_draft_commit() {
         return false;
     }
     g_radio.step = RADIO_CAL_IDLE;
+    g_radio.draft_filled = false;
     set_status("SAVED");
     return true;
+}
+
+// --- Панель каналов --------------------------------------------------------
+
+const StickSample& radio_cal_sample() {
+    ensure_init();
+    return g_radio.last;
+}
+
+i16 radio_cal_channel_value(u32 ch) {
+    ensure_init();
+    if (ch < CAL_CHANNELS) return g_radio.has_last ? g_radio.last.ch[ch] : 1500;
+    if (ch < 16) return radio_cal_button_pressed(ch) ? 2000 : 1000;
+    return 1500;
+}
+
+CalChannelKind radio_cal_channel_kind(u32 ch) {
+    ensure_init();
+    if (ch >= CAL_CHANNELS) return CAL_CH_NONE;   // CH9+ - кнопки
+    return cal_watch_kind(g_radio.monitor[ch]);
+}
+
+bool radio_cal_button_pressed(u32 ch) {
+    ensure_init();
+    if (ch < 8 || ch >= 16 || !g_radio.has_last) return false;
+    return ((g_radio.last.buttons >> (ch - 8)) & 1u) != 0;
 }
 
 } // namespace fs

@@ -494,9 +494,10 @@ static void sim_frame() {
 
     // A5-14: UI рисуется между ui_begin/ui_end, HUD затем переносит draw list
     // в свою текстуру (hud.cpp) — без дополнительных draw call'ов.
-    // A4-21: UI/HUD/калибровка видят логический порядок осей (axis mapping),
-    // чтобы мастер захватывал стики уже в порядке Roll/Pitch/Throttle/Yaw.
-    const StickSample ui_sample = logical_sample(g_sample);
+    // A5-32: экран Radio/мастер видит СЫРЫЕ каналы отчёта: source_ch
+    // калибровки индексирует именно их, а axis mapping применяется для полёта
+    // (make_fc_input) и для показа нормализованных значений в UI.
+    const StickSample ui_sample = g_sample;
     ui_begin(ui_in, HUD_CANVAS_W, HUD_CANVAS_H);
     if (ui_has_screen()) {
         FCConfig cfg{};
@@ -716,6 +717,11 @@ void sim_run() {
         profile.radio_cal_valid = radio_cal_load(profile.radio_cal);
         drone_profile_apply(profile);
         if (profile.radio_cal_valid) {
+            // A5-32: сохранённая раскладка каналов вступает в силу до первого
+            // кадра (hid_axis_map переставляет каналы до калибровки).
+            HidAxisMap map{};
+            for (u32 a = 0; a < CAL_AXES; ++a) map.source_ch[a] = profile.radio_cal.source_ch[a];
+            hid_set_axis_map(map);
             std::fprintf(stderr, "[radio] калибровка загружена: %s\n", radio_cal_path());
         } else {
             std::fprintf(stderr, "[radio] калибровки нет (%s): пульт не управляет до калибровки\n",

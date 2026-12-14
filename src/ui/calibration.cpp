@@ -46,6 +46,7 @@ StickCalibration cal_default() {
     StickCalibration c{};
     c.version = CAL_VERSION;
     for (u32 a = 0; a < CAL_AXES; ++a) {
+        c.source_ch[a] = static_cast<u8>(a);   // A5-32: AETR Mode 2
         c.min[a] = CAL_RAW_MIN;
         c.max[a] = CAL_RAW_MAX;
         c.center[a] = static_cast<i16>((CAL_RAW_MIN + CAL_RAW_MAX) / 2);
@@ -64,6 +65,13 @@ bool cal_validate(const StickCalibration& cal) {
     if (cal.version != CAL_VERSION) return false;
     // В Mode 2 всего 4 оси: старшие биты маски реверса должны быть нулевыми.
     if (cal.reverse_mask & 0xF0u) return false;
+    // A5-32: source_ch - реальные каналы отчёта, без дублей (ось = канал).
+    for (u32 a = 0; a < CAL_AXES; ++a) {
+        if (cal.source_ch[a] >= CAL_CHANNELS) return false;
+        for (u32 b = a + 1; b < CAL_AXES; ++b) {
+            if (cal.source_ch[b] == cal.source_ch[a]) return false;
+        }
+    }
     for (u32 a = 0; a < CAL_AXES; ++a) {
         if (cal.min[a] < CAL_RAW_LIMIT_LO || cal.max[a] > CAL_RAW_LIMIT_HI) return false;
         if (!(cal.min[a] < cal.center[a] && cal.center[a] < cal.max[a])) return false;
@@ -745,6 +753,7 @@ bool cal_detect_fill(const CalDetect& d, const CalRangeResult& range,
         t.max[a] = hi;
         t.endpoint_lo[a] = lo;
         t.endpoint_hi[a] = hi;
+        t.source_ch[a] = static_cast<u8>(ch);   // A5-32: ось -> канал отчёта
 
         // Центр не слипается с краем (A7-12 E15): отступ - четверть хода.
         i16 margin = static_cast<i16>((static_cast<i32>(hi) - lo) / 4);
@@ -805,6 +814,8 @@ bool cal_save(const StickCalibration& cal, u8* buf, u32 len) {
     u32 o = 0;
     put_u16(buf + o, cal.version);
     o += 2;
+    // A5-32: раскладка канал -> ось идёт сразу после версии.
+    for (u32 a = 0; a < CAL_AXES; ++a) buf[o++] = cal.source_ch[a];
     const i16* fields[7] = {cal.min, cal.max, cal.center, cal.trim,
                             cal.deadband, cal.endpoint_lo, cal.endpoint_hi};
     for (u32 f = 0; f < 7; ++f) {
@@ -818,13 +829,24 @@ bool cal_save(const StickCalibration& cal, u8* buf, u32 len) {
 }
 
 bool cal_load(StickCalibration& cal, const u8* buf, u32 len) {
-    if (!buf || len < CAL_BLOB_SIZE) return false;
+    if (!buf || len < 2) return false;
 
     StickCalibration t{};
     u32 o = 0;
     t.version = get_u16(buf + o);
     o += 2;
-    if (t.version != CAL_VERSION) return false;   // чужая версия профиля
+    if (t.version == 1) {
+        // Миграция v1 -> v2: старый профиль без source_ch = тождественный
+        // AETR-порядок 0..3 (A5-30/A5-32).
+        if (len < CAL_BLOB_SIZE_V1) return false;
+        for (u32 a = 0; a < CAL_AXES; ++a) t.source_ch[a] = static_cast<u8>(a);
+        t.version = CAL_VERSION;
+    } else if (t.version == CAL_VERSION) {
+        if (len < CAL_BLOB_SIZE) return false;
+        for (u32 a = 0; a < CAL_AXES; ++a) t.source_ch[a] = buf[o++];
+    } else {
+        return false;   // чужая версия профиля
+    }
     i16* fields[7] = {t.min, t.max, t.center, t.trim,
                       t.deadband, t.endpoint_lo, t.endpoint_hi};
     for (u32 f = 0; f < 7; ++f) {
