@@ -849,4 +849,4 @@ FSM на ворота (`lap_gate_indicator(i)`), цвета - `gate_state_color(
   можно закрепить строгим `CHECK(!gate_aperture(GATE_MASK_MULTI_RECT, 0.0f, 2.0f * step_m, 1.0f, hh_m))`.
 - Ветка: `agent/agent3-render-world/A3-57-multirect`.
 - Коммит: `A3-57: world: remove false MULTI_RECT aperture`.
-- PR: создаётся после push.
+- PR: https://github.com/kotik-1337/fpv_sim/pull/69 (`C:\Program Files\GitHub CLI\gh.exe`, не мержить).
