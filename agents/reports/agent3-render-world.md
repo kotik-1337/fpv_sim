@@ -803,3 +803,50 @@ FSM на ворота (`lap_gate_indicator(i)`), цвета - `gate_state_color(
 - Коммиты: `A3-55: world: fix gate pass and lap QA findings (A6-19-1..5)`,
   `A3-55: world: report gate fixes and blockers`.
 - PR: https://github.com/kotik-1337/fpv_sim/pull/65 (`C:\Program Files\GitHub CLI\gh.exe`, не мержить).
+
+## A3-57 (P1): ложный пятый проём в маске MULTI_RECT (A6-22-1)
+
+Ветка: `agent/agent3-render-world/A3-57-multirect` (от `origin/main` `b69d206`).
+
+### [PLAN]
+- Убрать из `gate_aperture` (`GATE_MASK_MULTI_RECT`) терм `|aw − 2·step| ≤ half_h`:
+  у ladder ровно 3 проёма (центры `k·pitch`, k = −1..1), а терм принимал зону
+  выше верхней перекладины за «пятый» проём (A6-22-1).
+- Границы рамы выразить через общие формулы `structures.h`:
+  `step = ladder_pitch(...)`, `cross = ladder_crossbar_half(...)`,
+  верх рамы = `1.5·step + cross` (верх верхней перекладины).
+- `tests/test_gate_qa.cpp` не трогать (зона A6): `test_ladder_mask` уже проверяет
+  0.76/0.86 и перекладины ±0.5/±1.5·pitch, диагностика A6-22-1 должна смениться
+  с `accepted=1` на `accepted=0`.
+- `.\scripts\build_native.ps1` → exit 0, ctest зелёные; отчёт, коммит, push, PR.
+
+### [PROGRESS]
+
+Зоны проёма по `w` для ladder (`half_h` класса 0.76, хит-зона `hh = 0.81`,
+`margin = 0.05`, `pitch = ladder_pitch(0.76) = 1.770`):
+
+| | зоны `w` |
+|---|---|
+| До (5 зон) | `[−4.35..−2.73]`, `[−2.58..−0.96]`, `[−0.81..0.81]`, `[0.96..2.58]`, `[2.73..4.35]` |
+| После (3 зоны) | `[−2.58..−0.96]`, `[−0.81..0.81]`, `[0.96..2.58]` |
+
+- Ложные зоны `[2.73..4.35]` и `[−4.35..−2.73]` давал терм `|aw − 2·step| ≤ half_h`:
+  они лежат выше верхней перекладины (`1.5·pitch + cross = 2.730`), т.е. над рамой.
+- `src/world/gate_pass.cpp`: хит-зона = `aw ≤ half_h || |aw − step| ≤ half_h` и
+  только ниже верха рамы `1.5·step + cross`; `cross = ladder_crossbar_half(base,
+  margin)` - перекладина занимает ровно промежуток между хит-зонами соседних проёмов.
+- Границы (проверяются `test_ladder_mask`, A6): 0.76 от центра - внутри, 0.86 -
+  снаружи, `±0.5·pitch`/`±1.5·pitch` (перекладины) отвергнуты, ширина `hw` включительно.
+  `test_masks` печатает `A6-22-1 MULTI_RECT: 2*step=4.300 accepted=0 (у ladder 3 проёма)`
+  (было `accepted=1`).
+
+### [DONE]
+- Изменённые файлы: `src/world/gate_pass.cpp`, `agents/reports/agent3-render-world.md`.
+- Native: `.\scripts\build_native.ps1` → exit 0, ctest **41/41 passed**
+  (`test_gate_qa`, `test_gate_pass`, `test_qa_regressions`, `test_bounce`,
+  `test_dynamic`, `test_integration` зелёные).
+- Для A6: ложный терм убран; диагностику в `test_masks` (`tests/test_gate_qa.cpp:128`)
+  можно закрепить строгим `CHECK(!gate_aperture(GATE_MASK_MULTI_RECT, 0.0f, 2.0f * step_m, 1.0f, hh_m))`.
+- Ветка: `agent/agent3-render-world/A3-57-multirect`.
+- Коммит: `A3-57: world: remove false MULTI_RECT aperture`.
+- PR: создаётся после push.

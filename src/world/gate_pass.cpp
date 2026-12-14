@@ -94,12 +94,17 @@ bool gate_aperture(u8 mask, f32 u, f32 w, f32 half_w, f32 half_h) {
         // винты GATE_PASS_DRONE_MARGIN уже добавлен в gate_pass_segment).
         // Перекладина геометрии занимает ровно промежуток между хит-зонами
         // соседних проёмов, поэтому маска и реальные проёмы совпадают.
+        // A3-57: проёмов ровно три (центры k·step, k = −1..1). Верх рамы -
+        // верх верхней перекладины 1.5·step + cross (cross = полувысота
+        // перекладины из ladder_crossbar_half); выше неё проёма нет. Терм
+        // |aw − 2·step| ≤ half_h принимал эту зону за «пятый» проём (A6-22-1).
         if (au > half_w) return false;
         const f32 nominal = half_h - GATE_PASS_DRONE_MARGIN;
-        const f32 step = ladder_pitch(nominal > 0.0f ? nominal : half_h);
-        return aw <= half_h ||
-               std::fabs(aw - step) <= half_h ||
-               std::fabs(aw - 2.0f * step) <= half_h;
+        const f32 base = nominal > 0.0f ? nominal : half_h;
+        const f32 step = ladder_pitch(base);
+        const f32 cross = ladder_crossbar_half(base, GATE_PASS_DRONE_MARGIN);
+        if (aw >= 1.5f * step + cross) return false;
+        return aw <= half_h || std::fabs(aw - step) <= half_h;
     }
     case GATE_MASK_RECT:
     default:
