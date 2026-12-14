@@ -59,6 +59,15 @@ inline Rng32 world_layer_rng(u32 seed, u32 layer_id) {
     return Rng32(world_layer_seed(seed, layer_id));
 }
 
+// A3-52: substream слоя с солью локации. Соль = отличие описания от
+// дефолтной open-локации с тем же seed (world_location_stream_salt):
+// у дефолта она 0, поэтому world_generate(seed) остаётся бит-в-бит прежним,
+// а любое отличие локации (палитра, кит, правила, route, архетип) меняет
+// поток каждого слоя.
+inline Rng32 world_location_layer_rng(u32 seed, u32 layer_id, u32 location_salt) {
+    return Rng32(world_layer_seed(seed, layer_id) ^ location_salt);
+}
+
 // ── Секции: непрерывные диапазоны вершин одного (слой, материал) ───────
 // Единица батчинга для [6]: материал-батчи и merged VBO.
 constexpr u32 WORLD_MAX_SECTIONS = 128;
@@ -122,6 +131,28 @@ void world_gen_textures(Rng32& rng);
 // [6] Запекание: merged static VBO + collision triangle soup (3f).
 void world_gen_bake(const WorldBuilder& b, const Track& track);
 
+// ── A3-52: локация в пайплайне ─────────────────────────────────────────
+// LocationDesc доходит до слоёв двумя каналами:
+//  1) Track/builders: seed, палитра секторов, типы ворот маршрута;
+//  2) world_location_current() на время генерации: параметры, которым нет
+//     места в Track (режим/амплитуды террейна, кит, правила пропсов, свет).
+// Слои читают контекст без изменения сигнатур; оркестратор выставляет его
+// до [1] и снимает после [6].
+const LocationDesc* world_location_current();
+
+// Соль substream'ов слоёв: hash(описание) ^ hash(дефолтная open-локация с
+// тем же seed). Для дефолта 0 (поведение по seed не меняется). Учитывает все
+// поля описания, кроме номера строки; имя локации входит в идентичность
+// мира (§1.6 спеки).
+u32 world_location_stream_salt(const LocationDesc& loc);
+
+// Что оркестратор перенёс из LocationDesc в Track (WorldGenStats::location_applied).
+enum WorldLocApplied : u32 {
+    WORLD_LOC_APPLIED_PALETTE    = 1u << 0,  // явная палитра сектора локации
+    WORLD_LOC_APPLIED_GATE_STYLE = 1u << 1,  // стиль ворот сектора маршрута
+    WORLD_LOC_APPLIED_GATE_AT    = 1u << 2   // точечный gate { at … }
+};
+
 // ── Оркестратор ───────────────────────────────────────────────────────
 // Фиксированный порядок [1]→[6], один seed, substream на слой.
 // Builder сбрасывается сам; буфер и capacity должны быть заданы заранее.
@@ -136,6 +167,21 @@ bool world_generate(u32 seed, Track& out);
 bool world_generate(const LocationDesc& loc, Track& out, WorldBuilder& builder);
 bool world_generate(const LocationDesc& loc, Track& out);
 
+// Ошибки контракта последней генерации (WorldGenStats::contract_errors).
+// ok = ни одного бита: геометрия не потерялась, Track полон, маршрут валиден,
+// bake и атлас отработали.
+enum WorldGenContractError : u32 {
+    WORLD_ERR_NONE        = 0,
+    WORLD_ERR_BUILDER     = 1u << 0,  // overflow/section_overflow
+    WORLD_ERR_GATES       = 1u << 1,  // gate_count != GATE_COUNT
+    WORLD_ERR_OBS         = 1u << 2,  // obs_count > OBSTACLE_COUNT
+    WORLD_ERR_SECTORS     = 1u << 3,  // sector_count != SECTOR_COUNT
+    WORLD_ERR_ROUTE       = 1u << 4,  // маршрут невалиден (аудит)
+    WORLD_ERR_ROUTE_RANGE = 1u << 5,  // route_count/length вне активного профиля
+    WORLD_ERR_BAKE        = 1u << 6,  // world_bake_result().ok == false
+    WORLD_ERR_ATLAS       = 1u << 7   // атлас/цепочка мипмапов не построены
+};
+
 // Диагностика последнего вызова (A3-19f): время по слоям и счётчики.
 struct WorldGenStats {
     u64 layer_us[WORLD_LAYER_COUNT + 1];   // [0] всего, [1..6] по слоям
@@ -145,6 +191,16 @@ struct WorldGenStats {
     // A3-30: локация последнего вызова (0 для пустого описания).
     u64 location_hash;
     u32 location_archetype;
+    // A3-52: соль substream'ов и перенесённые в Track параметры.
+    u32 location_salt;       // 0 = дефолтная open-локация
+    u32 location_applied;    // биты WorldLocApplied
+    // Диагностика соответствия профилю архетипа (не входит в ok: активный
+    // маршрут строит слой [1], пока архетипные раскладки не готовы).
+    u32 route_fits_profile;  // 1 = маршрут в RouteProfile архетипа
+    u32 gates_over_budget;   // 1 = route_count > constraints.max_gates
+    u32 verts_over_budget;   // 1 = verts > constraints.max_verts
+    // Битовая маска WorldGenContractError; ok = (contract_errors == 0).
+    u32 contract_errors;
 };
 const WorldGenStats& world_gen_last_stats();
 
