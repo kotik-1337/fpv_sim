@@ -575,53 +575,75 @@ void generate_tile(u32 tile, Rng32& rng) {
     }
 }
 
-// Ручная цепочка мипмапов: box 2×2 строго внутри тайла (без bleeding).
-void build_mips() {
-    for (u32 level = 1; level < MIP_LEVELS; ++level) {
-        const u32 prev_dim = mip_dim(level - 1);
-        const u32 dim = mip_dim(level);
-        const u8* src = g_atlas + mip_offset(level - 1);
-        u8* dst = g_atlas + mip_offset(level);
-        const u32 tile_prev = TILE >> (level - 1);
-        const u32 tile_dim = TILE >> level;
+// Один шаг ручной цепочки мипмапов: box 2×2 из уровня level-1 в level.
+// WRITE=true строит уровень; WRITE=false только сверяет уже построенный
+// (валидатор A3-53) и считает расхождения в v. Формула индексов ровно одна
+// на обе роли, поэтому проверка не может разойтись с построением.
+// Уровни с тайлом ≥ 1 px усредняются строго внутри тайла (без bleeding);
+// когда тайл меньше пикселя (level ≥ 9), усредняется уровень целиком.
+template <bool WRITE>
+void mip_step(u32 level, TextureValidation* v) {
+    const u32 prev_dim = mip_dim(level - 1);
+    const u32 dim = mip_dim(level);
+    const u8* src = g_atlas + mip_offset(level - 1);
+    u8* dst = g_atlas + mip_offset(level);
+    const u32 tile_prev = TILE >> (level - 1);
+    const u32 tile_dim = TILE >> level;
 
-        if (tile_dim == 0) {
-            // Тайл меньше пикселя: дальше усредняем уровень целиком.
-            for (u32 y = 0; y < dim; ++y) {
-                for (u32 x = 0; x < dim; ++x) {
+    if (tile_dim == 0) {
+        for (u32 y = 0; y < dim; ++y) {
+            for (u32 x = 0; x < dim; ++x) {
+                for (u32 ch = 0; ch < 4; ++ch) {
+                    const u32 i00 = ((2 * y) * prev_dim + 2 * x) * 4 + ch;
+                    const u32 i10 = i00 + 4;
+                    const u32 i01 = i00 + prev_dim * 4;
+                    const u32 i11 = i01 + 4;
+                    const u32 s = static_cast<u32>(src[i00]) + src[i10] + src[i01] + src[i11];
+                    const u8 want = static_cast<u8>((s + 2u) >> 2);
+                    const u32 di = (y * dim + x) * 4 + ch;
+                    if (WRITE) {
+                        dst[di] = want;
+                    } else {
+                        ++v->mip_texels;
+                        if (dst[di] != want) ++v->mip_failures;
+                    }
+                }
+            }
+        }
+        return;
+    }
+
+    for (u32 ty = 0; ty < TILES_X; ++ty) {
+        for (u32 tx = 0; tx < TILES_X; ++tx) {
+            const u32 sx0 = tx * tile_prev, sy0 = ty * tile_prev;
+            const u32 dx0 = tx * tile_dim, dy0 = ty * tile_dim;
+            for (u32 y = 0; y < tile_dim; ++y) {
+                for (u32 x = 0; x < tile_dim; ++x) {
                     for (u32 ch = 0; ch < 4; ++ch) {
-                        const u32 i00 = ((2 * y) * prev_dim + 2 * x) * 4 + ch;
+                        const u32 i00 = ((sy0 + 2 * y) * prev_dim + (sx0 + 2 * x)) * 4 + ch;
                         const u32 i10 = i00 + 4;
                         const u32 i01 = i00 + prev_dim * 4;
                         const u32 i11 = i01 + 4;
                         const u32 s = static_cast<u32>(src[i00]) + src[i10] + src[i01] + src[i11];
-                        dst[(y * dim + x) * 4 + ch] = static_cast<u8>((s + 2u) >> 2);
-                    }
-                }
-            }
-            continue;
-        }
-
-        for (u32 ty = 0; ty < TILES_X; ++ty) {
-            for (u32 tx = 0; tx < TILES_X; ++tx) {
-                const u32 sx0 = tx * tile_prev, sy0 = ty * tile_prev;
-                const u32 dx0 = tx * tile_dim, dy0 = ty * tile_dim;
-                for (u32 y = 0; y < tile_dim; ++y) {
-                    for (u32 x = 0; x < tile_dim; ++x) {
-                        for (u32 ch = 0; ch < 4; ++ch) {
-                            const u32 i00 = ((sy0 + 2 * y) * prev_dim + (sx0 + 2 * x)) * 4 + ch;
-                            const u32 i10 = i00 + 4;
-                            const u32 i01 = i00 + prev_dim * 4;
-                            const u32 i11 = i01 + 4;
-                            const u32 s = static_cast<u32>(src[i00]) + src[i10] + src[i01] + src[i11];
-                            dst[((dy0 + y) * dim + dx0 + x) * 4 + ch] =
-                                static_cast<u8>((s + 2u) >> 2);
+                        const u8 want = static_cast<u8>((s + 2u) >> 2);
+                        const u32 di = ((dy0 + y) * dim + dx0 + x) * 4 + ch;
+                        if (WRITE) {
+                            dst[di] = want;
+                        } else {
+                            ++v->mip_texels;
+                            if (dst[di] != want) ++v->mip_failures;
                         }
                     }
                 }
             }
         }
     }
+}
+
+// Ручная цепочка мипмапов: box 2×2 строго внутри тайла (без bleeding).
+void build_mips() {
+    for (u32 level = 1; level < MIP_LEVELS; ++level)
+        mip_step<true>(level, nullptr);
 }
 
 // Совместимость: тайл земли 256² для текущего одиночного рендера.
@@ -665,11 +687,149 @@ const SectorPalette SECTOR_PALETTES[SECTOR_THEME_COUNT] = {
 const char* const SECTOR_PALETTE_NAMES[SECTOR_THEME_COUNT] = {
     "sandstone_day", "golden_ridge", "shadow_canyon", "sunset_finish"};
 
+// A3-53: палитры паркинга (бетон/неон/hazard) и стадиона (газон/трибуны/
+// прожекторы). Порядок секторов тот же, что у Open Space: 4 темы трассы.
+// Инварианты value-контраста те же (world_archetype_palette_contrast_ok).
+const SectorPalette GARAGE_PALETTES[SECTOR_THEME_COUNT] = {
+    // 0 · entry_ramp: въездная рампа, холодный бетон, янтарный hazard
+    { {0.42f, 0.42f, 0.44f}, {0.50f, 0.50f, 0.52f}, {0.30f, 0.30f, 0.32f},
+      {0.95f, 0.62f, 0.12f}, {0.20f, 0.30f, 0.20f}, {0.35f, 0.26f, 0.16f},
+      {0.95f, 0.95f, 1.00f}, 0.90f,
+      {0.08f, 0.09f, 0.10f}, {0.30f, 0.30f, 0.32f}, {1.00f, 0.75f, 0.35f},
+      {0.45f, 0.44f, 0.43f}, {0.24f, 0.24f, 0.26f} },
+    // 1 · neon_bay: парковочные места, бирюзовый неон, белый glow
+    { {0.38f, 0.39f, 0.41f}, {0.46f, 0.47f, 0.49f}, {0.28f, 0.29f, 0.31f},
+      {0.20f, 0.85f, 0.90f}, {0.18f, 0.28f, 0.22f}, {0.30f, 0.24f, 0.18f},
+      {0.92f, 0.98f, 1.00f}, 0.85f,
+      {0.05f, 0.07f, 0.09f}, {0.20f, 0.24f, 0.26f}, {0.75f, 1.00f, 1.00f},
+      {0.42f, 0.42f, 0.44f}, {0.22f, 0.22f, 0.24f} },
+    // 2 · service_tunnel: технический тоннель, тёплый hazard, оранжевый glow
+    { {0.33f, 0.32f, 0.30f}, {0.41f, 0.40f, 0.38f}, {0.25f, 0.24f, 0.23f},
+      {0.98f, 0.78f, 0.10f}, {0.16f, 0.22f, 0.14f}, {0.28f, 0.20f, 0.12f},
+      {1.00f, 0.98f, 0.92f}, 0.80f,
+      {0.06f, 0.05f, 0.04f}, {0.22f, 0.20f, 0.17f}, {1.00f, 0.85f, 0.45f},
+      {0.37f, 0.36f, 0.34f}, {0.19f, 0.19f, 0.18f} },
+    // 3 · exit_level: выездной уровень, магента-неон, светлый бетон
+    { {0.45f, 0.44f, 0.46f}, {0.53f, 0.52f, 0.54f}, {0.33f, 0.32f, 0.34f},
+      {1.00f, 0.50f, 0.80f}, {0.20f, 0.30f, 0.24f}, {0.34f, 0.26f, 0.20f},
+      {1.00f, 0.95f, 1.00f}, 0.95f,
+      {0.08f, 0.06f, 0.10f}, {0.28f, 0.26f, 0.30f}, {1.00f, 0.85f, 1.00f},
+      {0.48f, 0.47f, 0.49f}, {0.26f, 0.25f, 0.28f} },
+};
+
+const char* const GARAGE_PALETTE_NAMES[SECTOR_THEME_COUNT] = {
+    "entry_ramp", "neon_bay", "service_tunnel", "exit_level"};
+
+const SectorPalette STADIUM_PALETTES[SECTOR_THEME_COUNT] = {
+    // 0 · field_night: ночное поле, газон, красная дорожка, белый прожектор
+    { {0.24f, 0.45f, 0.18f}, {0.52f, 0.52f, 0.54f}, {0.55f, 0.16f, 0.14f},
+      {0.95f, 0.95f, 0.92f}, {0.18f, 0.36f, 0.14f}, {0.36f, 0.28f, 0.18f},
+      {1.00f, 1.00f, 1.00f}, 1.00f,
+      {0.10f, 0.12f, 0.20f}, {0.20f, 0.22f, 0.28f}, {1.00f, 0.97f, 0.80f},
+      {0.46f, 0.46f, 0.48f}, {0.25f, 0.25f, 0.27f} },
+    // 1 · west_stand: западная трибуна, бетон, красные сиденья
+    { {0.34f, 0.34f, 0.36f}, {0.45f, 0.45f, 0.47f}, {0.24f, 0.24f, 0.26f},
+      {1.00f, 0.40f, 0.33f}, {0.20f, 0.33f, 0.16f}, {0.32f, 0.24f, 0.16f},
+      {1.00f, 0.96f, 0.94f}, 0.95f,
+      {0.08f, 0.09f, 0.14f}, {0.24f, 0.22f, 0.24f}, {1.00f, 0.65f, 0.55f},
+      {0.41f, 0.41f, 0.43f}, {0.22f, 0.22f, 0.24f} },
+    // 2 · tunnel_gate: тоннель под трибунами, тёмный бетон, янтарь
+    { {0.28f, 0.27f, 0.25f}, {0.38f, 0.37f, 0.35f}, {0.20f, 0.19f, 0.18f},
+      {0.98f, 0.72f, 0.15f}, {0.14f, 0.20f, 0.12f}, {0.26f, 0.18f, 0.10f},
+      {1.00f, 0.96f, 0.88f}, 0.80f,
+      {0.05f, 0.05f, 0.06f}, {0.18f, 0.17f, 0.15f}, {1.00f, 0.82f, 0.40f},
+      {0.34f, 0.33f, 0.31f}, {0.17f, 0.17f, 0.16f} },
+    // 3 · floodlit_finish: финиш под прожекторами, яркий газон, золото
+    { {0.30f, 0.48f, 0.22f}, {0.54f, 0.53f, 0.55f}, {0.62f, 0.20f, 0.18f},
+      {1.00f, 0.90f, 0.45f}, {0.20f, 0.40f, 0.16f}, {0.38f, 0.30f, 0.20f},
+      {1.00f, 1.00f, 0.98f}, 1.05f,
+      {0.12f, 0.14f, 0.22f}, {0.25f, 0.26f, 0.30f}, {1.00f, 0.97f, 0.70f},
+      {0.48f, 0.47f, 0.49f}, {0.27f, 0.26f, 0.28f} },
+};
+
+const char* const STADIUM_PALETTE_NAMES[SECTOR_THEME_COUNT] = {
+    "field_night", "west_stand", "tunnel_gate", "floodlit_finish"};
+
+// Таблицы палитр по архетипу: порядок = WorldPaletteArchetype.
+const SectorPalette* const ARCHETYPE_PALETTES[WORLD_PAL_COUNT] = {
+    SECTOR_PALETTES, GARAGE_PALETTES, STADIUM_PALETTES};
+const char* const* const ARCHETYPE_PALETTE_NAMES[WORLD_PAL_COUNT] = {
+    SECTOR_PALETTE_NAMES, GARAGE_PALETTE_NAMES, STADIUM_PALETTE_NAMES};
+
+inline u32 palette_archetype(u32 archetype) {
+    return archetype < WORLD_PAL_COUNT ? archetype : static_cast<u32>(WORLD_PAL_OPEN);
+}
+
+// Общие инварианты value-контраста одной палитры (A3-18b · A3-43 · A3-53).
+bool palette_contrast_ok(const SectorPalette& p) {
+    const f32 l_ground  = world_luminance(p.ground);
+    const f32 l_rock    = world_luminance(p.rock);
+    const f32 l_track   = world_luminance(p.track);
+    const f32 l_accent  = world_luminance(p.accent);
+    const f32 l_foliage = world_luminance(p.foliage);
+    const f32 l_wood    = world_luminance(p.wood);
+    const f32 l_mesa    = world_luminance(p.mesa);
+    const f32 l_cliff   = world_luminance(p.cliff);
+    const f32 l_glow    = world_luminance(p.glow);
+    // Акцент читается на грунте.
+    if (!(l_accent > l_ground * 1.15f)) return false;
+    // Эмиссия не тусклее акцента.
+    if (!(l_glow >= l_accent)) return false;
+    // Глубина: обрыв темнее мезы, меза темнее скалы.
+    if (!(l_cliff < l_mesa && l_mesa < l_rock)) return false;
+    // Трасса отличима от грунта по value.
+    if (!(std::fabs(l_track - l_ground) >= 0.04f)) return false;
+    // Акцент — самый яркий из обычных поверхностей.
+    const f32 surfaces[7] = {l_ground, l_rock, l_track, l_accent,
+                             l_foliage, l_wood, l_mesa};
+    for (u32 i = 0; i < 7; ++i)
+        if (l_accent + 1e-6f < surfaces[i]) return false;
+    return true;
+}
+
 // Плотность текстуры: метров мира на один период тайла.
 const f32 MATERIAL_METERS[WORLD_MAT_TILE_COUNT] = {
     4.0f, 4.0f, 6.0f, 2.5f, 1.6f, 1.2f, 1.2f, 1.0f,
     3.0f, 2.0f, 3.0f, 1.5f, 2.0f, 0.35f, 0.8f, 1.6f
 };
+
+// ── A3-53: реестр «роль ↔ тайл» ──────────────────────────────────────
+// Порядок = WorldMaterialRole. Значения обязаны покрыть все 16 тайлов
+// ровно по одному разу: биекцию проверяет texture_validate (ROLES).
+const char* const MATERIAL_NAMES[WORLD_MAT_TILE_COUNT] = {
+    "ground", "ground_rock", "track", "concrete", "brick", "metal",
+    "gate_frame", "flag", "tunnel", "obstacle", "rock", "wood",
+    "foliage", "drone", "emissive", "hazard"};
+
+const MaterialId ROLE_TILES[WORLD_ROLE_COUNT] = {
+    WORLD_MAT_GROUND, WORLD_MAT_GROUND_ROCK, WORLD_MAT_TRACK,
+    WORLD_MAT_CONCRETE, WORLD_MAT_BRICK, WORLD_MAT_METAL,
+    WORLD_MAT_GATE, WORLD_MAT_GATE_FLAG, WORLD_MAT_TUNNEL,
+    WORLD_MAT_OBSTACLE, WORLD_MAT_ROCK, WORLD_MAT_WOOD,
+    WORLD_MAT_FOLIAGE, WORLD_MAT_DRONE, WORLD_MAT_MARKER,
+    WORLD_MAT_HAZARD};
+
+// Ожидаемый смысл эмиттеров материала: валидатор сверяет роль возвращённого
+// тайла, а не его номер, поэтому перестановка тайлов ABI не ломает проверку
+// смысла, а подмена смысла (ворота → дерево) ловится.
+constexpr u32 ROLE_NONE = WORLD_ROLE_COUNT;
+const u32 GATE_ROLES[4] = {
+    WORLD_ROLE_GATE_FRAME, WORLD_ROLE_METAL, WORLD_ROLE_TUNNEL, WORLD_ROLE_FLAG};
+const u32 OBSTACLE_ROLES[8] = {
+    WORLD_ROLE_ROCK, WORLD_ROLE_WOOD, WORLD_ROLE_CONCRETE, WORLD_ROLE_BRICK,
+    WORLD_ROLE_METAL, WORLD_ROLE_FOLIAGE, WORLD_ROLE_HAZARD, WORLD_ROLE_OBSTACLE};
+const u32 DECOR_ROLES[4] = {
+    WORLD_ROLE_FOLIAGE, WORLD_ROLE_WOOD, WORLD_ROLE_EMISSIVE, WORLD_ROLE_GROUND};
+// Порядок = OpenPropKind: ground, ground_rock, rock, mesa, cliff, boulder,
+// shrub, tree, marker, start_arch, flag.
+const u32 OPEN_PROP_PRIMARY_ROLES[OPEN_PROP_COUNT] = {
+    WORLD_ROLE_GROUND, WORLD_ROLE_GROUND_ROCK, WORLD_ROLE_ROCK, WORLD_ROLE_ROCK,
+    WORLD_ROLE_ROCK, WORLD_ROLE_ROCK, WORLD_ROLE_FOLIAGE, WORLD_ROLE_WOOD,
+    WORLD_ROLE_EMISSIVE, WORLD_ROLE_GATE_FRAME, WORLD_ROLE_FLAG};
+const u32 OPEN_PROP_SECONDARY_ROLES[OPEN_PROP_COUNT] = {
+    ROLE_NONE, ROLE_NONE, ROLE_NONE, ROLE_NONE, ROLE_NONE, ROLE_NONE,
+    ROLE_NONE, WORLD_ROLE_FOLIAGE, WORLD_ROLE_WOOD, WORLD_ROLE_FLAG,
+    WORLD_ROLE_WOOD};
 
 // ── A3-34: таблица цветов состояний ──────────────────────────────────
 // Порядок = GateState. Номиналы в [0,1]; вершинный цвет предкомпенсирован
@@ -706,7 +866,12 @@ inline u32 start_light_index(StartLight s) {
 
 // ── Палитра секторов ─────────────────────────────────────────────────
 const SectorPalette& world_sector_palette(u32 sector) {
-    return SECTOR_PALETTES[sector % SECTOR_THEME_COUNT];
+    return ARCHETYPE_PALETTES[WORLD_PAL_OPEN][sector % SECTOR_THEME_COUNT];
+}
+
+// A3-53: палитра конкретного архетипа мира (open/garage/stadium).
+const SectorPalette& world_archetype_palette(u32 archetype, u32 sector) {
+    return ARCHETYPE_PALETTES[palette_archetype(archetype)][sector % SECTOR_THEME_COUNT];
 }
 
 Vec3 world_sector_tint(u32 sector) {
@@ -717,6 +882,10 @@ Vec3 world_sector_tint(u32 sector) {
 // ── A3-43: Open Space палитра, небо и grayscale-читаемость ────────────
 const char* world_sector_palette_name(u32 sector) {
     return SECTOR_PALETTE_NAMES[sector % SECTOR_THEME_COUNT];
+}
+
+const char* world_archetype_palette_name(u32 archetype, u32 sector) {
+    return ARCHETYPE_PALETTE_NAMES[palette_archetype(archetype)][sector % SECTOR_THEME_COUNT];
 }
 
 f32 world_luminance(Vec3 c) {
@@ -736,30 +905,11 @@ Vec3 world_sector_sky(u32 sector, f32 up) {
 }
 
 bool world_sector_palette_contrast_ok(u32 sector) {
-    const SectorPalette& p = world_sector_palette(sector);
-    const f32 l_ground  = world_luminance(p.ground);
-    const f32 l_rock    = world_luminance(p.rock);
-    const f32 l_track   = world_luminance(p.track);
-    const f32 l_accent  = world_luminance(p.accent);
-    const f32 l_foliage = world_luminance(p.foliage);
-    const f32 l_wood    = world_luminance(p.wood);
-    const f32 l_mesa    = world_luminance(p.mesa);
-    const f32 l_cliff   = world_luminance(p.cliff);
-    const f32 l_glow    = world_luminance(p.glow);
-    // Акцент читается на грунте.
-    if (!(l_accent > l_ground * 1.15f)) return false;
-    // Эмиссия не тусклее акцента.
-    if (!(l_glow >= l_accent)) return false;
-    // Глубина: обрыв темнее мезы, меза темнее скалы.
-    if (!(l_cliff < l_mesa && l_mesa < l_rock)) return false;
-    // Трасса отличима от грунта по value.
-    if (!(std::fabs(l_track - l_ground) >= 0.04f)) return false;
-    // Акцент — самый яркий из обычных поверхностей.
-    const f32 surfaces[7] = {l_ground, l_rock, l_track, l_accent,
-                             l_foliage, l_wood, l_mesa};
-    for (u32 i = 0; i < 7; ++i)
-        if (l_accent + 1e-6f < surfaces[i]) return false;
-    return true;
+    return palette_contrast_ok(world_sector_palette(sector));
+}
+
+bool world_archetype_palette_contrast_ok(u32 archetype, u32 sector) {
+    return palette_contrast_ok(world_archetype_palette(archetype, sector));
 }
 
 // ── A3-34: LED ворот и цвета состояний ───────────────────────────────
@@ -902,19 +1052,37 @@ MaterialId world_decor_material(u32 archetype) {
     }
 }
 
+// ── A3-53: реестр смыслов тайлов ─────────────────────────────────────
+const char* world_material_name(MaterialId id) {
+    return id < WORLD_MAT_TILE_COUNT ? MATERIAL_NAMES[id] : nullptr;
+}
+
+u32 world_material_role(MaterialId id) {
+    for (u32 r = 0; r < WORLD_ROLE_COUNT; ++r)
+        if (ROLE_TILES[r] == id) return r;
+    return WORLD_ROLE_COUNT;
+}
+
+MaterialId world_material_for_role(u32 role) {
+    return role < WORLD_ROLE_COUNT ? ROLE_TILES[role] : WORLD_MAT_NONE;
+}
+
 // ── A3-43: Open Space кит → материалы атласа ─────────────────────────
 MaterialId world_open_prop_material(u32 kind) {
     switch (kind) {
         case OPEN_PROP_GROUND:      return WORLD_MAT_GROUND;
         case OPEN_PROP_GROUND_ROCK: return WORLD_MAT_GROUND_ROCK;
         case OPEN_PROP_ROCK:        return WORLD_MAT_ROCK;
-        case OPEN_PROP_MESA:        return WORLD_MAT_GROUND_ROCK;  // слоистый камень
+        // A3-53: меза — цельный слоистый камень, а не осыпь (GROUND_ROCK);
+        // согласовано с декором KIT_MESA → ROCK.
+        case OPEN_PROP_MESA:        return WORLD_MAT_ROCK;
         case OPEN_PROP_CLIFF:       return WORLD_MAT_ROCK;
         case OPEN_PROP_BOULDER:     return WORLD_MAT_ROCK;
         case OPEN_PROP_SHRUB:       return WORLD_MAT_FOLIAGE;
         case OPEN_PROP_TREE:        return WORLD_MAT_WOOD;         // ствол
         case OPEN_PROP_MARKER:      return WORLD_MAT_MARKER;       // эмиссивный LED
-        case OPEN_PROP_START_ARCH:  return WORLD_MAT_METAL;        // рама арки
+        // A3-53: акцентная рама старта, как у декора KIT_START_ARCH (GATE).
+        case OPEN_PROP_START_ARCH:  return WORLD_MAT_GATE;         // рама арки
         case OPEN_PROP_FLAG:        return WORLD_MAT_GATE_FLAG;
         default:                    return WORLD_MAT_GROUND;
     }
@@ -940,5 +1108,148 @@ const u8* texture_ground() {
 }
 
 u64 world_atlas_last_gen_us() { return g_last_gen_us; }
+
+// ── A3-53: валидатор атласа ─────────────────────────────────────────
+TextureValidation texture_validate() {
+    TextureValidation v;
+    std::memset(&v, 0, sizeof(v));
+    // Ленивая генерация, как у texture_ground: валидатор не требует
+    // предварительного вызова world_gen_textures.
+    if (!g_ready) (void)texture_ground();
+
+    // LAYOUT: POT-размеры и геометрия. Константы компилируются, но проверка
+    // ловит случайную правку constants.h (например, не-POT тайл).
+    const bool pot = (TILE & (TILE - 1u)) == 0u && (ATLAS & (ATLAS - 1u)) == 0u;
+    const bool layout = pot && TILE * TILES_X == ATLAS && PAD >= 2u &&
+                        CONTENT + 2u * PAD == TILE &&
+                        (ATLAS >> (MIP_LEVELS - 1u)) == 1u;
+    if (!layout) v.errors |= TEX_CHECK_LAYOUT;
+
+    // BORDER: рамка = продолжение периода контента (шва на краю нет).
+    for (u32 tile = 0; tile < WORLD_MAT_TILE_COUNT; ++tile) {
+        const u32 cx = (tile % TILES_X) * TILE;
+        const u32 cy = (tile / TILES_X) * TILE;
+        for (u32 y = 0; y < TILE; ++y) {
+            const u32 sy = (y + CONTENT - PAD) % CONTENT;
+            const bool y_border = y < PAD || y >= PAD + CONTENT;
+            for (u32 x = 0; x < TILE; ++x) {
+                const bool x_border = x < PAD || x >= PAD + CONTENT;
+                if (!x_border && !y_border) continue;   // внутренность контента
+                const u32 sx = (x + CONTENT - PAD) % CONTENT;
+                const u8* a = g_atlas + ((cy + y) * ATLAS + cx + x) * 4u;
+                const u8* b = g_atlas + ((cy + PAD + sy) * ATLAS + cx + PAD + sx) * 4u;
+                ++v.border_texels;
+                if (a[0] != b[0] || a[1] != b[1] || a[2] != b[2] || a[3] != b[3])
+                    ++v.border_failures;
+            }
+        }
+        // EMPTY: тайл не пуст, если яркость контента имеет разброс.
+        u8 lo = 255, hi = 0;
+        for (u32 y = 0; y < CONTENT; ++y) {
+            for (u32 x = 0; x < CONTENT; ++x) {
+                const u8* p = g_atlas + ((cy + PAD + y) * ATLAS + cx + PAD + x) * 4u;
+                const u8 l = static_cast<u8>((static_cast<u32>(p[0]) * 54u +
+                                             static_cast<u32>(p[1]) * 183u +
+                                             static_cast<u32>(p[2]) * 19u) >> 8);
+                if (l < lo) lo = l;
+                if (l > hi) hi = l;
+            }
+        }
+        if (static_cast<u32>(hi) - static_cast<u32>(lo) < 6u) ++v.empty_tiles;
+        ++v.tiles_checked;
+    }
+    if (v.border_failures) v.errors |= TEX_CHECK_BORDER;
+    if (v.empty_tiles) v.errors |= TEX_CHECK_EMPTY;
+
+    // MIPS + ALPHA: каждый уровень сверяется с box-пересчётом из уровня 0
+    // (та же формула, что у build_mips), альфа всех текселей = 255.
+    u32 h = 2166136261u;
+    for (u32 level = 0; level < MIP_LEVELS; ++level) {
+        const u8* p = g_atlas + mip_offset(level);
+        const u32 bytes = mip_bytes(level);
+        for (u32 i = 0; i < bytes; ++i) {
+            h ^= p[i];
+            h *= 16777619u;
+        }
+        for (u32 i = 3; i < bytes; i += 4)
+            if (p[i] != 255u) ++v.alpha_failures;
+        if (level > 0) mip_step<false>(level, &v);
+    }
+    v.atlas_hash = h;
+    if (v.mip_failures) v.errors |= TEX_CHECK_MIPS;
+    if (v.alpha_failures) v.errors |= TEX_CHECK_ALPHA;
+
+    // ROLES: «роль ↔ тайл» — биекция 16↔16.
+    u32 seen[WORLD_MAT_TILE_COUNT];
+    for (u32 t = 0; t < WORLD_MAT_TILE_COUNT; ++t) seen[t] = 0;
+    for (u32 role = 0; role < WORLD_ROLE_COUNT; ++role) {
+        const MaterialId id = world_material_for_role(role);
+        if (id >= WORLD_MAT_TILE_COUNT) { ++v.role_failures; continue; }
+        if (seen[id] != 0) ++v.role_failures;
+        ++seen[id];
+        if (world_material_role(id) != role) ++v.role_failures;
+        if (world_material_name(id) == nullptr) ++v.role_failures;
+    }
+    for (u32 t = 0; t < WORLD_MAT_TILE_COUNT; ++t)
+        if (seen[t] != 1) ++v.role_failures;
+    if (v.role_failures) v.errors |= TEX_CHECK_ROLES;
+
+    // EMITTERS: функции-эмиттеры возвращают тайл своего смысла.
+    u32 ef = 0;
+    for (u32 a = 0; a < 4; ++a)
+        if (world_material_role(world_gate_material(a)) != GATE_ROLES[a]) ++ef;
+    for (u32 a = 0; a < 8; ++a)
+        if (world_material_role(world_obstacle_material(a)) != OBSTACLE_ROLES[a]) ++ef;
+    for (u32 a = 0; a < 4; ++a)
+        if (world_material_role(world_decor_material(a)) != DECOR_ROLES[a]) ++ef;
+    for (u32 k = 0; k < OPEN_PROP_COUNT; ++k) {
+        if (world_material_role(world_open_prop_material(k)) !=
+            OPEN_PROP_PRIMARY_ROLES[k]) ++ef;
+        const MaterialId sec = world_open_prop_secondary(k);
+        const u32 want = OPEN_PROP_SECONDARY_ROLES[k];
+        if (want == ROLE_NONE) {
+            if (sec != WORLD_MAT_NONE) ++ef;
+        } else if (world_material_role(sec) != want) {
+            ++ef;
+        }
+    }
+    for (u32 s = 0; s < GATE_STATE_COUNT; ++s) {
+        const MaterialId id = gate_state_material(static_cast<GateState>(s));
+        if (world_material_role(id) != WORLD_ROLE_EMISSIVE ||
+            !material_is_emissive(id)) ++ef;
+    }
+    for (u32 s = 0; s < START_LIGHT_COUNT; ++s) {
+        const MaterialId id = start_light_material(static_cast<StartLight>(s));
+        if (world_material_role(id) != WORLD_ROLE_EMISSIVE ||
+            !material_is_emissive(id)) ++ef;
+    }
+    v.emitter_failures = ef;
+    if (ef) v.errors |= TEX_CHECK_EMITTERS;
+
+    // PALETTE: 3 архетипа × 4 сектора: value-контраст и конечность.
+    for (u32 a = 0; a < WORLD_PAL_COUNT; ++a) {
+        for (u32 s = 0; s < SECTOR_THEME_COUNT; ++s) {
+            if (!world_archetype_palette_contrast_ok(a, s)) ++v.palette_failures;
+            if (world_archetype_palette_name(a, s) == nullptr) ++v.palette_failures;
+            const SectorPalette& p = world_archetype_palette(a, s);
+            const Vec3 fields[12] = {
+                p.ground, p.rock, p.track, p.accent, p.foliage, p.wood,
+                p.tint, p.sky, p.fog, p.glow, p.mesa, p.cliff};
+            for (u32 i = 0; i < 12; ++i) {
+                const Vec3 c = fields[i];
+                if (!(std::isfinite(c.x) && std::isfinite(c.y) && std::isfinite(c.z)) ||
+                    c.x < 0.0f || c.y < 0.0f || c.z < 0.0f ||
+                    c.x > 1.3f || c.y > 1.3f || c.z > 1.3f) ++v.palette_failures;
+            }
+            if (!(p.brightness > 0.0f && p.brightness <= 1.2f)) ++v.palette_failures;
+        }
+    }
+    if (v.palette_failures) v.errors |= TEX_CHECK_PALETTE;
+
+    // TIME: бюджет §6.7.6 (< 100 мс).
+    v.gen_us = g_last_gen_us;
+    if (g_last_gen_us >= TEX_GEN_BUDGET_US) v.errors |= TEX_CHECK_TIME;
+    return v;
+}
 
 } // namespace fs

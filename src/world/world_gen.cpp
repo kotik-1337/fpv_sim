@@ -1,9 +1,13 @@
 #include "world/world_gen.h"
 #include "world/loc_dsl.h"
+#include "world/structures.h"
+#include "world/texture_gen.h"
+#include "world/world_bake.h"
 #include "core/math.h"
 #include "core/timer.h"
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 
 namespace fs {
 
@@ -12,6 +16,9 @@ namespace {
 // Диагностика последнего world_generate (A3-19f). Не потокобезопасно:
 // генерация выполняется один раз на старте из одного потока.
 WorldGenStats g_stats;
+
+// A3-52: контекст локации текущей генерации (см. world_location_current).
+const LocationDesc* g_location = nullptr;
 
 Vec3 face_normal(Vec3 a, Vec3 b, Vec3 c) {
     return v3_norm(v3_cross(v3_sub(b, a), v3_sub(c, a)));
@@ -54,7 +61,129 @@ void mark_layer(u32 id, u64 t0) {
                  layer_name(id), static_cast<double>(dt) / 1000.0);
 }
 
+// ── A3-52: перенос параметров локации ─────────────────────────────────
+// Сектор локации, покрывающий t ∈ [0,1] (последний включает правую границу).
+i32 loc_sector_at(const LocationDesc& loc, f32 t) {
+    for (u32 i = 0; i < loc.sector_count; ++i) {
+        const bool last = i + 1 == loc.sector_count;
+        if (t >= loc.sectors[i].from &&
+            (t < loc.sectors[i].to || (last && t <= loc.sectors[i].to)))
+            return static_cast<i32>(i);
+    }
+    return -1;
+}
+
+// Имя типа ворот из DSL → класс таксономии v2; -1 = не класс (пусто/auto).
+i32 gate_class_from_name(const char* name) {
+    if (!name || !name[0]) return -1;
+    for (u32 c = GATE_CLASS_SQUARE; c < GATE_CLASS_COUNT; ++c) {
+        const u16 type = gate_type_encode(0, static_cast<u16>(c), 0);
+        if (std::strcmp(name, gate_class_name(type)) == 0) return static_cast<i32>(c);
+    }
+    return -1;
+}
+
+// Нормированная длина трассы для gate.at: явная из constraints, иначе
+// фактическая длина сплайна [1].
+f32 location_track_length(const LocationDesc& loc) {
+    return loc.track_length > 1.0f ? loc.track_length : track_layout_length();
+}
+
+// Индекс ворот маршрута, ближайших к нормированной длине t.
+bool nearest_route_gate(const Track& track, f32 t, u32& out_gate) {
+    bool found = false;
+    f32 best = 2.0f;
+    for (u32 k = 0; k < track.route_count && k < ROUTE_MAX; ++k) {
+        const u32 gi = track.route[k];
+        if (gi >= track.gate_count) continue;
+        const f32 gt = (static_cast<f32>(gi) + 0.5f) / static_cast<f32>(GATE_COUNT);
+        const f32 d = std::fabs(gt - t);
+        if (d < best) { best = d; out_gate = gi; found = true; }
+    }
+    return found;
+}
+
+// Переносит в готовый Track то, что DSL задаёт явно, а слои уже читают:
+// палитру секторов и типы ворот маршрута. Позиции/высоты ворот остаются за
+// слоем [1]: маршрут обязан быть достижимым (аудит track_route_audit).
+void apply_location_to_track(const LocationDesc& loc, Track& track, WorldGenStats& st) {
+    // 1) Явная палитра сектора локации → ближайший сектор Track (§6.7.2:
+    // Sector.palette читают [3]/[4]/[5] через world_sector_palette).
+    for (u32 i = 0; i < loc.sector_count; ++i) {
+        const i32 pal = loc.sectors[i].palette;
+        if (pal < 0) continue;
+        const f32 mid = 0.5f * (loc.sectors[i].from + loc.sectors[i].to);
+        u32 best = 0;
+        f32 best_d = 2.0f;
+        for (u32 s = 0; s < track.sector_count && s < SECTOR_COUNT; ++s) {
+            const f32 c = (static_cast<f32>(s) + 0.5f) / static_cast<f32>(SECTOR_COUNT);
+            const f32 d = std::fabs(c - mid);
+            if (d < best_d) { best_d = d; best = s; }
+        }
+        track.sector[best].palette =
+            static_cast<u8>(static_cast<u32>(pal) % SECTOR_THEME_COUNT);
+        st.location_applied |= WORLD_LOC_APPLIED_PALETTE;
+    }
+
+    // 2) Стиль ворот сектора локации → класс ворот каждого активного ворот
+    // маршрута в этом секторе (младшие биты архетипа сохраняются).
+    for (u32 k = 0; k < track.route_count && k < ROUTE_MAX; ++k) {
+        const u32 gi = track.route[k];
+        if (gi >= track.gate_count) continue;
+        const f32 t = (static_cast<f32>(gi) + 0.5f) / static_cast<f32>(GATE_COUNT);
+        const i32 si = loc_sector_at(loc, t);
+        if (si < 0) continue;
+        const i32 cls = gate_class_from_name(loc.sectors[si].style);
+        if (cls < 0) continue;
+        track.gate[gi].type = gate_type_encode(
+            gate_type_arch(track.gate[gi].type), static_cast<u16>(cls), 0);
+        st.location_applied |= WORLD_LOC_APPLIED_GATE_STYLE;
+    }
+
+    // 3) Точечный gate <type> { at s }: класс ближайшего ворот маршрута.
+    const f32 len = location_track_length(loc);
+    if (len > 1.0f) {
+        for (u32 i = 0; i < loc.gate_count; ++i) {
+            const i32 cls = gate_class_from_name(loc.gates[i].type);
+            if (cls < 0) continue;
+            const f32 t = clampf(loc.gates[i].at / len, 0.0f, 1.0f);
+            u32 gi = 0;
+            if (!nearest_route_gate(track, t, gi)) continue;
+            track.gate[gi].type = gate_type_encode(
+                gate_type_arch(track.gate[gi].type), static_cast<u16>(cls), 0);
+            st.location_applied |= WORLD_LOC_APPLIED_GATE_AT;
+        }
+    }
+}
+
+// Имена битов contract_errors для лога.
+const char* contract_error_name(u32 bit) {
+    switch (bit) {
+        case WORLD_ERR_BUILDER:     return "builder";
+        case WORLD_ERR_GATES:       return "gates";
+        case WORLD_ERR_OBS:         return "obs";
+        case WORLD_ERR_SECTORS:     return "sectors";
+        case WORLD_ERR_ROUTE:       return "route";
+        case WORLD_ERR_ROUTE_RANGE: return "route-range";
+        case WORLD_ERR_BAKE:        return "bake";
+        case WORLD_ERR_ATLAS:       return "atlas";
+        default:                    return "?";
+    }
+}
+
 } // namespace
+
+const LocationDesc* world_location_current() { return g_location; }
+
+u32 world_location_stream_salt(const LocationDesc& loc) {
+    // Отличие от дефолтной open-локации с тем же seed: seed уже входит в
+    // world_layer_seed, поэтому здесь он сокращается. Дефолт → 0.
+    LocationDesc base;
+    loc_defaults(base, LOC_ARCH_OPEN);
+    base.seed = loc.seed;
+    const u64 diff = loc_hash(loc) ^ loc_hash(base);
+    return static_cast<u32>(diff) ^ static_cast<u32>(diff >> 32);
+}
 
 void world_builder_init(WorldBuilder& b, WorldVertex* buffer, u32 capacity) {
     b = WorldBuilder{};
@@ -138,48 +267,57 @@ bool WorldBuilder::push_quad(Vec3 a, Vec3 b, Vec3 c, Vec3 d, MaterialId material
     return true;
 }
 
-// Внутренний проход пайплайна: одинаков для seed- и LocationDesc-форм.
-static bool world_generate_impl(u32 seed, Track& out, WorldBuilder& builder) {
+// Внутренний проход пайплайна: порядок [1]..[6], substream на слой.
+static bool world_generate_impl(const LocationDesc& loc, Track& out,
+                                WorldBuilder& builder) {
     if (!builder.verts || builder.capacity == 0) return false;
+
+    const u32 seed = loc.seed;
+    const u32 salt = world_location_stream_salt(loc);
+    g_location = &loc;
 
     out = Track{};
     out.seed = seed;
     builder.reset();
     g_stats = WorldGenStats{};
+    g_stats.location_salt = salt;
     const u64 t_start = timer_now_us();
 
     // Порядок слоёв фиксирован (§6.7.1): каждый получает свой substream,
     // поэтому результаты предыдущих слоёв не зависят от следующих.
     {
-        Rng32 rng = world_layer_rng(seed, WORLD_LAYER_LAYOUT);
+        Rng32 rng = world_location_layer_rng(seed, WORLD_LAYER_LAYOUT, salt);
         builder.begin_layer(WORLD_LAYER_LAYOUT);
         const u64 t0 = timer_now_us();
         world_gen_layout(builder, rng, out);
         mark_layer(WORLD_LAYER_LAYOUT, t0);
     }
+    // A3-52: параметры локации (палитра, стили ворот) переносятся в Track
+    // до слоёв [2]..[5], которые читают его поля.
+    apply_location_to_track(loc, out, g_stats);
     {
-        Rng32 rng = world_layer_rng(seed, WORLD_LAYER_TERRAIN);
+        Rng32 rng = world_location_layer_rng(seed, WORLD_LAYER_TERRAIN, salt);
         builder.begin_layer(WORLD_LAYER_TERRAIN);
         const u64 t0 = timer_now_us();
         world_gen_terrain(builder, rng, out);
         mark_layer(WORLD_LAYER_TERRAIN, t0);
     }
     {
-        Rng32 rng = world_layer_rng(seed, WORLD_LAYER_STRUCTURES);
+        Rng32 rng = world_location_layer_rng(seed, WORLD_LAYER_STRUCTURES, salt);
         builder.begin_layer(WORLD_LAYER_STRUCTURES);
         const u64 t0 = timer_now_us();
         world_gen_structures(builder, rng, out);
         mark_layer(WORLD_LAYER_STRUCTURES, t0);
     }
     {
-        Rng32 rng = world_layer_rng(seed, WORLD_LAYER_DECORATIONS);
+        Rng32 rng = world_location_layer_rng(seed, WORLD_LAYER_DECORATIONS, salt);
         builder.begin_layer(WORLD_LAYER_DECORATIONS);
         const u64 t0 = timer_now_us();
         world_gen_decorations(builder, rng, out);
         mark_layer(WORLD_LAYER_DECORATIONS, t0);
     }
     {
-        Rng32 rng = world_layer_rng(seed, WORLD_LAYER_TEXTURES);
+        Rng32 rng = world_location_layer_rng(seed, WORLD_LAYER_TEXTURES, salt);
         const u64 t0 = timer_now_us();
         world_gen_textures(rng);
         mark_layer(WORLD_LAYER_TEXTURES, t0);
@@ -198,16 +336,61 @@ static bool world_generate_impl(u32 seed, Track& out, WorldBuilder& builder) {
     g_stats.sections = builder.section_count;
     g_stats.overflow = builder.overflow;
     g_stats.section_overflow = builder.section_overflow;
-    // Контракт: геометрия не потерялась по лимитам, слой [1] дал полный Track.
-    g_stats.ok = builder.healthy() && out.gate_count == GATE_COUNT;
+
+    // Контракт сборки: ничего не потерялось по лимитам, Track полон,
+    // активный маршрут валиден и укладывается в профиль слоя [1],
+    // [6] и [5] отработали.
+    RouteAudit audit;
+    const bool route_ok = track_route_audit(out, audit);
+    RouteProfile prof;
+    route_profile(loc.archetype, prof);
+    const bool atlas_ok = world_atlas_rgba() != nullptr &&
+                          world_atlas_mip(TEX_MIP_LEVELS - 1) != nullptr &&
+                          world_atlas_mip_size(TEX_MIP_LEVELS - 1) == 1u;
+
+    u32 err = WORLD_ERR_NONE;
+    if (!builder.healthy()) err |= WORLD_ERR_BUILDER;
+    if (out.gate_count != GATE_COUNT) err |= WORLD_ERR_GATES;
+    if (out.obs_count > OBSTACLE_COUNT) err |= WORLD_ERR_OBS;
+    if (out.sector_count != SECTOR_COUNT) err |= WORLD_ERR_SECTORS;
+    if (!route_ok || !audit.valid) err |= WORLD_ERR_ROUTE;
+    if (out.route_count < ROUTE_COUNT_MIN || out.route_count > ROUTE_COUNT_MAX ||
+        out.route_length < ROUTE_LENGTH_MIN || out.route_length > ROUTE_LENGTH_MAX)
+        err |= WORLD_ERR_ROUTE_RANGE;
+    if (!world_bake_result().ok) err |= WORLD_ERR_BAKE;
+    if (!atlas_ok) err |= WORLD_ERR_ATLAS;
+
+    g_stats.contract_errors = err;
+    g_stats.ok = err == WORLD_ERR_NONE;
+    g_stats.route_fits_profile =
+        (route_ok && out.route_count >= prof.gate_min && out.route_count <= prof.gate_max &&
+         out.route_length >= prof.length_min && out.route_length <= prof.length_max)
+            ? 1u : 0u;
+    g_stats.gates_over_budget = out.route_count > loc.max_gates ? 1u : 0u;
+    g_stats.verts_over_budget = builder.count > loc.max_verts ? 1u : 0u;
 
     std::fprintf(stderr,
         "[world] total %.3f ms | verts %u tris %u quads %u sections %u "
-        "overflow %u/%u | %s\n",
+        "overflow %u/%u | loc applied 0x%02X salt 0x%08X | "
+        "gates %u route %u/%.1f m profile %s | budgets %s%s | %s",
         static_cast<double>(g_stats.layer_us[0]) / 1000.0,
         builder.count, builder.tri_count, builder.quad_count,
         builder.section_count, builder.overflow, builder.section_overflow,
+        g_stats.location_applied, salt, out.gate_count, out.route_count,
+        static_cast<double>(out.route_length),
+        g_stats.route_fits_profile ? "in" : "OUT",
+        g_stats.gates_over_budget ? "gates " : "",
+        g_stats.verts_over_budget ? "verts" : "",
         g_stats.ok ? "OK" : "CONTRACT ERROR");
+    if (err != WORLD_ERR_NONE) {
+        std::fprintf(stderr, " (0x%02X:", err);
+        for (u32 bit = 0; bit < 8; ++bit)
+            if (err & (1u << bit)) std::fprintf(stderr, " %s", contract_error_name(1u << bit));
+        std::fprintf(stderr, ")");
+    }
+    std::fprintf(stderr, "\n");
+
+    g_location = nullptr;
     return g_stats.ok;
 }
 
@@ -245,7 +428,7 @@ bool world_generate(const LocationDesc& loc, Track& out, WorldBuilder& builder) 
         std::fprintf(stderr, "[world] location invalid: %s\n", text);
         return false;
     }
-    const bool ok = world_generate_impl(loc.seed, out, builder);
+    const bool ok = world_generate_impl(loc, out, builder);
     g_stats.location_hash = loc_hash(loc);
     g_stats.location_archetype = loc.archetype;
     std::fprintf(stderr,

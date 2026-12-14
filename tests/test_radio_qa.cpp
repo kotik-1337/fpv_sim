@@ -114,7 +114,7 @@ static void put_u16le(u8* p, u16 v) {
 static void test_crsf_min_len_and_guards() {
     u8 rep[18];
     std::memset(rep, 0, sizeof(rep));
-    for (u32 i = 0; i < 8; ++i) put_u16le(rep + i * 2, 2048);
+    for (u32 i = 0; i < 8; ++i) put_u16le(rep + i * 2, 1024);   // центр оси
     put_u16le(rep + 16, 0xFFFF);
 
     fs::StickSample s{};
@@ -127,35 +127,36 @@ static void test_crsf_min_len_and_guards() {
     CHECK(s.t_us == 777);
     CHECK(s.seq == 42);
     CHECK(s.buttons == 0xFFFF);
-    for (u32 i = 0; i < 8; ++i) CHECK(s.ch[i] == 1500);
+    for (u32 i = 0; i < 8; ++i) CHECK(s.ch[i] == 1500);    // центр 1024 → 1500
 }
 
 static void test_crsf_raw_invariants() {
     u8 rep[64];
     fs::StickSample s{};
-    i16 prev = 2001;
-    // Полный 16-битный raw: выход всегда в 1000..2000 и не растёт с raw.
+    i16 prev = 999;
+    // Полный 16-битный raw: выход всегда в 1000..2000 и не убывает с raw.
+    // (A4-19/A7-12-F01: центр оси EdgeTX = 1024, а не 2048.)
     for (u32 raw = 0; raw <= 0xFFFFu; ++raw) {
         std::memset(rep, 0, sizeof(rep));
         put_u16le(rep, static_cast<u16>(raw));
         CHECK(fs::hid_parse_crsf_report(rep, 64, 0, 0, s));
         CHECK(s.ch[0] >= 1000 && s.ch[0] <= 2000);
-        CHECK(s.ch[0] <= prev);
+        CHECK(s.ch[0] >= prev);
         prev = s.ch[0];
     }
-    // Опорные точки: центр 2048, край 1024/3072, клипы.
+    // Опорные точки: 0 → min, 1024 → центр, 2048 → max, клипы.
     std::memset(rep, 0, sizeof(rep));
-    put_u16le(rep, 2048);
-    put_u16le(rep + 2, 1024);
-    put_u16le(rep + 4, 3072);
-    put_u16le(rep + 6, 0);
+    put_u16le(rep, 1024);
+    put_u16le(rep + 2, 0);
+    put_u16le(rep + 4, 2048);
+    put_u16le(rep + 6, 2047);
     put_u16le(rep + 8, 4095);
     CHECK(fs::hid_parse_crsf_report(rep, 64, 0, 0, s));
     CHECK(s.ch[0] == 1500);
-    CHECK(s.ch[1] == 2000);
-    CHECK(s.ch[2] == 1000);
-    CHECK(s.ch[3] == 2000);
-    CHECK(s.ch[4] == 1000);
+    CHECK(s.ch[1] == 1000);
+    CHECK(s.ch[2] == 2000);
+    CHECK(s.ch[3] == 1999);
+    CHECK(s.ch[4] == 2000);
 }
 
 // ── 2. Hot plug: фейковый бэкенд без реального пульта ─────────────────

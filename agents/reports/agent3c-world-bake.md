@@ -234,3 +234,98 @@ route_item  = "start" "(" num "," num "," num ")" "heading" num
 - `.\scripts\build_native.ps1` в†’ exit 0; **ctest 32/32 passed**
   (`test_loc_dsl`, `test_world`, `test_track`, `test_qa_regressions` Р·РµР»С‘РЅС‹Рµ).
 - PR: https://github.com/kotik-1337/fpv_sim/pull/48
+
+---
+
+# Agent 3c — A3-52: location-aware assembly
+
+Ветка: `agent/agent3c-world-bake/A3-52-location-assembly` · База: `origin/main` (e8732f1)
+
+## [PLAN]
+
+1. Провести `LocationDesc` через весь пайплайн `world_generate(loc)`, не меняя
+   сигнатуры слоёв: substream каждого слоя = `world_layer_seed(seed, layer) ^ salt`,
+   где salt = отличие локации от дефолтной open-локации с тем же seed.
+   Для дефолта salt = 0 > `world_generate(seed)` бит-в-бит прежний.
+2. Перенести в `Track` (общая шина слоёв) то, что DSL задаёт явно и слои уже
+   читают: палитру секторов и типы ворот маршрута (стили секторов и `gate { at }`).
+3. Дать слоям канал для остальных параметров (terrain mode/амплитуды, kit,
+   правила, свет): `world_location_current()` на время генерации.
+4. Заменить неявный `ok` на явный контракт: битовая маска `WorldGenContractError`
+   (builder, gates, obs, sectors, route, route-range, bake, atlas), плюс
+   диагностика профиля архетипа и бюджетов локации.
+5. Интеграционный тест на трёх локациях; сборка и все ctest зелёные.
+
+## [PROGRESS]
+
+### Контракт (`include/world/world_gen.h`, аддитивно)
+
+- `world_location_layer_rng(seed, layer, salt)` — substream слоя с солью локации.
+- `world_location_stream_salt(loc)` = `hash(loc) ^ hash(loc_defaults(open, loc.seed))`
+  (младшие/старшие 32 бита FNV-1a64). Все поля локации, кроме номеров строк,
+  участвуют; имя локации входит в идентичность мира (§1.6 спеки).
+- `world_location_current()` — `const LocationDesc*` на время `world_generate`
+  (nullptr после [6]): канал параметров, которым нет места в `Track`.
+- `WorldLocApplied { PALETTE, GATE_STYLE, GATE_AT }` и
+  `WorldGenContractError { BUILDER, GATES, OBS, SECTORS, ROUTE, ROUTE_RANGE, BAKE, ATLAS }`.
+- `WorldGenStats`: `location_salt`, `location_applied`, `route_fits_profile`,
+  `gates_over_budget`, `verts_over_budget`, `contract_errors`; `ok` теперь
+  строго `contract_errors == 0`.
+
+### Оркестратор (`src/world/world_gen.cpp`)
+
+- Все слои [1]..[6] получают `Rng32(world_layer_seed(loc.seed, layer) ^ salt)`:
+  локация влияет на каждый слой, но слой остаётся в своём substream.
+- После [1] и до [2]..[5]: палитра сектора локации > `Sector.palette`;
+  `sector style` > класс ворот активных ворот маршрута (младшие биты архетипа
+  сохраняются); `gate <type> { at s }` > класс ближайшего ворот маршрута по
+  нормированной длине (`constraints.track_length` или длина сплайна [1]).
+- `ok` проверяет: `builder.healthy()`, `gate_count == GATE_COUNT`,
+  `obs_count <= OBSTACLE_COUNT`, `sector_count == SECTOR_COUNT`,
+  `track_route_audit` (валидность маршрута), `route_count/length` в профиле
+  слоя [1] (Open Space), `world_bake_result().ok`, атлас с полной цепочкой
+  мипмапов до 1?1.
+- `route_fits_profile` (профиль архетипа), `gates_over_budget` (`max_gates`)
+  и `verts_over_budget` (`max_verts`) — диагностика в stats и логе, не в `ok`
+  (см. ограничения).
+- Лог: время по слоям, verts/tris/quads/sections, overflow, applied/salt,
+  gates/route/length, profile in/OUT, бюджеты, причина `CONTRACT ERROR`.
+
+### Тест (`tests/test_location_assembly.cpp`)
+
+- `world_generate(seed)` == `world_generate(loc_defaults(open)+seed)` бит-в-бит;
+  salt дефолта 0; контракт без ошибок.
+- Три локации (`open_dune`, `parking`, `stadium`): успешная генерация, конечные
+  ворота/препятствия/спавн/кватернионы, `gate_count == 100`, нет overflow,
+  маршрут валиден и в диапазоне `24..36` ворот / `300..450` м, коллизии [6]
+  не пусты, bake и атлас ок; hash мира и bake стабильны на двух прогонах.
+- Соль реально входит в substream каждого из шести слоёв (потоки отличаются
+  от несолёных и не совпадают между слоями).
+- Та же seed, другая палитра > другая соль и другой мир (параметры влияют).
+
+## [DONE]
+
+| Локация | Архетип | verts | route | длина, м | salt | track hash | bake hash |
+|---|---|---|---|---|---|---|---|
+| `open_dune.loc` | open | 192063 | 30 | 336.3 | `0x10903FC0` | `0x2FD46E63` | `0x78A21D07BCF6F58A` |
+| `parking.loc` | garage | 193746 | 28 | 333.9 | `0xAE0E23F3` | `0xD1F741CA` | `0x49B5963A6986525A` |
+| `stadium.loc` | stadium | 191568 | 29 | 324.8 | `0x91EDE957` | `0xE161C2F0` | `0x516865677ECD1C42` |
+
+- `.\scripts\build_native.ps1` > exit 0; **ctest 42/42 passed** (включая новый
+  `test_location_assembly`, `test_world`, `test_track`, `test_loc_dsl`,
+  `test_loc_golden`, `test_open_layout`, `test_qa_regressions`).
+
+### Ограничения (не в `ok`, видны в stats/логе)
+
+- Режим/амплитуды террейна, kit, правила пропсов, свет, границы зон пока не
+  читаются реализациями слоёв: они доступны через `world_location_current()`,
+  но подключение в `terrain_gen.cpp`/`structures.cpp`/`texture_gen.cpp` —
+  зона 3d/3b/3e (A3-40…A3-51). Оркестратор не дублирует их код.
+- `route_fits_profile = 0` у parking: слой [1] строит Open Space-грамматику
+  (333.9 м > 300 м профиля гаража) до A3-46.
+- `verts_over_budget = 1` у всех трёх: текущее open-кольцо ~192–194k вершин
+  против `max_verts` локаций 150–190k; бюджеты финальных локаций придут с
+  архетипными раскладками (A3-46/A3-50).
+- Точечные `height/size/angle/anchor` ворот не применяются: позиция и
+  ориентация ворот принадлежат слою [1], точку входа задаёт `at`.
+- PR: https://github.com/kotik-1337/fpv_sim/pull/70

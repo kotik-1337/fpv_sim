@@ -493,3 +493,84 @@ channel bytes: YAW 7-8(raw CH4) THROTTLE 5-6(raw CH3) ROLL 2-2(raw CH1) PITCH 3-
 
 - **Ветка:** `agent/agent4-platform-input/A4-20-radio-probe` (коммиты `76e9153`, `02b48b8`, `19204de`).
 - **PR:** #75 — https://github.com/kotik-1337/fpv_sim/pull/75 (не мержить: решение оркестратора).
+## A4-19 (P1) — классификация каналов и нормализация кнопок
+
+Ветка: `agent/agent4-platform-input/A4-19-channel-classification` (worktree `agent3a`, от origin/main `064becb`).
+Вход: ресерч A7-12 (`audit/2026-12-14_08-34-32/radio-calibration-research.md`, PR #71).
+
+### [PLAN]
+
+- Проверить разбор отчёта пульта по ТЗ §6.11 и реальному EdgeTX `usb_joystick.cpp`:
+  8/16 каналов, 11 бит, 988..2012 → 1000..2000, центр 1500, инверсия `2048 - raw`, порядок CH1..CH16.
+- `include/platform/hid.h`: `enum HidChType`, `struct HidChannelInfo`, API
+  `hid_channel_count()` / `hid_channel_info(ch)` / `hid_channels_reset()`.
+  `StickSample`/`IHid` не менять (заморожены).
+- `src/platform/hid_crsf.cpp`: классификация по скользящему окну значений на канал
+  (пропорциональный / 2-поз. / 3-поз. / momentary), нормализация `pressed` для обеих
+  полярностей momentary; тумблеры не должны попадать в оси стиков.
+- `tests/test_hid.cpp`: синтетические 64-байтные отчёты — 16 каналов и порядок,
+  2/3-позиционный тумблер, momentary 1000/2000, шум не делает тумблер осью, CH5 = switch.
+- `.\scripts\build_native.ps1` → exit 0, все ctest зелёные; `build_wasm.ps1` (общий input-код).
+
+### [PROGRESS]
+
+**Проверка разбора (п. 1):**
+- **8/16 каналов.** USB HID «Classic Joystick» EdgeTX = 8 аналоговых осей + 24 кнопки;
+  16 каналов по 11 бит — это CRSF по радиоэфиру (`RC_CHANNELS_PACKED`), а не HID-отчёт.
+  `StickSample` хранит 8 осей и u16 кнопок, поэтому классификатор отслеживает 16 каналов:
+  CH1..CH8 = оси, CH9..CH16 = младшие 8 кнопок (EdgeTX: button 0 → CH9).
+- **11 бит.** Да: HID-дескриптор EdgeTX объявляет оси 11-битными (0..2047 classic,
+  0..2048 advanced), значение = `channelOutputs + 1024`, центр **1024**, а не 2048.
+- **988..2012 → 1000..2000.** 988/1500/2012 мкс и raw 172/992/1811 — шкала CRSF
+  (Betaflight `crsf.c`), а не USB HID. HID отдаёт 0..2048; мапим `1000 + raw*1000/2048`:
+  0 → 1000, 1024 → 1500, 2048 → 2000 (2047 → 1999).
+- **Инверсия `2048 - raw`.** Перепутана как базовое преобразование: это опция Inversion
+  advanced-режима EdgeTX (`usb_joystick.cpp`), а не перевод в мкс. Из базового пути убрана
+  (реверс остаётся за `reverse_mask` калибровки). Старая формула с центром 2048 давала
+  центр → 2000, край → 1500/2000 — это и есть симптом «кнопки 2000→1500».
+- **Порядок CH1..CH16.** Classic: оси X,Y,Z,Rx,Ry,Rz,Slider,Dial = CH1..CH8, CH9..CH32 —
+  кнопки. Порядок AETR сохраняется (ТЗ §2.8); не-AETR настройка пульта лечится
+  калибровкой/mapping (A7-12-F04).
+- **Раскладка.** Classic-отчёт EdgeTX — 19 байт: [0..2] кнопки, [3..18] оси. Разбор теперь
+  идёт по фактической длине отчёта (19 = classic; иначе advanced/§6.11), а не по жёсткому
+  64-байтному layout. Полностью descriptor-driven разбор (N осей из HID-дескриптора) —
+  отдельная задача A7-12 §8.1 (A4-17) и требует `StickSample` v2.
+
+**Классификация** (`src/platform/hid_crsf.cpp`, окно 128 значений на канал, корзины 50 мкс):
+- устойчивые промежуточные уровни → `HID_CH_PROPORTIONAL`;
+- заняты низ + центр + верх → `HID_CH_SWITCH_3`;
+- заняты только края → `HID_CH_SWITCH_2`, а если меньший конец < 1/5 окна → `HID_CH_MOMENTARY`
+  (A7-12 §5.2: базовый кластер ≥ 80 % времени);
+- `pressed`: 3-поз. = на любом крае (центр не нажат), 2-поз. = верхний конец,
+  momentary = конец, противоположный покою (обе полярности 1000/2000), кнопки = бит;
+- шум ±15 мкс остаётся в корзине и не делает тумблер осью.
+
+### [DONE]
+
+- **API** (`include/platform/hid.h`):
+  - `enum HidChType { HID_CH_UNKNOWN, HID_CH_PROPORTIONAL, HID_CH_SWITCH_2, HID_CH_SWITCH_3, HID_CH_MOMENTARY }`;
+  - `struct HidChannelInfo { u16 value; u16 min_seen, max_seen; u8 distinct; HidChType type; bool pressed; }`;
+  - `u32 hid_channel_count()` (всегда 16), `const HidChannelInfo& hid_channel_info(u32 ch)`
+    (за границей — пустая запись), `void hid_channels_reset()`;
+  - `constexpr u32 HID_CHANNELS = 16`.
+- **Разбор** (`src/platform/hid_crsf.cpp`): 11-битная шкала с центром 1024 для обеих раскладок,
+  19-байтный classic по длине отчёта, без инверсии в базовом пути.
+- **Тесты** (`tests/test_hid.cpp`, +6 сценариев): 19-байтный classic и изоляция газа от CH5,
+  16 каналов и порядок, 3-поз. тумблер CH5, 2-поз. vs momentary в обеих полярностях,
+  шум не делает тумблер осью, reset/границы индексов.
+- **Сборка:** `.\scripts\build_native.ps1` → exit 0, ctest **41/41 passed**
+  (`test_hid`, `test_radio_qa`, `test_bounce`, `test_dynamic`, `test_integration` зелёные);
+  `.\scripts\build_wasm.ps1` → exit 0, `web/index.html` (ace.wasm 731.8 KB).
+- **Правка чужой зоны (по указанию оркестратора):** `tests/test_radio_qa.cpp` — два CRSF-теста
+  обновлены с «центр 2048, инверсия» на реальную шкалу (центр 1024, 0 → 1000, 2048 → 2000,
+  2047 → 1999, монотонность не убывает). Старые ожидания закрепляли баг «зелёным» (A7-12-F09).
+- **Ветка:** `agent/agent4-platform-input/A4-19-channel-classification`; коммит
+  `A4-19: hid: channel classification and button normalization`.
+- **PR:** #74 — https://github.com/kotik-1337/fpv_sim/pull/74 (не мержить: решение оркестратора).
+
+**Major change (предложение, не в этой задаче):** `StickSample` v2 — `i16 ch[16]`,
+`u8 axis_count`, `u32 buttons` (24 бита), `u8 layout` (CLASSIC/ADVANCED). Причины:
+advanced-отчёт EdgeTX содержит N осей и 3 байта кнопок, текущий u16 кнопок теряет CH25..CH32,
+а `ch[8]` не хранит число осей; плюс mapping «канал отчёта → логическая ось» в
+`StickCalibration` (`source_ch[CAL_AXES]`, CAL_VERSION=2). Требует согласования
+через оркестратора: меняет замороженный интерфейс и всех потребителей (loop, queue, replay).

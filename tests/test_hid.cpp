@@ -24,11 +24,12 @@ static StickSample sample(u64 t_us) {
     return s;
 }
 
-// A4-09: разбор 64-байтного CRSF-репорта на синтетическом буфере.
+// A4-09/A4-19: разбор 64-байтного CRSF-репорта на синтетическом буфере.
+// Ось EdgeTX 11-битная: 0..2048, центр 1024 → 1000..2000, центр 1500.
 static void test_crsf_parse() {
     u8 rep[64];
     std::memset(rep, 0, sizeof(rep));
-    const u16 raw[8] = {2048, 1024, 3072, 0, 4095, 1536, 2560, 2048};
+    const u16 raw[8] = {2048, 1024, 512, 0, 4095, 1536, 2560, 2048};
     for (u32 i = 0; i < 8; ++i) put_u16(rep + i * 2, raw[i]);
     put_u16(rep + 16, 0x1234);
 
@@ -37,14 +38,14 @@ static void test_crsf_parse() {
     CHECK(s.t_us == 123456);
     CHECK(s.seq == 7);
     CHECK(s.buttons == 0x1234);
-    CHECK(s.ch[0] == 1500);   // центр
-    CHECK(s.ch[1] == 2000);   // +1024 → max
-    CHECK(s.ch[2] == 1000);   // -1024 → min
-    CHECK(s.ch[3] == 2000);   // raw 0 → clamp в max
-    CHECK(s.ch[4] == 1000);   // raw 4095 → clamp в min
-    CHECK(s.ch[5] == 1750);   // +512 → 3/4 хода
-    CHECK(s.ch[6] == 1250);   // -512 → 1/4 хода
-    CHECK(s.ch[7] == 1500);
+    CHECK(s.ch[0] == 2000);   // 2048 → max
+    CHECK(s.ch[1] == 1500);   // 1024 → центр
+    CHECK(s.ch[2] == 1250);   // 512 → 1/4 хода
+    CHECK(s.ch[3] == 1000);   // 0 → min
+    CHECK(s.ch[4] == 2000);   // 4095 → clamp в max
+    CHECK(s.ch[5] == 1750);   // 1536 → 3/4 хода
+    CHECK(s.ch[6] == 2000);   // 2560 → clamp в max
+    CHECK(s.ch[7] == 2000);
     for (u32 i = 0; i < 8; ++i) CHECK(s.ch[i] >= 1000 && s.ch[i] <= 2000);
 
     CHECK(!hid_parse_crsf_report(nullptr, 64, 0, 0, s));
@@ -436,6 +437,168 @@ static void test_hotplug_no_leaks() {
     CHECK(hp.current() == nullptr);
 }
 
+// ── A4-19: классификация каналов и нормализация кнопок ────────────────
+
+// µs → сырая 11-битная ось (обратная к axis_to_us: raw = (us-1000)*2048/1000).
+static u16 us_to_raw(i16 us) {
+    i32 raw = (static_cast<i32>(us) - 1000) * 2048 / 1000;
+    if (raw < 0) raw = 0;
+    if (raw > 2048) raw = 2048;
+    return static_cast<u16>(raw);
+}
+
+// 64-байтный отчёт §6.11 с заданными µs осей и кнопками; обновляет
+// классификатор через реальный путь hid_parse_crsf_report.
+static StickSample feed_report(const i16 us[8], u16 buttons, u64 t = 0, u8 seq = 0) {
+    u8 rep[64];
+    std::memset(rep, 0, sizeof(rep));
+    for (u32 i = 0; i < 8; ++i) put_u16(rep + i * 2, us_to_raw(us[i]));
+    put_u16(rep + 16, buttons);
+    StickSample s{};
+    CHECK(hid_parse_crsf_report(rep, 64, t, seq, s));
+    return s;
+}
+
+// A4-19: реальный EdgeTX classic report (19 байт): [0..2] кнопки, [3..18] оси.
+// 11-битные оси 0..2047 с центром 1024 → 1000..2000 с центром 1500.
+static void test_crsf_parse_edgetx_classic() {
+    u8 rep[19];
+    std::memset(rep, 0, sizeof(rep));
+    rep[0] = 0x05;   // CH9 и CH11
+    const u16 raw[8] = {1024, 2047, 0, 512, 1536, 1024, 1024, 1024};
+    for (u32 i = 0; i < 8; ++i) put_u16(rep + 3 + i * 2, raw[i]);
+
+    StickSample s{};
+    CHECK(hid_parse_crsf_report(rep, 19, 5, 9, s));
+    CHECK(s.t_us == 5);
+    CHECK(s.seq == 9);
+    CHECK(s.buttons == 0x0005);
+    CHECK(s.ch[0] == 1500);   // центр 1024
+    CHECK(s.ch[1] == 1999);   // 2047 — логический максимум classic
+    CHECK(s.ch[2] == 1000);   // 0 — минимум
+    CHECK(s.ch[3] == 1250);   // 512
+    CHECK(s.ch[4] == 1750);   // 1536
+    CHECK(s.ch[5] == 1500);
+    CHECK(s.ch[6] == 1500);
+    CHECK(s.ch[7] == 1500);
+    for (u32 i = 0; i < 8; ++i) CHECK(s.ch[i] >= 1000 && s.ch[i] <= 2000);
+
+    // A7-12-F02: газ (Z = CH3) не должен протекать в CH5 (Ry). До фикса
+    // CH5 собирался как Z_hi | Rx_lo << 8 и реагировал на газ.
+    u8 rep2[19];
+    std::memcpy(rep2, rep, sizeof(rep));
+    put_u16(rep2 + 3 + 2 * 2, 0);   // Z = 0
+    StickSample t{};
+    CHECK(hid_parse_crsf_report(rep2, 19, 6, 10, t));
+    CHECK(t.ch[2] == 1000);
+    CHECK(t.ch[4] == s.ch[4]);
+}
+
+// A4-19: 16 каналов и порядок: CH1..CH8 из осей, CH9..CH16 из битов кнопок.
+static void test_channel_map_16() {
+    hid_channels_reset();
+    const i16 us[8] = {1000, 1200, 1400, 1600, 1800, 2000, 1500, 1500};
+    const StickSample s = feed_report(us, 0x00A5);
+
+    CHECK(hid_channel_count() == 16);
+    for (u32 i = 0; i < 8; ++i)
+        CHECK(hid_channel_info(i).value == static_cast<u16>(s.ch[i]));
+    for (u32 i = 0; i < 8; ++i) {
+        const bool on = ((0x00A5u >> i) & 1u) != 0;
+        CHECK(hid_channel_info(8 + i).value == (on ? 2000 : 1000));
+        CHECK(hid_channel_info(8 + i).type == HID_CH_MOMENTARY);
+        CHECK(hid_channel_info(8 + i).pressed == on);
+    }
+}
+
+// A4-19: трёхпозиционный тумблер на CH5 с шумом: тип switch, pressed только
+// на краях.
+static void test_channel_switch3() {
+    hid_channels_reset();
+    i16 us[8] = {1500, 1500, 1000, 1500, 1500, 1500, 1500, 1500};
+    const i16 pos[3] = {1000, 1500, 2000};
+    for (u32 n = 0; n < 96; ++n) {
+        us[4] = static_cast<i16>(pos[n % 3] + ((n & 1u) ? 10 : -10));
+        feed_report(us, 0);
+    }
+    CHECK(hid_channel_info(4).type == HID_CH_SWITCH_3);
+    CHECK(hid_channel_info(4).distinct >= 3);
+    CHECK(hid_channel_info(4).min_seen <= 1000);
+    CHECK(hid_channel_info(4).max_seen >= 2000);
+
+    us[4] = 2000; feed_report(us, 0);
+    CHECK(hid_channel_info(4).pressed);
+    us[4] = 1500; feed_report(us, 0);
+    CHECK(!hid_channel_info(4).pressed);   // центр — не нажат
+    us[4] = 1000; feed_report(us, 0);
+    CHECK(hid_channel_info(4).pressed);    // оба края активны
+}
+
+// A4-19: 2-позиционный тумблер против momentary в обеих полярностях.
+// У momentary при нажатии значение может быть и 1000, и 2000.
+static void test_channel_switch2_momentary() {
+    hid_channels_reset();
+    i16 us[8] = {1500, 1500, 1000, 1500, 1500, 1500, 1500, 1500};
+    for (u32 n = 0; n < 128; ++n) {
+        us[5] = (n < 64) ? 1000 : 2000;   // CH6: 2-поз., поровну в концах
+        us[6] = (n < 120) ? 2000 : 1000;  // CH7: momentary, покой 2000
+        us[7] = (n < 120) ? 1000 : 2000;  // CH8: momentary, покой 1000
+        feed_report(us, 0);
+    }
+    CHECK(hid_channel_info(5).type == HID_CH_SWITCH_2);
+    CHECK(hid_channel_info(6).type == HID_CH_MOMENTARY);
+    CHECK(hid_channel_info(7).type == HID_CH_MOMENTARY);
+    CHECK(hid_channel_info(6).pressed);   // сейчас 1000, покой 2000
+    CHECK(hid_channel_info(7).pressed);   // сейчас 2000, покой 1000
+    CHECK(hid_channel_info(5).pressed);   // 2-поз.: верх = on
+
+    us[6] = 2000;   // отпустили
+    us[7] = 1000;
+    feed_report(us, 0);
+    CHECK(!hid_channel_info(6).pressed);
+    CHECK(!hid_channel_info(7).pressed);
+}
+
+// A4-19: шум вокруг концов тумблера не делает его пропорциональным каналом.
+static void test_channel_noise_not_axis() {
+    hid_channels_reset();
+    i16 us[8] = {1500, 1500, 1000, 1500, 1500, 1500, 1500, 1500};
+    for (u32 n = 0; n < 160; ++n) {
+        us[5] = static_cast<i16>((((n / 2) & 1u) ? 2000 : 1000) +
+                                 ((n & 1u) ? 15 : -15));
+        feed_report(us, 0);
+    }
+    const HidChType t = hid_channel_info(5).type;
+    CHECK(t == HID_CH_SWITCH_2 || t == HID_CH_MOMENTARY);
+    CHECK(t != HID_CH_PROPORTIONAL);
+
+    // Плавный ход стика по диапазону — наоборот, ось.
+    hid_channels_reset();
+    for (u32 n = 0; n < 128; ++n) {
+        us[0] = static_cast<i16>(1000 + static_cast<i16>(n) * 8);
+        feed_report(us, 0);
+    }
+    CHECK(hid_channel_info(0).type == HID_CH_PROPORTIONAL);
+}
+
+// A4-19: reset чистит историю; индексы за границей безопасны.
+static void test_channels_reset_bounds() {
+    i16 us[8] = {1000, 1500, 1500, 1500, 1500, 1500, 1500, 1500};
+    feed_report(us, 0x0001);
+    hid_channels_reset();
+    CHECK(hid_channel_count() == 16);
+    for (u32 i = 0; i < 16; ++i) {
+        const HidChannelInfo& c = hid_channel_info(i);
+        CHECK(c.value == 0);
+        CHECK(c.min_seen == 0 && c.max_seen == 0);
+        CHECK(c.distinct == 0);
+        CHECK(c.type == HID_CH_UNKNOWN);
+        CHECK(!c.pressed);
+    }
+    CHECK(hid_channel_info(16).type == HID_CH_UNKNOWN);
+    CHECK(hid_channel_info(100000).value == 0);
+}
+
 int main() {
     test_crsf_parse();
     test_spsc_order_loss();
@@ -453,6 +616,12 @@ int main() {
     test_hotplug_scan_interval();
     test_hotplug_device_replaced();
     test_hotplug_no_leaks();
+    test_crsf_parse_edgetx_classic();
+    test_channel_map_16();
+    test_channel_switch3();
+    test_channel_switch2_momentary();
+    test_channel_noise_not_axis();
+    test_channels_reset_bounds();
     if (failures) {
         std::printf("test_hid: FAILED (%d)\n", failures);
         return 1;
