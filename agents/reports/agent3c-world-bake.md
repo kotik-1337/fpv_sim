@@ -328,3 +328,4 @@ route_item  = "start" "(" num "," num "," num ")" "heading" num
   архетипными раскладками (A3-46/A3-50).
 - Точечные `height/size/angle/anchor` ворот не применяются: позиция и
   ориентация ворот принадлежат слою [1], точку входа задаёт `at`.
+- PR: https://github.com/kotik-1337/fpv_sim/pull/70
