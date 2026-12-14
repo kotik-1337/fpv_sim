@@ -54,9 +54,12 @@ public:
             cur_[i] = static_cast<i16>(static_cast<f32>(cur_[i]) + mv);
             out.ch[i] = cur_[i];
         }
-        for (u32 i = 4; i < 8; ++i) out.ch[i] = 1500;
+        for (u32 i = 4; i < 16; ++i) out.ch[i] = 1500;
         out.t_us = timer_now_us();
         out.buttons = 0;
+        // A4-21: эмулятор уже отдаёт логический AETR-порядок (не отчёт пульта).
+        out.axis_count = 8;
+        out.layout = HID_LAYOUT_UNKNOWN;
         out.seq = ++seq_;
         return true;
     }

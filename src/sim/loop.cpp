@@ -48,6 +48,7 @@ bool g_hud_visible = true;
 bool g_armed = false;
 bool g_quit = false;   // A5-14: выход по пункту QUIT меню
 bool g_prev_f1 = false;
+bool g_prev_f3 = false;
 bool g_prev_space = false;
 bool g_prev_f4 = false;
 bool g_prev_esc = false;
@@ -109,30 +110,44 @@ u64 g_last = 0, g_hud_start = 0, g_bench_start = 0;
 u32 g_frames = 0, g_ticks = 0;
 u64 g_bench_frames = 0, g_bench_ticks = 0;
 
+// A4-21: логический вид семпла (axis mapping) для UI/HUD/калибровки и FC.
+// Эмулятор и SDL gamepad уже отдают логический AETR-порядок (layout UNKNOWN) —
+// их не переставляем; отчёты пульта (classic/advanced) и replay с layout
+// проходят через hid_axis_map().
+StickSample logical_sample(const StickSample& s) {
+    if (s.layout != HID_LAYOUT_CLASSIC && s.layout != HID_LAYOUT_ADVANCED) return s;
+    StickSample out;
+    hid_axis_map_apply(hid_axis_map(), s, out);
+    return out;
+}
+
 FCInput make_fc_input(const BodyState& s, u32 tick) {
     FCInput in{};
     for (u32 a = 0; a < 3; ++a) {
         in.gyro[a] = (a == 0) ? s.w.x : ((a == 1) ? s.w.y : s.w.z);
     }
     // CRSF/EdgeTX classic: CH1=Roll, CH2=Pitch, CH3=Throttle, CH4=Yaw (Mode 2).
+    // A4-21: порядок каналов не фиксирован AETR: axis mapping переставляет
+    // каналы отчёта в логические оси до калибровки (A7-12-F04).
     // A2-15: к реальному пульту применяется сохранённая калибровка; без неё
     // пульт не управляет (гейт; экран калибровки — A5-25). Клавиатурный
     // эмулятор уже отдаёт нормированные 1000..2000 — его не калибруем.
+    const StickSample logical = logical_sample(g_sample);
     const DroneProfile& prof = drone_profile_current();
     if (g_radio_connected && !prof.radio_cal_valid && !g_replay_playing) {
         in.rc[0] = in.rc[1] = in.rc[2] = in.rc[3] = 0.0f;   // нейтраль до калибровки
     } else if ((g_radio_connected || g_replay_playing) && prof.radio_cal_valid) {
         f32 rc[CAL_AXES];
-        cal_apply(prof.radio_cal, g_sample, rc);
+        cal_apply(prof.radio_cal, logical, rc);
         in.rc[0] = rc[CAL_THROTTLE];
         in.rc[1] = rc[CAL_ROLL];
         in.rc[2] = rc[CAL_PITCH];
         in.rc[3] = rc[CAL_YAW];
     } else {
-        in.rc[0] = static_cast<f32>(g_sample.ch[2] - 1000) / 1000.0f;  // throttle
-        in.rc[1] = static_cast<f32>(g_sample.ch[0] - 1500) / 500.0f;  // roll
-        in.rc[2] = static_cast<f32>(g_sample.ch[1] - 1500) / 500.0f;  // pitch
-        in.rc[3] = static_cast<f32>(g_sample.ch[3] - 1500) / 500.0f;  // yaw
+        in.rc[0] = static_cast<f32>(logical.ch[2] - 1000) / 1000.0f;  // throttle
+        in.rc[1] = static_cast<f32>(logical.ch[0] - 1500) / 500.0f;  // roll
+        in.rc[2] = static_cast<f32>(logical.ch[1] - 1500) / 500.0f;  // pitch
+        in.rc[3] = static_cast<f32>(logical.ch[3] - 1500) / 500.0f;  // yaw
     }
     in.vbat = s.vbat;
     for (u32 i = 0; i < 4; ++i) in.rpm[i] = s.motor[i].rpm();
@@ -168,9 +183,10 @@ void replay_report_hash() {
 // Нейтраль Mode 2 до первого отчёта источника: центр стиков, газ в нуле.
 void sample_neutral(StickSample& s) {
     s = StickSample{};
-    s.ch[0] = s.ch[1] = s.ch[3] = 1500;
+    for (u32 i = 0; i < 16; ++i) s.ch[i] = 1500;
     s.ch[2] = 1000;
-    for (u32 i = 4; i < 8; ++i) s.ch[i] = 1500;
+    s.axis_count = 8;
+    s.layout = HID_LAYOUT_UNKNOWN;
 }
 
 // A4-15: fallback-цепочка (SDL Gamepad → клавиатурный эмулятор) остаётся во
@@ -420,6 +436,9 @@ static void sim_frame() {
         if (keys && keys[SDL_SCANCODE_F1] && !g_prev_f1)
             g_hud_visible = !g_hud_visible;
         g_prev_f1 = keys ? (keys[SDL_SCANCODE_F1] != 0) : false;
+        // A4-21: F3 печатает дамп каналов (layout, оси, кнопки, axis map).
+        if (keys && keys[SDL_SCANCODE_F3] && !g_prev_f3) hid_dump_channels();
+        g_prev_f3 = keys ? (keys[SDL_SCANCODE_F3] != 0) : false;
 
         // A5-14: Esc/Tab открывают меню; Esc в меню закрывает экран (ui_begin).
         // Стрелки/Enter при открытом UI уходят в навигацию, а не в камеру.
@@ -475,13 +494,16 @@ static void sim_frame() {
 
     // A5-14: UI рисуется между ui_begin/ui_end, HUD затем переносит draw list
     // в свою текстуру (hud.cpp) — без дополнительных draw call'ов.
+    // A4-21: UI/HUD/калибровка видят логический порядок осей (axis mapping),
+    // чтобы мастер захватывал стики уже в порядке Roll/Pitch/Throttle/Yaw.
+    const StickSample ui_sample = logical_sample(g_sample);
     ui_begin(ui_in, HUD_CANVAS_W, HUD_CANVAS_H);
     if (ui_has_screen()) {
         FCConfig cfg{};
         fc_get_config(&cfg);
         UiContext uctx{};
         uctx.fc = &cfg;
-        uctx.stick = &g_sample;
+        uctx.stick = &ui_sample;
         uctx.radio_name = g_hid ? g_hid->name() : nullptr;
         uctx.radio_connected = g_radio_connected;
         uctx.armed = g_armed;
@@ -559,7 +581,7 @@ static void sim_frame() {
     glViewport(0, 0, static_cast<int>(win_w), static_cast<int>(win_h));
     gfx_post_draw(g_post_vbo, g_scene_tex[cur], g_scene_tex[prev],
                   MB_KEEP, g_prev_speed, mat4_identity());
-    if (g_hud_visible || ui_has_screen()) hud_draw(phys_state(), g_sample, g_armed);
+    if (g_hud_visible || ui_has_screen()) hud_draw(phys_state(), ui_sample, g_armed);
     ++g_frame_idx;
     platform_window_swap();
 

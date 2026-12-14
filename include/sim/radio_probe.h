@@ -76,7 +76,7 @@ struct ProbeStepData {
     i8  ch_dir[RADIO_PROBE_CHANNELS];  // +1/-1: первое отклонение от first, 0 = нет
     u32 ch_distinct[RADIO_PROBE_CHANNELS];
     u8  ch_seen[RADIO_PROBE_CHANNELS][PROBE_SEEN_BYTES];
-    u16 btn_first, btn_last, btn_min, btn_max, btn_or, btn_diff;
+    u32 btn_first, btn_last, btn_min, btn_max, btn_or, btn_diff;
     u32 btn_changes;
     // Сырые отчёты: фактическая длина, первый/последний отчёт и
     // по-байтовые min/max (по ним видно, какие позиции меняются на шаге).
@@ -137,7 +137,7 @@ struct ProbeAnalysis {
     ProbeSwitchResult switches[PROBE_SWITCH_MAX];
     u32 switch_count;
     bool has_button;
-    u16 button_mask;          // биты, которые менялись
+    u32 button_mask;          // биты, которые менялись (StickSample v2: до 32)
     bool button_pressed_high;  // нажатие = бит в 1 (иначе в 0)
     int deadband_us;          // рекомендация по шуму шага «покой»
     char warnings[PROBE_WARN_MAX][160];

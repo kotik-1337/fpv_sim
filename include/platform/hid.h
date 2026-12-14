@@ -3,11 +3,33 @@
 
 namespace fs {
 
+// ── A4-21: StickSample v2 ─────────────────────────────────────────────
+//
+// Раскладка входного отчёта пульта. Classic и Advanced различаются и
+// порядком полей, и числом осей, поэтому layout хранится в семпле:
+//   CLASSIC  — EdgeTX USB Joystick «Classic»: 3 байта кнопок, затем 8 × u16;
+//   ADVANCED — EdgeTX «Advanced»: N × u16 осей, затем кнопки (до 4 байт),
+//              батарея и (опционально) D-pad.
+enum HidLayout : u8 {
+    HID_LAYOUT_UNKNOWN  = 0,   // не определена (эмулятор, SDL gamepad, replay v1)
+    HID_LAYOUT_CLASSIC  = 1,
+    HID_LAYOUT_ADVANCED = 2
+};
+
+// A4-21: StickSample v2 (major change, согласован оркестратором).
+// Было: u64 t_us; i16 ch[8]; u16 buttons; u8 seq.
+// Стало: ch[16] (Advanced отдаёт до 16 осей), buttons u32 (EdgeTX classic
+// шлёт 24 бита, advanced до 32), axis_count/layout описывают отчёт.
+// Структура остаётся POD: очередь ввода и replay копируют её побайтно.
+// sizeof = 48 (u64 + 32 + u32 + 3 × u8 + выравнивание).
 struct StickSample {
-    u64  t_us;                 // монотонная метка времени
-    i16  ch[8];                // Raw каналы 1000..2000 (как EdgeTX)
-    u16  buttons;
-    u8   seq;
+    u64 t_us;        // монотонная метка времени, мкс
+    i16 ch[16];      // каналы 1000..2000; индекс = позиция в отчёте.
+                     // Неиспользованные слоты = 1500 (нейтраль).
+    u32 buttons;     // кнопки EdgeTX: bit0 = CH9, bit1 = CH10, ... (см. ниже)
+    u8  axis_count;  // сколько осей реально в отчёте (classic: 8, advanced: N)
+    u8  layout;      // HidLayout
+    u8  seq;         // порядковый номер отчёта (диагностика потерь)
 };
 
 class IHid {
@@ -24,28 +46,74 @@ IHid* hid_create_web();          // TASK-14: WebHID
 IHid* hid_create_fallback();     // SDL Gamepad
 IHid* hid_create_emulator();     // TASK-08a: клавиатура
 
-// A4-09/A4-19: разбор input report пульта (ТЗ §6.11). Экспортируется для тестов,
-// реальное устройство не требуется. Оси EdgeTX 11-битные: 0..2048, центр 1024
-// (channelOutputs + 1024) → 1000..2000, центр 1500 (A7-12-F01). Поддерживаются
-// две раскладки, различаемые по фактической длине отчёта:
-//   1) len == 19 — реальный EdgeTX «Classic Joystick» (radio/src/usb_joystick.cpp):
-//      [0..2] 24 кнопки (bit0 = CH9, ...), [3..18] 8 × u16 LE осей CH1..CH8
-//      в порядке X, Y, Z, Rx, Ry, Rz, Slider, Dial.
-//   2) иначе (len >= 18) — advanced/раскладка ТЗ §6.11:
-//      [0..15]  8 × u16 LE — оси CH1..CH8 (те же 11 бит, центр 1024)
-//      [16..17] u16 LE — кнопки
-//      [18..63] зарезервировано
-// Инверсия 2048 - value в базовом пути не применяется: это опция Inversion
-// EdgeTX, а не преобразование в мкс; реверс делает калибровка (reverse_mask).
-// StickSample хранит 8 каналов и u16 кнопок: StickSample v2 (16 осей, 24 кнопки,
-// layout) вынесен в отдельное предложение (A4-19 отчёт / A7-12-F03).
-// Порядок каналов CRSF/EdgeTX classic: CH1=Roll, CH2=Pitch, CH3=Throttle, CH4=Yaw.
-bool hid_parse_crsf_report(const u8* data, u32 len, u64 t_us, u8 seq, StickSample& out);
+// ── A4-21: разбор input report пульта ──────────────────────────────────
+//
+// Оси EdgeTX 11-битные: 0..2048, центр 1024 (channelOutputs + 1024) →
+// 1000..2000, центр 1500 (A7-12-F01). Инверсия 2048 - value в базовом пути
+// не применяется: это опция Inversion EdgeTX, реверс делает калибровка.
+//
+// Кнопки: EdgeTX отдаёт их отдельным битовым полем, а не осями.
+// Classic: 24 бита (CH9..CH32), advanced: до 32 бит. Mapping логических
+// CH9..CH16 = младшие 8 бит buttons (CH9 = bit0, CH10 = bit1, ... CH16 = bit7),
+// дальше CH17..CH32 = bit8..bit23 (и bit24..31 в advanced). Это ровно порядок
+// EdgeTX: канал N+8 → кнопка N (usb_joystick.cpp: channelOutputs[i+8] > 0).
+
+// Описание отчёта из HID report descriptor (Windows HidP_*, WebHID
+// collections, Linux HIDIOCGRDESC). prefix_bytes: Windows/Linux read()
+// отдаёт report ID первым байтом, если он есть в дескрипторе; WebHID
+// передаёт reportId отдельно от data.
+struct HidReportDesc {
+    u8 layout;        // HidLayout
+    u8 axis_count;    // число u16-осей (classic: 8)
+    u8 button_bytes;  // ширина поля кнопок (classic: 3, advanced: 1..4)
+    u8 prefix_bytes;  // байт перед полезными данными (report ID)
+};
+
+HidReportDesc hid_report_desc_default();   // { UNKNOWN, 0, 0, 0 } = AUTO
+void hid_set_report_desc(const HidReportDesc& desc);
+const HidReportDesc& hid_report_desc();
+
+// A4-21: разбор сырого HID report descriptor (Windows
+// IOCTL_HID_GET_REPORT_DESCRIPTOR, Linux HIDIOCGRDESC, тесты/WebHID collections).
+// Определяет порядок полей (кнопки первыми = classic, оси первыми = advanced),
+// число u16-осей, ширину поля кнопок и наличие report ID (prefix_bytes).
+// false = дескриптор без input-осей/битый.
+bool hid_parse_report_descriptor(const u8* desc, u32 len, HidReportDesc& out);
+
+// Разбор по дескриптору (descriptor-driven) и AUTO по длине отчёта.
+// AUTO: len == 19 → classic (3 байта кнопок + 8 осей); len >= 18 →
+// advanced-раскладка ТЗ §6.11 (8 осей, кнопки по смещению 16).
+// false = nullptr/короткий отчёт; out не меняется.
+bool hid_parse_report(const u8* data, u32 len, const HidReportDesc& desc,
+                      u64 t_us, u8 seq, StickSample& out);
+bool hid_parse_crsf_report(const u8* data, u32 len, u64 t_us, u8 seq,
+                          StickSample& out);
+
+// ── A4-21: mapping «логическая ось → канал отчёта» ─────────────────────
+//
+// Порядок каналов задаёт модель EdgeTX (AETR/TAER/RETA...) или Advanced-
+// настройка осей; жёстко предполагать AETR нельзя (A7-12-F04). source_ch[a] =
+// индекс StickSample.ch для логической оси a:
+//   0 = Roll, 1 = Pitch, 2 = Throttle, 3 = Yaw (индексы CAL_ROLL..CAL_YAW).
+// Mapping применяется до калибровки (cal_apply) и до отрисовки UI, чтобы
+// мастер захватывал оси уже в логическом порядке. Хранит mapping профиль
+// (A5c: source_ch[CAL_AXES] в StickCalibration, CAL_VERSION=2).
+constexpr u32 HID_AXIS_SLOTS = 4;
+
+struct HidAxisMap {
+    u8 source_ch[HID_AXIS_SLOTS];
+};
+
+HidAxisMap hid_axis_map_default();          // {0,1,2,3} = AETR Mode 2
+bool hid_axis_map_valid(const HidAxisMap& m);   // индексы < 16, без дублей
+// out.ch[a] = in.ch[m.source_ch[a]] для a < 4, остальные каналы копируются.
+// Невалидный mapping → out = in, false.
+bool hid_axis_map_apply(const HidAxisMap& m, const StickSample& in,
+                        StickSample& out);
+void hid_set_axis_map(const HidAxisMap& m);  // невалидный игнорируется
+const HidAxisMap& hid_axis_map();
 
 // ── A4-20: диагностика сырых отчётов для --radio-probe ────────────────
-// Ресерч A7-12 подозревает неверный layout (3 байта кнопок + 8×u16 осей,
-// центр 11-битных осей 1024 вместо 2048). Проба пишет в лог реальные байты,
-// поэтому бэкенды отдают сырой отчёт через этот перехват до разбора.
 // Sink не меняет поведение ввода: в игре он не задан.
 using HidRawSink = void (*)(const u8* data, u32 len, void* user);
 
@@ -60,14 +128,22 @@ void hid_emit_raw_report(const u8* data, u32 len);
 u32 hid_input_report_length();
 void hid_set_input_report_length(u32 len);
 
+// ── A4-21: диагностический дамп ────────────────────────────────────────
+// Печатает в stderr последний разобранный отчёт (layout/axes/buttons/raw ch)
+// и таблицу 16 логических каналов (значение/тип/нажатие) вместе с текущим
+// axis mapping. По нему видно, какой канал отчёта приходит от левого стика.
+// В игре вызывается клавишей F3 (edge), также доступен пробе/тестам.
+void hid_dump_channels();
+
 // ── A4-19: классификация каналов по истории значений ──────────────────
 //
-// Каждый успешный hid_parse_crsf_report обновляет окно истории каналов:
-// CH1..CH8 — оси отчёта, CH9..CH16 — кнопки (EdgeTX: button 0 → CH9, ...,
-// button 7 → CH16). Назначение: UI/калибровка отличает стики от тумблеров
-// и кнопок, чтобы тумблеры не попадали в оси стиков.
+// Каждый успешный разбор отчёта обновляет окно истории каналов:
+// слоты 0..axis_count-1 — оси отчёта, слоты 8..15 (когда осей меньше) —
+// кнопки (EdgeTX: button 0 → CH9, ..., button 7 → CH16). Назначение:
+// UI/калибровка отличает стики от тумблеров и кнопок, чтобы тумблеры не
+// попадали в оси стиков.
 
-constexpr u32 HID_CHANNELS = 16;   // отслеживается: 8 осей + 8 кнопок
+constexpr u32 HID_CHANNELS = 16;   // отслеживается: до 16 осей/кнопок
 
 enum HidChType {
     HID_CH_UNKNOWN = 0,   // ещё не двигался / мало истории

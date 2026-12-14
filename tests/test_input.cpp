@@ -82,6 +82,9 @@ void test_poll_mapping() {
             for (u32 ch = 0; ch < 8; ++ch)
                 all_ok = all_ok && s.ch[ch] >= 1000 && s.ch[ch] <= 2000;
             all_ok = all_ok && s.ch[4] == 1500 && s.ch[7] == 1500;
+            // A4-21: эмулятор заполняет v2-поля и не оставляет мусора в ch[8..15].
+            all_ok = all_ok && s.axis_count == 8 && s.layout == HID_LAYOUT_UNKNOWN;
+            for (u32 ch = 8; ch < 16; ++ch) all_ok = all_ok && s.ch[ch] == 1500;
             frozen_ok = frozen_ok && s.ch[c.frozen] == neutral(static_cast<u32>(c.frozen));
             if (c.moving >= 0) {
                 const int d = s.ch[c.moving] - neutral(static_cast<u32>(c.moving));

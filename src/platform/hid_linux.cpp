@@ -105,6 +105,16 @@ int open_index(u8 index) {
     const int fd = ::open(g_entries[index].path, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
     if (fd < 0) return -1;
     (void)ioctl(fd, EVIOCGRAB, 1);
+    // A4-21: раскладка отчёта из HID report descriptor (HIDIOCGRDESC):
+    // classic = кнопки первыми, advanced = N осей и кнопки по смещению N*2.
+    hidraw_report_descriptor rdesc;
+    std::memset(&rdesc, 0, sizeof(rdesc));
+    rdesc.size = sizeof(rdesc.value);
+    if (ioctl(fd, HIDIOCGRDESC, &rdesc) >= 0) {
+        HidReportDesc desc;
+        if (hid_parse_report_descriptor(rdesc.value, rdesc.size, desc))
+            hid_set_report_desc(desc);
+    }
     std::fprintf(stderr, "[hid] linux %s (%04x:%04x)\n", g_entries[index].path,
                  static_cast<unsigned>(g_entries[index].info.vid),
                  static_cast<unsigned>(g_entries[index].info.pid));

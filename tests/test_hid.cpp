@@ -7,6 +7,9 @@
 
 using namespace fs;
 
+// A4-21: ABI v2 документирован: u64 + 16 × i16 + u32 + 3 × u8 + padding = 48.
+static_assert(sizeof(StickSample) == 48, "StickSample v2 ABI: 48 bytes");
+
 static int failures = 0;
 #define CHECK(cond) do { if (!(cond)) { \
     std::printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond); ++failures; } } while (0)
@@ -599,6 +602,188 @@ static void test_channels_reset_bounds() {
     CHECK(hid_channel_info(100000).value == 0);
 }
 
+// ── A4-21: StickSample v2, раскладки, axis mapping ────────────────────
+
+// Classic 19 байт: 24 кнопки (3 байта) больше не обрезаются до u16, а
+// логические CH9..CH16 = младшие 8 бит кнопок.
+static void test_v2_classic_buttons24() {
+    hid_channels_reset();
+    u8 rep[19];
+    std::memset(rep, 0, sizeof(rep));
+    rep[0] = 0x01;   // кнопка 0 → CH9
+    rep[1] = 0x02;   // кнопка 8 → CH17
+    rep[2] = 0x80;   // кнопка 23 → CH32
+    for (u32 i = 0; i < 8; ++i) put_u16(rep + 3 + i * 2, 1024);
+
+    StickSample s{};
+    CHECK(hid_parse_crsf_report(rep, 19, 11, 12, s));
+    CHECK(s.buttons == 0x800201u);    // третий байт сохранён
+    CHECK(s.axis_count == 8);
+    CHECK(s.layout == HID_LAYOUT_CLASSIC);
+    CHECK(s.t_us == 11 && s.seq == 12);
+    for (u32 i = 0; i < 16; ++i) CHECK(s.ch[i] == 1500);   // центр 1024
+    // CH9 = bit0 = 1, CH10 = bit1 = 0.
+    CHECK(hid_channel_info(8).value == 2000);
+    CHECK(hid_channel_info(9).value == 1000);
+    CHECK(hid_channel_info(15).value == 1000);
+    // Дамп (F3 в игре) не падает на заполненной истории: smoke.
+    hid_dump_channels();
+}
+
+// Advanced N=4 с report ID-префиксом: оси по N*2, кнопки сразу после них.
+static void test_v2_advanced_n_prefix() {
+    u8 rep[16];
+    std::memset(rep, 0, sizeof(rep));
+    rep[0] = 0x01;   // report ID: Windows/Linux отдают его первым байтом
+    const u16 raw[4] = {0, 1024, 2048, 1536};
+    for (u32 i = 0; i < 4; ++i) put_u16(rep + 1 + i * 2, raw[i]);
+    rep[9] = 0x0A; rep[10] = 0x00;
+    HidReportDesc desc = {HID_LAYOUT_ADVANCED, 4, 2, 1};
+    StickSample s{};
+    CHECK(hid_parse_report(rep, 11, desc, 7, 8, s));
+    CHECK(s.ch[0] == 1000 && s.ch[1] == 1500);
+    CHECK(s.ch[2] == 2000 && s.ch[3] == 1750);
+    CHECK(s.ch[4] == 1500 && s.ch[15] == 1500);
+    CHECK(s.buttons == 0x000A);
+    CHECK(s.axis_count == 4 && s.layout == HID_LAYOUT_ADVANCED);
+    CHECK(s.t_us == 7 && s.seq == 8);
+
+    // Короткий отчёт под этот дескриптор отвергается, out не меняется.
+    StickSample keep{};
+    keep.ch[0] = 1234;
+    CHECK(!hid_parse_report(rep, 8, desc, 0, 0, keep));   // префикс + 7 байт < 4 осей
+    CHECK(keep.ch[0] == 1234);
+}
+
+// Classic с report ID-префиксом: 20 байт = ID + 19 байт classic.
+static void test_v2_classic_prefix() {
+    u8 rep[20];
+    std::memset(rep, 0, sizeof(rep));
+    rep[0] = 0x02;        // report ID
+    rep[1] = 0x05;        // кнопки CH9/CH11
+    put_u16(rep + 4, 1024);   // X после префикса: 1 + 3
+    put_u16(rep + 6, 2048);   // Y
+    HidReportDesc desc = {HID_LAYOUT_CLASSIC, 8, 3, 1};
+    StickSample s{};
+    CHECK(hid_parse_report(rep, 20, desc, 0, 0, s));
+    CHECK(s.buttons == 0x000005u);
+    CHECK(s.ch[0] == 1500);
+    CHECK(s.ch[1] == 2000);
+    CHECK(s.layout == HID_LAYOUT_CLASSIC && s.axis_count == 8);
+}
+
+// A4-21: полный путь осей classic-отчёта. Правый стик (X,Y) → ch[0]/ch[1],
+// левый (Z,Rx) → ch[2]/ch[3]: до mapping левый стик в отчёте есть, значит
+// «не виден» он не из-за разбора.
+static void test_v2_sticks_path() {
+    u8 rep[19];
+    std::memset(rep, 0, sizeof(rep));
+    put_u16(rep + 3 + 0 * 2, 0);      // X  — правый H
+    put_u16(rep + 3 + 1 * 2, 2048);   // Y  — правый V
+    put_u16(rep + 3 + 2 * 2, 1024);   // Z  — левый V (газ)
+    put_u16(rep + 3 + 3 * 2, 1536);   // Rx — левый H (yaw)
+    for (u32 i = 4; i < 8; ++i) put_u16(rep + 3 + i * 2, 1024);
+
+    StickSample s{};
+    CHECK(hid_parse_crsf_report(rep, 19, 0, 0, s));
+    CHECK(s.ch[0] == 1000);   // правый H
+    CHECK(s.ch[1] == 2000);   // правый V
+    CHECK(s.ch[2] == 1500);   // левый V
+    CHECK(s.ch[3] == 1750);   // левый H
+
+    // TAER: CH1=Throttle, CH2=Aileron, CH3=Elevator, CH4=Rudder.
+    // Mapping сохраняет все четыре оси, включая левый стик.
+    HidAxisMap taer = {{1, 2, 0, 3}};
+    StickSample out{};
+    CHECK(hid_axis_map_apply(taer, s, out));
+    CHECK(out.ch[2] == s.ch[0]);   // throttle ← CH1
+    CHECK(out.ch[3] == s.ch[3]);   // yaw      ← CH4
+    CHECK(out.ch[0] == s.ch[1]);   // roll     ← CH2
+    CHECK(out.ch[1] == s.ch[2]);   // pitch    ← CH3
+}
+
+// A4-21: axis mapping валидируется и не портит семпл при ошибке.
+static void test_v2_axis_map() {
+    const HidAxisMap def = hid_axis_map_default();
+    CHECK(def.source_ch[0] == 0 && def.source_ch[1] == 1 &&
+          def.source_ch[2] == 2 && def.source_ch[3] == 3);
+    CHECK(hid_axis_map_valid(def));
+
+    StickSample in{};
+    for (u32 i = 0; i < 16; ++i) in.ch[i] = static_cast<i16>(1100 + i * 10);
+    in.buttons = 0x123456; in.layout = HID_LAYOUT_CLASSIC; in.axis_count = 8;
+    StickSample out{};
+    CHECK(hid_axis_map_apply(def, in, out));
+    for (u32 i = 0; i < 16; ++i) CHECK(out.ch[i] == in.ch[i]);
+
+    const HidAxisMap bad = {{0, 0, 2, 3}};   // дубль канала
+    CHECK(!hid_axis_map_valid(bad));
+    CHECK(!hid_axis_map_apply(bad, in, out));
+    CHECK(out.ch[1] == in.ch[1]);            // невалидный → тождественно
+    const HidAxisMap bad2 = {{0, 1, 2, 16}}; // индекс за границей
+    CHECK(!hid_axis_map_valid(bad2));
+
+    hid_set_axis_map(HidAxisMap{{1, 2, 0, 3}});
+    CHECK(hid_axis_map().source_ch[0] == 1);
+    hid_set_axis_map(bad);                  // невалидный игнорируется
+    CHECK(hid_axis_map().source_ch[0] == 1);
+    hid_set_axis_map(def);
+}
+
+// A4-21: HID report descriptor → раскладка. Classic EdgeTX: кнопки (24)
+// объявлены до 8 осей; advanced: N осей до кнопок; Report ID → префикс.
+static void test_v2_descriptor() {
+    // Реальный HID_JOYSTICK_ClassicReportDesc EdgeTX (usb_joystick.cpp).
+    static const u8 classic[] = {
+        0x05,0x01, 0x09,0x05, 0xa1,0x01, 0xa1,0x00,
+        0x05,0x09, 0x19,0x01, 0x29,0x18, 0x15,0x00, 0x25,0x01,
+        0x95,0x18, 0x75,0x01, 0x81,0x02,
+        0x05,0x01, 0x09,0x30, 0x09,0x31, 0x09,0x32, 0x09,0x33,
+        0x09,0x34, 0x09,0x35, 0x09,0x36, 0x09,0x37,
+        0x16,0x00,0x00, 0x26,0xFF,0x07, 0x75,0x10, 0x95,0x08, 0x81,0x02,
+        0xc0, 0xc0
+    };
+    HidReportDesc d{};
+    CHECK(hid_parse_report_descriptor(classic, sizeof(classic), d));
+    CHECK(d.layout == HID_LAYOUT_CLASSIC);
+    CHECK(d.axis_count == 8);
+    CHECK(d.button_bytes == 3);
+    CHECK(d.prefix_bytes == 0);
+
+    // Advanced в духе EdgeTX: 4 оси, затем 16 кнопок + padding + батарея.
+    static const u8 advanced[] = {
+        0x05,0x01, 0x09,0x04, 0xa1,0x01, 0x09,0x01, 0xa1,0x00,
+        0x05,0x01, 0x09,0x30, 0x09,0x31, 0x09,0x32, 0x09,0x33,
+        0x15,0x00, 0x26,0x00,0x08, 0x75,0x10, 0x95,0x04, 0x81,0x02,
+        0x05,0x09, 0x19,0x01, 0x29,0x10, 0x15,0x00, 0x25,0x01,
+        0x75,0x01, 0x95,0x10, 0x81,0x02,
+        0x75,0x01, 0x95,0x10, 0x81,0x03,
+        0x05,0x06, 0x09,0x20, 0x15,0x00, 0x25,0x64,
+        0x75,0x08, 0x95,0x01, 0x81,0x02,
+        0xc0, 0xc0
+    };
+    CHECK(hid_parse_report_descriptor(advanced, sizeof(advanced), d));
+    CHECK(d.layout == HID_LAYOUT_ADVANCED);
+    CHECK(d.axis_count == 4);
+    CHECK(d.button_bytes == 2);
+    CHECK(d.prefix_bytes == 0);
+
+    // Тот же advanced с Report ID: префикс на Windows/Linux.
+    u8 with_id[sizeof(advanced) + 2];
+    std::memcpy(with_id, advanced, 8);
+    with_id[8] = 0x85; with_id[9] = 0x01;
+    std::memcpy(with_id + 10, advanced + 8, sizeof(advanced) - 8);
+    CHECK(hid_parse_report_descriptor(with_id, sizeof(with_id), d));
+    CHECK(d.prefix_bytes == 1);
+    CHECK(d.layout == HID_LAYOUT_ADVANCED);
+    CHECK(d.axis_count == 4);
+
+    // Мусор/пусто → отказ.
+    CHECK(!hid_parse_report_descriptor(nullptr, 10, d));
+    const u8 junk[] = {0x05, 0x01, 0xc0};
+    CHECK(!hid_parse_report_descriptor(junk, sizeof(junk), d));
+}
+
 int main() {
     test_crsf_parse();
     test_spsc_order_loss();
@@ -622,6 +807,12 @@ int main() {
     test_channel_switch2_momentary();
     test_channel_noise_not_axis();
     test_channels_reset_bounds();
+    test_v2_classic_buttons24();
+    test_v2_advanced_n_prefix();
+    test_v2_classic_prefix();
+    test_v2_sticks_path();
+    test_v2_axis_map();
+    test_v2_descriptor();
     if (failures) {
         std::printf("test_hid: FAILED (%d)\n", failures);
         return 1;

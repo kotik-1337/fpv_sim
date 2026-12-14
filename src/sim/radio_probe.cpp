@@ -379,7 +379,7 @@ void probe_step_feed(ProbeStepData& s, const StickSample& sample) {
         if (sample.buttons < s.btn_min) s.btn_min = sample.buttons;
         if (sample.buttons > s.btn_max) s.btn_max = sample.buttons;
         s.btn_or |= sample.buttons;
-        s.btn_diff |= static_cast<u16>(sample.buttons ^ s.btn_last);
+        s.btn_diff |= sample.buttons ^ s.btn_last;
         if (sample.buttons != s.btn_last) ++s.btn_changes;
         s.btn_last = sample.buttons;
     }
@@ -818,6 +818,17 @@ void probe_write_log(std::FILE* f, const ProbeLogMeta& meta,
         std::fprintf(f, "\n");
     } else {
         std::fprintf(f, ", actual unknown (источник не отдаёт сырые отчёты)\n");
+    }
+    // A4-21: раскладка из HID report descriptor (если бэкенд её определил).
+    const HidReportDesc& rd = hid_report_desc();
+    if (rd.layout == HID_LAYOUT_UNKNOWN) {
+        std::fprintf(f, "descriptor: unavailable (layout by report length)\n");
+    } else {
+        std::fprintf(f, "descriptor: layout=%s axes=%u buttons=%uB prefix=%u\n",
+                     rd.layout == HID_LAYOUT_CLASSIC ? "classic" : "advanced",
+                     static_cast<unsigned>(rd.axis_count),
+                     static_cast<unsigned>(rd.button_bytes),
+                     static_cast<unsigned>(rd.prefix_bytes));
     }
     std::fprintf(f, "\n");
 

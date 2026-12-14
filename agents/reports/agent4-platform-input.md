@@ -423,6 +423,131 @@ Hot reload, проверенный прогоном `--loc=watch.loc --loc-watch
   `A4-18: tool: loc-export round-trip`.
 - **PR:** #64 — https://github.com/kotik-1337/fpv_sim/pull/64 (не мержить: решение оркестратора).
 
+## A4-21 (P0) — StickSample v2: 16 каналов, 24+ кнопки, layout, axis mapping
+
+Ветка: `agent/agent4-platform-input/A4-21-sticksample-v2` (worktree `agent3a`, от origin/main `c7c8375`).
+Major change `StickSample` согласован оркестратором (пользователь RadioMaster Pocket: «левый стик
+совсем не видит», кнопки на CH9–10, нужно 16 каналов).
+
+### [PLAN]
+
+- `StickSample` v2: `ch[16]`, `axis_count`, `buttons u32` (24 бита classic / до 32 advanced),
+  `layout` (classic/advanced), `t_us`, `seq`; обновить всех потребителей (loop, эмулятор,
+  fallback, web, replay).
+- Разбор: classic 19 байт = 3 байта кнопок + 8×u16; advanced = N×u16 + кнопки по смещению `N*2`.
+  Layout определять по HID report descriptor (Windows `IOCTL_HID_GET_REPORT_DESCRIPTOR`,
+  Linux `HIDIOCGRDESC`, WebHID `collections`), а не только по длине.
+- Левый стик: проследить путь Z/Rx → `ch[]` → `make_fc_input`; дамп `hid_dump_channels()`;
+  `source_ch[4]` mapping как API для A5c.
+- Replay: формат v2 (ch[16], buttons u32, layout, axis_count), чтение v1 сохранить.
+- Тесты на оба layout, 16 каналов, кнопки, левый/правый стик, replay v1/v2, эмулятор.
+
+### [PROGRESS]
+
+**ABI v2** (`include/platform/hid.h`):
+
+```cpp
+struct StickSample {
+    u64 t_us;        // монотонная метка времени, мкс
+    i16 ch[16];      // каналы 1000..2000; индекс = позиция в отчёте
+    u32 buttons;     // bit0 = CH9, bit1 = CH10, ... bit23 = CH32
+    u8  axis_count;  // сколько осей реально в отчёте (classic 8, advanced N)
+    u8  layout;      // HidLayout: UNKNOWN/CLASSIC/ADVANCED
+    u8  seq;
+};
+```
+
+`sizeof(StickSample) == 48` (закреплено `static_assert` в `tests/test_hid.cpp`), POD, копируется
+очередью ввода и replay побайтно. Поля `ch[8..15]` и `axis_count/layout/buttons` аддитивны:
+старые потребители, читавшие `ch[0..3]`, работают без изменений.
+
+**Раскладки и кнопки** (`src/platform/hid_crsf.cpp`, `hid_parse_report()`):
+
+| layout | поля отчёта | оси | кнопки |
+|---|---|---|---|
+| classic (EdgeTX USB Joystick по умолчанию) | 3 байта кнопок, затем оси | `[3..18]` 8×u16 LE X,Y,Z,Rx,Ry,Rz,S1,S2 | 24 бита `[0..2]` |
+| advanced | N×u16 осей, затем кнопки, батарея, D-pad | `[0..N*2-1]` | 3 байта с `N*2` (EdgeTX 2.11: до 4 байт/32) |
+
+- `axis_count` = N из дескриптора (classic всегда 8).
+- Логические **CH9..CH16 = младшие 8 бит `buttons`**: CH9 = bit0 (кнопка 1 EdgeTX),
+  CH10 = bit1, … CH16 = bit7; далее CH17..CH32 = bit8..bit23. Это ровно EdgeTX
+  (`channelOutputs[i+8] > 0` → кнопка i), поэтому классификатор каналов и UI видят
+  CH9/CH10 на тех же битах.
+- `prefix_bytes`: Windows/Linux `read()` отдают report ID первым байтом, если он есть в
+  дескрипторе; WebHID передаёт `reportId` отдельно, поэтому у web префикс всегда 0.
+- AUTO без дескриптора сохраняет прежнюю трактовку: 19 байт = classic, ≥18 = advanced §6.11
+  (8 осей, кнопки с 16). 19-байтный отчёт **неоднозначен** (classic 3+16 или advanced
+  8 осей + 3 кнопки без батареи) и разрешается только дескриптором.
+
+**Descriptor-driven путь:** `hid_parse_report_descriptor()` разбирает сырой HID report
+descriptor (Global/Local/Main items): порядок Input-полей (кнопки первыми = classic,
+оси первыми = advanced), число осей, ширину кнопок и наличие Report ID. Windows получает
+дескриптор через `IOCTL_HID_GET_REPORT_DESCRIPTOR` (0x000B0007) в `WinHid::open()`,
+Linux — через `HIDIOCGRDESC`, web — через `device.collections` в `shell.html`
+(`fs_hid_push(t_us, len, layout, axis_count, button_bytes)`). В лог при открытии:
+`[hid] descriptor: layout=classic axes=8 buttons=3B prefix=0`.
+
+**Почему не виден левый стик.** Путь осей в classic-отчёте (EdgeTX source `usb_joystick.cpp`):
+X=CH1 (правый H), Y=CH2 (правый V), Z=CH3 (левый V, газ), Rx=CH4 (левый H, yaw) →
+`ch[0..3]` → `make_fc_input`. Тест `test_v2_sticks_path` доказывает, что при корректном
+разборе левый стик реально доходит до `ch[2]/ch[3]`, правый — до `ch[0]/ch[1]`.
+Найденные причины «не виден» (по убыванию уверенности):
+
+1. **Нет mapping канал → логическая ось**: `make_fc_input` жёстко считает `ch[0..3]`
+   за AETR. При TAER (частый порядок RadioMaster/Betaflight) CH1=Throttle: левый стик
+   управляет roll, а «газ»/«yaw» сидят на правом стике. A7-12-F04.
+2. **Advanced с N ≠ 8**: парсер брал ровно 8 осей и кнопки с байта 16; при N<8 оси
+   читались с мусора, при N>8 старшие оси и кнопки терялись (A7-12-F03).
+3. **buttons u16**: третий байт кнопок (CH17..CH24) отбрасывался.
+4. **Report ID**: если дескриптор объявляет Report ID, отчёт сдвинут на байт — все пары
+   осей «переезжают»; теперь префикс учитывается.
+5. Калибровочный гейт и окна захвата (центр включает газ, 4.3 с на все оси) — зона A5c
+   (A7-12-F05/F06/F10), в этом PR не менялись.
+
+Пары байт левого стика: при buttons-first **Z = байты 7-8, Rx = 9-10**; при axes-first
+**Z = 4-5, Rx = 6-7**. Замечание: в отчёте A4-20 пример лога с «axes-first» помечен как
+синтетический (`tests/test_radio_probe.cpp` подаёт raw-пары 0-1/2-3/4-5/6-7), поэтому это
+не доказательство от реального устройства. Ground truth даёт строка `descriptor:` в
+probe-логе и F3-дамп на самом пульте.
+
+**Mapping API для A5c** (`hid.h`): `HidAxisMap { u8 source_ch[4] }` (0=Roll, 1=Pitch,
+2=Throttle, 3=Yaw → индекс `StickSample.ch`), `hid_axis_map_default()` = `{0,1,2,3}`,
+`hid_axis_map_valid/apply`, `hid_set_axis_map/hid_axis_map`. `sim/loop.cpp` применяет
+mapping к отчётам пульта (layout CLASSIC/ADVANCED) до калибровки и отдаёт его же UI/HUD,
+поэтому мастер захватывает оси уже в логическом порядке. Эмулятор/геймпад (layout
+UNKNOWN) не переставляются. A5c остаётся: хранить `source_ch` в `StickCalibration`
+(CAL_VERSION=2), вызывать `hid_set_axis_map()` при загрузке/сохранении профиля.
+
+**Диагностика:** `hid_dump_channels()` печатает последний отчёт (layout, axes, buttons,
+сырые ch, логические оси) и таблицу 16 каналов с типом/нажатием; в игре вызывается по
+**F3** (edge), в тестах — smoke.
+
+**Replay** (`include/sim/replay.h`, `src/sim/replay.cpp`): версия 2, кадр 56 байт
+`t_us u64 | ch[16] i16 | tick u32 | buttons u32 | seq | layout | axis_count | flags | reserved[4]`.
+Чтение v1 (кадр 40 байт) сохранено: `ch[8..15] = 1500`, `buttons` из u16,
+`layout = UNKNOWN`, `axis_count = 8`. Детерминизм не изменился: физика использует
+`ch[0..3]`, хэш состояния в тестах совпадает.
+
+### [DONE]
+
+- **API:** `StickSample` v2; `HidLayout`; `HidReportDesc`; `hid_parse_report()`;
+  `hid_parse_report_descriptor()`; `HidAxisMap`; `hid_dump_channels()`.
+- **Файлы:** `include/platform/hid.h`, `src/platform/hid_crsf.cpp`, `hid_win.cpp`,
+  `hid_linux.cpp`, `hid_web.cpp`, `hid_fallback.cpp`, `input_emulator.cpp`,
+  `src/sim/loop.cpp`, `include/sim/replay.h`, `src/sim/replay.cpp`,
+  `include/sim/radio_probe.h`, `src/sim/radio_probe.cpp`, `web/shell.html`.
+- **Тесты:** `tests/test_hid.cpp` (+6: кнопки 24 бита и CH9/CH10, advanced N+prefix,
+  classic с prefix, левый/правый стик по парам байт, axis map, descriptor classic/advanced/report ID),
+  `tests/test_input.cpp` (v2-поля эмулятора), `tests/test_replay.cpp` (v2 round-trip старших
+  каналов/кнопок и чтение v1-фикстуры), `tests/test_radio_qa.cpp` (mapping в гейте
+  `make_fc_input` до калибровки).
+- **Сборка:** `.\scripts\build_native.ps1` → exit 0, ctest **44/44 passed**
+  (`test_bounce`, `test_dynamic`, `test_integration`, `test_hid`, `test_replay`,
+  `test_radio_qa` зелёные); `.\scripts\build_wasm.ps1` → exit 0 (ace.wasm 750.8 KB).
+- **Ветка:** `agent/agent4-platform-input/A4-21-sticksample-v2`; коммит
+  `A4-21: hid: StickSample v2 (16 channels, buttons, axis mapping)`.
+- **PR:** см. ссылку внизу (не мержить: решение оркестратора).
+
 ## A4-20 (P1) — интерактивная проверка пульта `--radio-probe`
 
 Ветка: `agent/agent4-platform-input/A4-20-radio-probe` (worktree `agent3c`, от origin/main `064becb`).
