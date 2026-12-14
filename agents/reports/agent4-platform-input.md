@@ -422,3 +422,74 @@ Hot reload, проверенный прогоном `--loc=watch.loc --loc-watch
 - **Ветка:** `agent/agent4-platform-input/A4-18-loc-export-roundtrip`; коммит
   `A4-18: tool: loc-export round-trip`.
 - **PR:** #64 — https://github.com/kotik-1337/fpv_sim/pull/64 (не мержить: решение оркестратора).
+
+## A4-20 (P1) — интерактивная проверка пульта `--radio-probe`
+
+Ветка: `agent/agent4-platform-input/A4-20-radio-probe` (worktree `agent3c`, от origin/main `064becb`).
+Дизайн: `docs/features/radio-probe.md` + дополнение по ресерчу A7-12 (диагностика сырых байт).
+A4-19 (`HidChannelInfo`) не слит — используем `StickSample.ch[0..7]` (CH1..CH8 + buttons bitmask).
+
+### [PLAN]
+
+- CLI `ace.exe --radio-probe [--probe-out=FILE] [--probe-sec=2]`; разбор флагов — чистая функция.
+- Открытие реального HID: `hid_create_native()` → `hid_create_fallback()`; без клавиатурного
+  эмулятора и без записи на пульт. Нет устройства → exit 2.
+- 8 шагов из дока (центр; левый H/V; правый H/V; тумблеры; кнопка; покой) с русскими подсказками,
+  захват `--probe-sec` секунд на шаг, Enter = пропустить шаг / закончить захват раньше.
+- Анализ: ось = канал с максимальным ходом среди «аналоговых» (>= 4 значений), инверсия по первому
+  отклонению, конфликт «один канал на две оси», no movement, тумблеры 2–3 значения, momentary,
+  кнопки, deadband по шуму шага «покой», рекомендованный Mode 2 маппинг.
+- Дополнение A7-12: sink сырых отчётов в HID-слое; в лог — объявленная и фактическая длина отчёта,
+  hex последнего raw-отчёта, `raw16` (u16 до масштабирования), per-byte diff по шагам, гипотезы
+  center=1024/2048, layout 19-byte classic vs 64-byte, карта канал → байты.
+- Тест `tests/test_radio_probe.cpp` на синтетическом потоке, реальное устройство не нужно.
+
+### [PROGRESS]
+
+- `include/platform/hid.h` + `src/platform/hid_crsf.cpp`: аддитивный перехват сырых отчётов
+  (`hid_set_raw_sink`, `hid_emit_raw_report`) и объявленная длина input-отчёта
+  (`hid_input_report_length`/`hid_set_input_report_length`); замороженные `IHid`/`StickSample`
+  не менялись. `hid_win.cpp` (overlapped read + HIDP_CAPS), `hid_linux.cpp` (hidraw read) и
+  `hid_web.cpp` (fs_hid_push) отдают сырой отчёт до разбора; в игре sink не задан.
+- `include/sim/radio_probe.h` + `src/sim/radio_probe.cpp`: чистый разбор флагов,
+  статистика шага (`probe_step_feed`, `probe_step_feed_raw`), анализ (`probe_analyze`),
+  Markdown-лог (`probe_write_log`) и запуск (`radio_probe_run`). `src/sim/main.cpp`
+  диспетчеризует `--radio-probe` до loc-опций.
+- `tests/test_radio_probe.cpp`: разбор флагов и 9 ошибок; ось на неожиданном канале; тумблер CH5
+  отвергнут как ось; инверсия; нет движения; шум/deadband и дрейф; конфликт; тумблер/momentary/
+  кнопки; unipolar газа; raw-диагностика (center 1024, layout 19, `YAW 7-8(raw CH4)`, нечётный
+  префикс кнопок) и формат лога.
+
+### [DONE]
+
+- **Сборка:** `.\scripts\build_native.ps1` → exit 0, ctest **42/42 passed** (добавлен `test_radio_probe`);
+  `.\scripts\build_wasm.ps1` → exit 0 (ace.wasm 744.1 KB).
+- **Запуск:** `build\ace.exe --radio-probe [--probe-out=FILE] [--probe-sec=2]`.
+  Без пульта → exit 2 (`ace: пульт не найден...`); кривые флаги → exit 1 с usage;
+  `--probe-sec` 1..60. Enter во время отсчёта = пропустить шаг, во время захвата = закончить раньше.
+- **Файлы:** `include/sim/radio_probe.h` (новый), `src/sim/radio_probe.cpp` (новый),
+  `tests/test_radio_probe.cpp` (новый), `include/platform/hid.h`, `src/platform/hid_crsf.cpp`,
+  `src/platform/hid_win.cpp`, `src/platform/hid_linux.cpp`, `src/platform/hid_web.cpp`,
+  `src/sim/main.cpp`, этот отчёт.
+- **Пример итогового блока лога** (синтетический прогон через те же функции):
+
+```
+## Итог
+
+axis detection: YAW -> CH4 (min 1500 max 2000 invert no)
+                THROTTLE -> CH3 (min 1000 max 2000 invert no, unipolar)
+                ROLL -> CH1 (min 1000 max 1500 invert yes)
+                PITCH -> CH2 (min 1500 max 2000 invert no)
+expected Mode 2: ROLL=CH1 PITCH=CH2 THROTTLE=CH3 YAW=CH4
+switches: CH5 = SWITCH_3 (rest 1000, pressed 2000), CH6 = MOMENTARY (rest 1500, pressed 2000)
+buttons: mask 0x0004, pressed=1 (high)
+deadband: 5 us
+warnings: ROLL inverted (expected right -> 2000)
+mapping: AETR / Mode 2 -> ROLL=CH1(inv yes) PITCH=CH2(inv no) THROTTLE=CH3(inv no) YAW=CH4(inv no)
+center hypothesis: 1024 (11-bit): парсер ждёт центр 2048 и сдвигает ось к 2000 (CH4 и ещё 3 из 4)
+layout hypothesis: actual 19..19 -> 19-byte classic (8x u16 + 3 buttons?); оси на чётных u16 от байта 0 (axes-first), менялись байты 1..7, пар чёт/нечёт 3/0
+channel bytes: YAW 7-8(raw CH4) THROTTLE 5-6(raw CH3) ROLL 2-2(raw CH1) PITCH 3-4(raw CH2)
+```
+
+- **Ветка:** `agent/agent4-platform-input/A4-20-radio-probe`.
+- **PR:** ссылка ниже (создаётся после пуша; не мержить: решение оркестратора).
