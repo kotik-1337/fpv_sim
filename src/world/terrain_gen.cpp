@@ -9,6 +9,7 @@
 #include "world/terrain.h"
 #include "world/world_gen.h"
 #include "world/track.h"
+#include "world/loc_dsl.h"       // A3-44: LocationDesc, режим levels, зоны
 #include "world/texture_gen.h"   // WorldMaterial: единый источник ID тайлов
 #include "core/math.h"
 
@@ -28,6 +29,114 @@ f32 g_track_dist[TERRAIN_POINTS];       // расстояние до линии 
 u8  g_cell_material[TERRAIN_CELLS * TERRAIN_CELLS];  // ID материала клетки
 bool g_ready = false;
 TerrainSectorSample g_sector[TERRAIN_SECTORS];
+u32 g_mode = LOC_TERRAIN_HEIGHTFIELD;   // A3-44: режим последней генерации
+
+// ── A3-44: многоуровневый рельеф (garage) ─────────────────────────────
+// Всё POD и статическое (без heap в горячем пути), как у heightfield.
+// Поверхность зоны: плита пола (плоская или рампа) — 4 высоты по углам
+// AABB, — и высота потолка. Запросы и коллизии читают одни и те же данные,
+// поэтому видимый меш, пол/потолок и коллизии совпадают.
+struct LevelSurface {
+    u32 shape;          // LocZoneShape
+    f32 p[4];           // параметры формы (как у LocZone)
+    f32 x0, x1, y0, y1; // AABB (для меша и коллизий)
+    f32 z00, z10, z01, z11; // высоты поверхности пола по углам AABB
+    f32 ceil;           // высота потолка над зоной
+    i32 level;          // индекс уровня (0 — нижний)
+    u8  is_ramp;        // 1 = рампа (наклонный пол)
+    u8  contained;      // 1 = плита уже покрыта другой зоной (не эмитим)
+    u8  open;           // 1 = проём въезда/выезда (без плит)
+};
+LevelSurface g_surf[LOC_MAX_ZONES];
+u32 g_surf_count = 0;
+struct LevelBand { f32 floor; f32 ceiling; };
+LevelBand g_level[LEVELS_MAX];
+u32 g_level_count = 0;
+f32 g_base_floor = 0.0f;
+f32 g_base_half = 0.0f;
+
+// Коллизионные плиты: плоскость с высотами по углам, нарезанная сеткой
+// LEVEL_COLLISION_STEP. Индекс треугольника → (плита, ячейка).
+struct ColPlate {
+    f32 x0, x1, y0, y1;
+    f32 z00, z10, z01, z11;
+    u8  up;             // 1 = нормаль вверх (пол), 0 = вниз (потолок/низ плиты)
+    u32 first;          // первый треугольник в общем списке
+    u32 nx, ny;         // число ячеек по X и Y
+};
+constexpr u32 LEVEL_COL_PLATES_MAX = (LOC_MAX_ZONES + 1u) * 3u;
+ColPlate g_col[LEVEL_COL_PLATES_MAX];
+u32 g_col_count = 0;
+u32 g_col_tris = 0;
+
+bool zone_contains(u32 shape, const f32* p, f32 x, f32 y) {
+    if (shape == LOC_ZONE_CIRCLE) {
+        const f32 dx = x - p[0], dy = y - p[1];
+        return dx * dx + dy * dy <= p[2] * p[2];
+    }
+    if (shape == LOC_ZONE_RING) {
+        const f32 r2 = x * x + y * y;
+        return r2 >= p[0] * p[0] && r2 <= p[1] * p[1];
+    }
+    return x >= p[0] && x <= p[2] && y >= p[1] && y <= p[3];
+}
+
+void zone_aabb(u32 shape, const f32* p, f32& x0, f32& x1, f32& y0, f32& y1) {
+    if (shape == LOC_ZONE_CIRCLE) {
+        x0 = p[0] - p[2]; x1 = p[0] + p[2];
+        y0 = p[1] - p[2]; y1 = p[1] + p[2];
+    } else if (shape == LOC_ZONE_RING) {
+        x0 = -p[1]; x1 = p[1]; y0 = -p[1]; y1 = p[1];
+    } else {
+        x0 = p[0]; x1 = p[2]; y0 = p[1]; y1 = p[3];
+    }
+}
+
+// Билинейная высота поверхности пола в точке AABB (плоская = константа).
+f32 surface_height(const LevelSurface& s, f32 x, f32 y) {
+    const f32 dx = (s.x1 > s.x0) ? (x - s.x0) / (s.x1 - s.x0) : 0.0f;
+    const f32 dy = (s.y1 > s.y0) ? (y - s.y0) / (s.y1 - s.y0) : 0.0f;
+    const f32 z0 = lerp(s.z00, s.z10, dx);
+    const f32 z1 = lerp(s.z01, s.z11, dx);
+    return lerp(z0, z1, dy);
+}
+
+f32 plate_height(const ColPlate& p, f32 x, f32 y) {
+    const f32 dx = (p.x1 > p.x0) ? (x - p.x0) / (p.x1 - p.x0) : 0.0f;
+    const f32 dy = (p.y1 > p.y0) ? (y - p.y0) / (p.y1 - p.y0) : 0.0f;
+    return lerp(lerp(p.z00, p.z10, dx), lerp(p.z01, p.z11, dx), dy);
+}
+
+void add_col_plate(f32 x0, f32 x1, f32 y0, f32 y1,
+                   f32 z00, f32 z10, f32 z01, f32 z11, bool up) {
+    if (g_col_count >= LEVEL_COL_PLATES_MAX) return;   // защита от переполнения
+    f32 wx = x1 - x0, wy = y1 - y0;
+    if (wx <= 0.0f || wy <= 0.0f) return;
+    u32 nx = static_cast<u32>(wx / LEVEL_COLLISION_STEP);
+    u32 ny = static_cast<u32>(wy / LEVEL_COLLISION_STEP);
+    if (static_cast<f32>(nx) * LEVEL_COLLISION_STEP < wx - 1e-4f) ++nx;
+    if (static_cast<f32>(ny) * LEVEL_COLLISION_STEP < wy - 1e-4f) ++ny;
+    if (nx == 0) nx = 1;
+    if (ny == 0) ny = 1;
+    ColPlate& p = g_col[g_col_count++];
+    p.x0 = x0; p.x1 = x1; p.y0 = y0; p.y1 = y1;
+    p.z00 = z00; p.z10 = z10; p.z01 = z01; p.z11 = z11;
+    p.up = up ? 1u : 0u;
+    p.first = g_col_tris;
+    p.nx = nx; p.ny = ny;
+    g_col_tris += nx * ny * 2u;
+}
+
+// Один квад плиты (видимый меш): толщина задаётся отдельными верхом/низом.
+void emit_plate(WorldBuilder& b, f32 x0, f32 x1, f32 y0, f32 y1,
+                f32 z00, f32 z10, f32 z01, f32 z11, bool up, MaterialId mat) {
+    const Vec3 a = {x0, y0, z00};
+    const Vec3 bb = {x1, y0, z10};
+    const Vec3 c = {x1, y1, z11};
+    const Vec3 d = {x0, y1, z01};
+    if (up) b.push_quad(a, bb, c, d, mat);
+    else    b.push_quad(a, d, c, bb, mat);   // CCW снизу → нормаль вниз
+}
 
 // ── Параметры рельефа (§6.7.3, A3-40) ─────────────────────────────────
 constexpr f32 WARP_FREQ     = 0.013f;  // частота искажения координат
@@ -453,10 +562,182 @@ void classify_materials() {
     }
 }
 
+// ── A3-44: построение уровней из зон локации ─────────────────────────
+// Уровень = вертикальная полоса [floor, ceiling]. Источник — зоны DSL:
+//   • обычная зона даёт уровень (floor, ceiling) и плиту пола на floor;
+//   • зона с tag ramp — наклонный пол от floor к (ceiling − headroom), где
+//     headroom = минимальная высота этажа среди обычных зон (3.2 м в parking);
+//     её верх добавляет верхний уровень (ramp_top, ceiling).
+// Пересекающиеся зоны одного уровня (bay внутри hall) эмитятся один раз.
+void build_levels(const LocationDesc& loc, const Track& track) {
+    g_mode = LOC_TERRAIN_LEVELS;
+    g_surf_count = 0;
+    g_level_count = 0;
+    g_col_count = 0;
+    g_col_tris = 0;
+    g_platform_count = 0;
+    g_mesa_count = 0;
+    g_base_floor = loc.floor_z;
+    const f32 arena = (track.arena_radius > 1.0f) ? track.arena_radius : 70.0f;
+    g_base_half = arena + LEVEL_BASE_MARGIN_M;
+
+    // Высота этажа (headroom) — минимум span обычных зон; дефолт 3.2 м.
+    f32 headroom = 3.2f;
+    bool have_span = false;
+    for (u32 i = 0; i < loc.zone_count; ++i) {
+        const LocZone& z = loc.zones[i];
+        if (std::strcmp(z.tag, "ramp") == 0) continue;
+        const f32 span = z.ceiling - z.floor;
+        if (span > 1e-3f && (!have_span || span < headroom)) {
+            headroom = span;
+            have_span = true;
+        }
+    }
+
+    // Уровень по высоте пола (дедуп с допуском); потолок — максимум.
+    auto add_level = [&](f32 floor_z, f32 ceil_z) -> i32 {
+        for (u32 k = 0; k < g_level_count; ++k) {
+            if (std::fabs(g_level[k].floor - floor_z) < 1e-3f) {
+                if (ceil_z > g_level[k].ceiling) g_level[k].ceiling = ceil_z;
+                return static_cast<i32>(k);
+            }
+        }
+        // Вставка с сохранением порядка по высоте пола.
+        u32 pos = g_level_count;
+        for (u32 k = 0; k < g_level_count; ++k) {
+            if (floor_z < g_level[k].floor) { pos = k; break; }
+        }
+        if (g_level_count >= LEVELS_MAX) {
+            return (g_level_count > 0) ? static_cast<i32>(g_level_count - 1) : -1;
+        }
+        for (u32 k = g_level_count; k > pos; --k) g_level[k] = g_level[k - 1];
+        g_level[pos].floor = floor_z;
+        g_level[pos].ceiling = ceil_z;
+        ++g_level_count;
+        // Сдвиг индексов уже разобранных поверхностей после вставки.
+        for (u32 s = 0; s < g_surf_count; ++s)
+            if (g_surf[s].level >= static_cast<i32>(pos)) ++g_surf[s].level;
+        return static_cast<i32>(pos);
+    };
+
+    for (u32 i = 0; i < loc.zone_count; ++i) {
+        const LocZone& z = loc.zones[i];
+        const bool is_ramp = std::strcmp(z.tag, "ramp") == 0;
+        const bool is_open = std::strcmp(z.tag, "entry") == 0 ||
+                             std::strcmp(z.tag, "exit") == 0 ||
+                             std::strcmp(z.tag, "opening") == 0;
+        if (z.ceiling <= z.floor) continue;   // вырожденная по высоте зона
+
+        LevelSurface s = LevelSurface{};
+        s.shape = z.shape;
+        for (u32 k = 0; k < 4; ++k) s.p[k] = z.p[k];
+        zone_aabb(z.shape, z.p, s.x0, s.x1, s.y0, s.y1);
+        s.ceil = z.ceiling;
+        s.is_ramp = is_ramp ? 1u : 0u;
+        s.open = is_open ? 1u : 0u;
+
+        if (is_ramp) {
+            // Рампа соединяет нижний пол с верхним: верх = ceiling − headroom.
+            const f32 top = clampf(z.ceiling - headroom, z.floor, z.ceiling);
+            const bool x_major = (s.x1 - s.x0) >= (s.y1 - s.y0);
+            // Низ — конец ближе к центру, верх — дальше (детерминированно).
+            if (x_major) {
+                const bool low_at_x0 = std::fabs(s.x0) <= std::fabs(s.x1);
+                s.z00 = s.z01 = low_at_x0 ? z.floor : top;
+                s.z10 = s.z11 = low_at_x0 ? top : z.floor;
+            } else {
+                const bool low_at_y0 = std::fabs(s.y0) <= std::fabs(s.y1);
+                s.z00 = s.z10 = low_at_y0 ? z.floor : top;
+                s.z01 = s.z11 = low_at_y0 ? top : z.floor;
+            }
+            s.level = add_level(top, z.ceiling);
+        } else {
+            s.z00 = s.z10 = s.z01 = s.z11 = z.floor;
+            s.level = add_level(z.floor, z.ceiling);
+        }
+        if (s.level < 0) s.level = 0;
+        if (g_surf_count < LOC_MAX_ZONES) g_surf[g_surf_count++] = s;
+    }
+
+    // Дедуп: зона целиком внутри уже принятой плиты того же уровня — пропуск.
+    for (u32 i = 0; i < g_surf_count; ++i) {
+        for (u32 j = 0; j < i; ++j) {
+            const LevelSurface& a = g_surf[i];
+            const LevelSurface& b = g_surf[j];
+            if (b.contained || a.is_ramp || b.is_ramp) continue;
+            if (std::fabs(a.z00 - b.z00) > 1e-3f || std::fabs(a.ceil - b.ceil) > 1e-3f)
+                continue;
+            if (a.x0 >= b.x0 - 1e-3f && a.x1 <= b.x1 + 1e-3f &&
+                a.y0 >= b.y0 - 1e-3f && a.y1 <= b.y1 + 1e-3f) {
+                g_surf[i].contained = 1;
+                break;
+            }
+        }
+    }
+
+    // Коллизионные плиты: база (пол мира) + пол/потолок каждой зоны.
+    add_col_plate(-g_base_half, g_base_half, -g_base_half, g_base_half,
+                  g_base_floor, g_base_floor, g_base_floor, g_base_floor, true);
+    for (u32 i = 0; i < g_surf_count; ++i) {
+        const LevelSurface& s = g_surf[i];
+        if (s.contained || s.open) continue;
+        const bool has_floor = s.is_ramp || (s.z00 > g_base_floor + 1e-3f ||
+                                             s.z10 > g_base_floor + 1e-3f ||
+                                             s.z01 > g_base_floor + 1e-3f ||
+                                             s.z11 > g_base_floor + 1e-3f);
+        if (has_floor) {
+            add_col_plate(s.x0, s.x1, s.y0, s.y1,
+                          s.z00, s.z10, s.z01, s.z11, true);
+            add_col_plate(s.x0, s.x1, s.y0, s.y1,
+                          s.z00 - LEVEL_SLAB_T, s.z10 - LEVEL_SLAB_T,
+                          s.z01 - LEVEL_SLAB_T, s.z11 - LEVEL_SLAB_T, false);
+        }
+        if (s.ceil > g_base_floor + LEVEL_SLAB_T) {
+            add_col_plate(s.x0, s.x1, s.y0, s.y1,
+                          s.ceil, s.ceil, s.ceil, s.ceil, false);
+        }
+    }
+
+    // Секторные сэмплы не нужны в гараже; обнуляем для предсказуемости.
+    for (u32 s = 0; s < TERRAIN_SECTORS; ++s) g_sector[s] = TerrainSectorSample{0.0f, 0.0f};
+    g_ready = true;
+}
+
+// Видимый меш уровней: базовая плита + пол/потолок каждой зоны. Плоские
+// плиты — один квад (нормаль плоская), рампы — наклонный квад.
+void emit_levels(WorldBuilder& b) {
+    b.set_color(Vec3{1.0f, 1.0f, 1.0f});
+    // Базовая плита пола мира (закрывает коридор и пространство вне зон).
+    emit_plate(b, -g_base_half, g_base_half, -g_base_half, g_base_half,
+               g_base_floor, g_base_floor, g_base_floor, g_base_floor,
+               true, WORLD_MAT_CONCRETE);
+    for (u32 i = 0; i < g_surf_count; ++i) {
+        const LevelSurface& s = g_surf[i];
+        if (s.contained || s.open) continue;
+        const bool has_floor = s.is_ramp || (s.z00 > g_base_floor + 1e-3f ||
+                                             s.z10 > g_base_floor + 1e-3f ||
+                                             s.z01 > g_base_floor + 1e-3f ||
+                                             s.z11 > g_base_floor + 1e-3f);
+        if (has_floor) {
+            emit_plate(b, s.x0, s.x1, s.y0, s.y1,
+                       s.z00, s.z10, s.z01, s.z11, true, WORLD_MAT_TRACK);
+            emit_plate(b, s.x0, s.x1, s.y0, s.y1,
+                       s.z00 - LEVEL_SLAB_T, s.z10 - LEVEL_SLAB_T,
+                       s.z01 - LEVEL_SLAB_T, s.z11 - LEVEL_SLAB_T,
+                       false, WORLD_MAT_CONCRETE);
+        }
+        if (s.ceil > g_base_floor + LEVEL_SLAB_T) {
+            emit_plate(b, s.x0, s.x1, s.y0, s.y1,
+                       s.ceil, s.ceil, s.ceil, s.ceil, false, WORLD_MAT_CONCRETE);
+        }
+    }
+}
+
 // Меш террейна: 4 прохода по материалам (≤ 4 секции builder'а), нормали
 // считает builder. Вершин столько же, сколько у одного прохода: клетка
 // попадает ровно в один материал.
 void emit_terrain(WorldBuilder& b) {
+    if (g_mode == LOC_TERRAIN_LEVELS) { emit_levels(b); return; }
     static const MaterialId kOrder[4] = {
         WORLD_MAT_GROUND, WORLD_MAT_GROUND_ROCK, WORLD_MAT_TRACK, WORLD_MAT_ROCK
     };
@@ -489,6 +770,15 @@ void emit_terrain(WorldBuilder& b) {
 } // namespace
 
 void terrain_build(const Track& track, u32 seed) {
+    // A3-44: режим `levels` (гараж) строит плиты/рампы из зон локации.
+    // Контекст локации выставляет оркестратор до слоя [2]; без него — heightfield.
+    const LocationDesc* loc = world_location_current();
+    if (loc && loc->terrain_mode == LOC_TERRAIN_LEVELS && loc->zone_count > 0) {
+        build_levels(*loc, track);
+        return;
+    }
+
+    g_mode = LOC_TERRAIN_HEIGHTFIELD;
     TerrainDomain d;
     // A3-40: terrain_origin (слой [1]) сдвигает фазу рельефа каждого мира.
     d.seed = seed ^ track.terrain_origin;
@@ -544,7 +834,64 @@ bool terrain_ready() { return g_ready; }
 
 f32 world_height_at(f32 x, f32 y) {
     if (!g_ready) return 0.0f;
+    if (g_mode == LOC_TERRAIN_LEVELS) return world_floor_at(x, y);
     return grid_bilinear(x, y);
+}
+
+// ── A3-44: запросы высоты пола/потолка/уровня ─────────────────────────
+f32 world_floor_at(f32 x, f32 y) {
+    if (!g_ready) return 0.0f;
+    if (g_mode != LOC_TERRAIN_LEVELS) return grid_bilinear(x, y);
+    f32 best = g_base_floor;
+    for (u32 i = 0; i < g_surf_count; ++i) {
+        const LevelSurface& s = g_surf[i];
+        if (s.open) continue;
+        if (!zone_contains(s.shape, s.p, x, y)) continue;
+        const f32 z = surface_height(s, x, y);
+        if (z > best) best = z;
+    }
+    return best;
+}
+
+f32 world_ceiling_at(f32 x, f32 y) {
+    if (!g_ready) return LEVEL_INF_CEILING;
+    if (g_mode != LOC_TERRAIN_LEVELS) return LEVEL_INF_CEILING;
+    f32 best = LEVEL_INF_CEILING;
+    for (u32 i = 0; i < g_surf_count; ++i) {
+        const LevelSurface& s = g_surf[i];
+        if (s.open) continue;
+        if (!zone_contains(s.shape, s.p, x, y)) continue;
+        if (s.ceil < best) best = s.ceil;
+    }
+    return best;
+}
+
+i32 world_level_at(f32 x, f32 y) {
+    if (!g_ready || g_mode != LOC_TERRAIN_LEVELS) return -1;
+    i32 found = -1;
+    f32 best = g_base_floor - 1e-3f;
+    for (u32 i = 0; i < g_surf_count; ++i) {
+        const LevelSurface& s = g_surf[i];
+        if (s.open) continue;
+        if (!zone_contains(s.shape, s.p, x, y)) continue;
+        const f32 z = surface_height(s, x, y);
+        if (z > best) { best = z; found = s.level; }
+    }
+    return found;
+}
+
+u32 terrain_mode() { return g_mode; }
+
+u32 terrain_level_count() {
+    return (g_ready && g_mode == LOC_TERRAIN_LEVELS) ? g_level_count : 0u;
+}
+
+bool terrain_level(u32 index, f32& floor_z, f32& ceiling_z) {
+    if (!g_ready || g_mode != LOC_TERRAIN_LEVELS || index >= g_level_count)
+        return false;
+    floor_z = g_level[index].floor;
+    ceiling_z = g_level[index].ceiling;
+    return true;
 }
 
 Vec3 world_normal_at(f32 x, f32 y) {
@@ -568,8 +915,40 @@ TerrainSectorSample terrain_sector_sample(u32 sector) {
 
 const f32* terrain_heights() { return g_height; }
 
+namespace {
+inline u32 hash_f32(u32 h, f32 v) {
+    u32 bits = 0;
+    std::memcpy(&bits, &v, sizeof(bits));
+    return (h ^ bits) * 16777619u;
+}
+} // namespace
+
 u32 terrain_hash() {
     u32 h = 2166136261u;   // FNV-1a по битам высот
+    if (g_mode == LOC_TERRAIN_LEVELS) {
+        // A3-44: хэш уровней — база, полосы уровней и плиты зон. Один seed
+        // и одна локация → одинаковый хэш; правка зон меняет хэш.
+        h = hash_f32(h, g_base_floor);
+        h = hash_f32(h, g_base_half);
+        h = (h ^ g_level_count) * 16777619u;
+        for (u32 i = 0; i < g_level_count; ++i) {
+            h = hash_f32(h, g_level[i].floor);
+            h = hash_f32(h, g_level[i].ceiling);
+        }
+        h = (h ^ g_surf_count) * 16777619u;
+        for (u32 i = 0; i < g_surf_count; ++i) {
+            const LevelSurface& s = g_surf[i];
+            h = (h ^ s.shape) * 16777619u;
+            for (u32 k = 0; k < 4; ++k) h = hash_f32(h, s.p[k]);
+            h = hash_f32(h, s.z00); h = hash_f32(h, s.z10);
+            h = hash_f32(h, s.z01); h = hash_f32(h, s.z11);
+            h = hash_f32(h, s.ceil);
+            h = (h ^ static_cast<u32>(s.level)) * 16777619u;
+            h = (h ^ static_cast<u32>(s.is_ramp)) * 16777619u;
+            h = (h ^ static_cast<u32>(s.contained)) * 16777619u;
+        }
+        return h;
+    }
     for (u32 i = 0; i < TERRAIN_POINTS; ++i) {
         u32 bits = 0;
         std::memcpy(&bits, &g_height[i], sizeof(bits));
@@ -588,6 +967,7 @@ bool terrain_platform(u32 index, TerrainPlatform& out) {
 
 u16 terrain_material_at(f32 x, f32 y) {
     if (!g_ready) return TERRAIN_MATERIAL_GROUND;
+    if (g_mode == LOC_TERRAIN_LEVELS) return WORLD_MAT_CONCRETE;
     f32 gx = (x + TERRAIN_HALF_M) / TERRAIN_CELL_M;
     f32 gy = (y + TERRAIN_HALF_M) / TERRAIN_CELL_M;
     const f32 last = static_cast<f32>(TERRAIN_CELLS - 1);
@@ -598,11 +978,48 @@ u16 terrain_material_at(f32 x, f32 y) {
     return static_cast<u16>(g_cell_material[j * TERRAIN_CELLS + i]);
 }
 
-u32 terrain_collision_triangle_count() { return TERRAIN_COLLISION_TRIS; }
+u32 terrain_collision_triangle_count() {
+    if (g_mode == LOC_TERRAIN_LEVELS) return g_col_tris;
+    return TERRAIN_COLLISION_TRIS;
+}
+
+// Треугольник плиты уровня: индекс → (плита, ячейка сетки LEVEL_COLLISION_STEP).
+// Верх/низ плиты дают нормаль вверх/вниз; виток совпадает с видимым мешем.
+static bool level_collision_triangle(u32 index, Vec3& a, Vec3& b, Vec3& c) {
+    for (u32 p = 0; p < g_col_count; ++p) {
+        const ColPlate& pl = g_col[p];
+        const u32 n = pl.nx * pl.ny * 2u;
+        if (index < pl.first || index >= pl.first + n) continue;
+        const u32 local = index - pl.first;
+        const u32 quad = local / 2u;
+        const u32 ci = quad % pl.nx;
+        const u32 cj = quad / pl.nx;
+        const f32 xa = pl.x0 + (pl.x1 - pl.x0) * static_cast<f32>(ci) / static_cast<f32>(pl.nx);
+        const f32 xb = pl.x0 + (pl.x1 - pl.x0) * static_cast<f32>(ci + 1u) / static_cast<f32>(pl.nx);
+        const f32 ya = pl.y0 + (pl.y1 - pl.y0) * static_cast<f32>(cj) / static_cast<f32>(pl.ny);
+        const f32 yb = pl.y0 + (pl.y1 - pl.y0) * static_cast<f32>(cj + 1u) / static_cast<f32>(pl.ny);
+        const Vec3 p00 = {xa, ya, plate_height(pl, xa, ya)};
+        const Vec3 p10 = {xb, ya, plate_height(pl, xb, ya)};
+        const Vec3 p11 = {xb, yb, plate_height(pl, xb, yb)};
+        const Vec3 p01 = {xa, yb, plate_height(pl, xa, yb)};
+        if (pl.up) {
+            if ((local & 1u) == 0u) { a = p00; b = p10; c = p11; }
+            else                    { a = p00; b = p11; c = p01; }
+        } else {
+            if ((local & 1u) == 0u) { a = p00; b = p11; c = p10; }
+            else                    { a = p00; b = p01; c = p11; }
+        }
+        return true;
+    }
+    return false;
+}
 
 // Треугольник прореженной сетки: два треугольника на квад шага STEP.
 // Индексы узлов те же, что у меша, поэтому коллизии совпадают с картинкой.
 bool terrain_collision_triangle(u32 index, Vec3& a, Vec3& b, Vec3& c) {
+    if (g_mode == LOC_TERRAIN_LEVELS) {
+        return g_ready && level_collision_triangle(index, a, b, c);
+    }
     if (index >= TERRAIN_COLLISION_TRIS || !g_ready) return false;
     const u32 cells = TERRAIN_CELLS / TERRAIN_COLLISION_STEP;
     const u32 quad = index / 2u;

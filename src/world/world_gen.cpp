@@ -1,5 +1,6 @@
 #include "world/world_gen.h"
 #include "world/loc_dsl.h"
+#include "world/terrain.h"   // A3-44: world_floor_at/world_ceiling_at (cross-zone)
 #include "world/structures.h"
 #include "world/texture_gen.h"
 #include "world/world_bake.h"
@@ -156,6 +157,37 @@ void apply_location_to_track(const LocationDesc& loc, Track& track, WorldGenStat
     }
 }
 
+// A3-44 (cross-zone, 3c): в гараже (terrain mode levels) слой [1] ставит
+// ворота на «открытых» высотах. Подрезаем центр ворот в полосу зоны, чтобы
+// рама не торчала из перекрытия/пола. Контракт Track не меняется (только
+// p.z; q/тип/маршрут сохранены). Для прочих режимов не вызывается.
+void clamp_level_gates(Track& track) {
+    constexpr f32 MARGIN = 0.05f;
+    // Слой [3] переопределяет класс ворот (и размер проёма) ПОСЛЕ этого
+    // клампа, поэтому для зон с потолком берём консервативный вертикальный
+    // полуразмер максимального стандартного класса (launch/start ≈1.2–1.5 м):
+    // тогда финальная рама гарантированно не проткнёт плиту.
+    constexpr f32 SAFE_HALF = 1.5f;
+    for (u32 i = 0; i < track.gate_count && i < GATE_COUNT; ++i) {
+        Gate& g = track.gate[i];
+        const f32 floor = world_floor_at(g.p.x, g.p.y);
+        if (!std::isfinite(floor)) continue;
+        const f32 ceil = world_ceiling_at(g.p.x, g.p.y);
+        if (!(ceil < LEVEL_INF_CEILING * 0.5f)) {
+            // Открытая зона без потолка: только не проваливаем раму под пол.
+            const GateSpec sp = gate_archetype_spec(g.type);
+            if (g.p.z < floor + sp.half_h + MARGIN)
+                g.p.z = floor + sp.half_h + MARGIN;
+            continue;
+        }
+        const f32 lo = floor + SAFE_HALF + MARGIN;
+        const f32 hi = ceil - SAFE_HALF - MARGIN;
+        if (hi < lo) g.p.z = 0.5f * (floor + ceil);   // полоса уже 2·SAFE_HALF
+        else if (g.p.z < lo) g.p.z = lo;
+        else if (g.p.z > hi) g.p.z = hi;
+    }
+}
+
 // Имена битов contract_errors для лога.
 const char* contract_error_name(u32 bit) {
     switch (bit) {
@@ -302,6 +334,9 @@ static bool world_generate_impl(const LocationDesc& loc, Track& out,
         world_gen_terrain(builder, rng, out);
         mark_layer(WORLD_LAYER_TERRAIN, t0);
     }
+    // A3-44 (cross-zone): ворота гаража — внутрь полосы уровня, иначе рама
+    // торчит из перекрытия (2–3 уровня). Запросы [2] уже доступны.
+    if (loc.terrain_mode == LOC_TERRAIN_LEVELS) clamp_level_gates(out);
     {
         Rng32 rng = world_location_layer_rng(seed, WORLD_LAYER_STRUCTURES, salt);
         builder.begin_layer(WORLD_LAYER_STRUCTURES);

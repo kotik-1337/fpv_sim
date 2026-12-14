@@ -167,3 +167,100 @@ builder'а (`world/world_gen.h`) и ID материалов (`world/texture_gen.
 - Ветка: `agent/agent3d-world-terrain/A3-40-open-terrain` (90ac6ef), PR #59:
   https://github.com/kotik-1337/fpv_sim/pull/59
 - Блокеров нет.
+
+---
+
+## A3-44 — Underground Parking: многоуровневый рельеф (уровни/плиты/рампы)
+
+### [PLAN]
+
+1. `include/world/terrain.h` — контракт зоны A3d:
+   - `terrain_mode()` (LocTerrainMode последней генерации);
+   - уровни: `LEVELS_MAX=3`, `terrain_level_count()`, `terrain_level(i, floor, ceiling)`;
+   - запросы: `world_floor_at(x,y)`, `world_ceiling_at(x,y)`, `world_level_at(x,y)`;
+   - константы плит: `LEVEL_SLAB_T=0.30`, `LEVEL_COLLISION_STEP=4.0`, `LEVEL_INF_CEILING`.
+   Контракт: для `levels` пол/потолок — из зон; для прочих режимов пол = `world_height_at`
+   (heightfield/bowl), потолок = `LEVEL_INF_CEILING`, уровень = -1.
+2. `src/world/terrain_gen.cpp`:
+   - статические POD-буферы уровней (без heap в горячем пути): поверхности зон и
+     коллизионные плиты;
+   - режим `levels` строится из `LocationDesc` зон: обычная зона → уровень и плита
+     пола/потолка; зона `tag ramp` → наклонная полоса от `floor` к
+     `ceiling - headroom` (headroom = минимальная высота этажа обычных зон);
+     пересекающиеся зоны одного уровня (bay внутри hall) эмитятся один раз;
+   - базовая плита пола мира (перекрывает коридор/пространство вне зон);
+   - видимый меш: квады плит (пол/потолок/рампа, толщина `LEVEL_SLAB_T`, материалы
+     TRACK/CONCRETE); коллизии: те же плиты, нарезанные шагом `LEVEL_COLLISION_STEP`,
+     попадают в `terrain_collision_triangle*`;
+   - `world_height_at` в режиме `levels` = `world_floor_at`; `terrain_hash()` учитывает
+     уровни (база, полосы, поверхности, рампы).
+3. Cross-zone минимальная правка `src/world/world_gen.cpp`: в режиме `levels` после
+   слоя [2] клампить сгенерированные ворота в полосу уровня (`floor..ceiling`), чтобы
+   рама не торчала из перекрытия; контракт builder/Track не меняется.
+4. Тесты A3-44 в `tests/test_world.cpp` (без правки CMakeLists).
+5. Сборка `build_native.ps1`, ctest 44/44, скриншот (если получится), отчёт, коммит, push, PR.
+
+### [PROGRESS]
+
+- `include/world/terrain.h`: добавлен API уровней и запросов; контракт задокументирован.
+- `src/world/terrain_gen.cpp`: `build_levels`/`emit_levels`, level-совместимые
+  `terrain_collision_triangle_count/triangle`, `world_floor_at/world_ceiling_at/
+  world_level_at/terrain_mode/terrain_level*`, хэш уровней; heightfield-путь не изменён.
+- `src/world/world_gen.cpp` (**cross-zone, 3c**): `clamp_level_gates(out)` после слоя [2]
+  только для `LOC_TERRAIN_LEVELS`; кламп консервативный по вертикальному запасу
+  (слой [3] переназначает класс/размер ворот после [2]).
+- `tests/test_world.cpp`: блок A3-44 (parking.loc): уровни, пол/потолок, монотонность
+  рампы, непрерывность запросов, вне уровней, коллизионные треугольники плит/рампы,
+  кламп ворот в полосу уровня, детерминизм и чувствительность хэша к уровням.
+- По ходу: первичная реализация давала 1 failed bake-check в parking — ворота слоя [1]
+  на z=6.2 (выше потолка hall 3.2) роняли проверку стоек; исправлено cross-zone
+  клампом ворот к полосе уровня.
+
+### [DONE]
+
+**Изменённые файлы**
+- `include/world/terrain.h` — API уровней/запросов (зона A3d).
+- `src/world/terrain_gen.cpp` — levels-геометрия, плиты/рампы, коллизии, хэш (зона A3d).
+- `src/world/world_gen.cpp` — **cross-zone (3c)**: кламп ворот гаража в полосу уровня.
+- `tests/test_world.cpp` — тесты A3-44.
+- `agents/reports/agent3d-world-terrain.md` — этот раздел.
+
+**Тесты** (test-first, внутри `test_world.cpp`; до правок parking-секции не было):
+- до реализации: новые проверки падали (нет API/уровней);
+- после: `test_world` PASS, `test_location_assembly` PASS, **ctest 44/44 passed**,
+  `build_native.ps1` exit 0.
+
+**Числа (parking.loc, seed 0x006A2E01, native)**
+- Уровни: 2 — `[0.00..3.20]` (hall/bay) и `[3.20..6.40]` (рампа), headroom 3.2 м.
+- Запросы (`world_floor_at` / `world_ceiling_at` / `world_level_at`):
+  - hall (0,0): 0.00 / 3.20 / 0;
+  - hall (-36,-24)..(36,24): пол 0.00, потолок 3.20 (постоянно, floor ≤ ceil);
+  - рампа (40,0): 0.00 / 3.20 (общая граница hall) → (46,0): 1.60 / 6.40 / 1 →
+    (52,0): 3.20 / 6.40 / 1; монотонно 0.00 → 3.20, шаг 0.5 м без скачков (>0.30);
+  - вне уровней (60,0): 0.00 / `LEVEL_INF_CEILING` / -1.
+- Коллизии: плиты/рампы — `terrain_collision_triangle_count = 3542`
+  (пол/низ 2888, потолок 618, наклонная рампа 36); всего collision tris 8742 из
+  `MAX_TRIS = 40000` (terrain 3542 + obs 4800 + gate 400), checks fail 0, corridor 64/0.
+- Меш/бюджеты: verts 95145 / 200000, draw calls 18 ≤ 40, RAM merged VBO 4088 KB,
+  overflow 0/0, sections ok.
+- Время генерации parking: `world_generate` ≈ 87.9 мс (слой [2] levels < 0.01 мс),
+  бюджет < 500 мс.
+- Хэши: terrain `0xd4a8f625` (levels), bake `0xbac280d651a83627`, collision `0x6be853f8`;
+  одинаковый seed → равные хэши; другой seed → другой bake; правка зоны (ceiling 3.2→3.4)
+  → другой `terrain_hash` (уровни учтены).
+- Ворота: все 100 в полосе уровня (нет выхода за потолок/пол с допуском 0.05 м).
+
+**Скриншот:** нет. `capture_window.ps1` не смог снять окно (`PrintWindow size=0x0`),
+`build/ace.exe --loc=locations/parking.loc` печатает сводку локации и завершается, окно
+в этой среде не создаётся. Вместо скриншота — числовой отчёт выше.
+
+**Остатки/риски**
+- Киты/палитра/декор и компоновка гаража — A3-45/A3-46/A3-47 (здесь только рельеф:
+  плиты/рампы и запросы пола/потолка).
+- Коллизии плит нарезаны шагом 4 м (бюджет MAX_TRIS); collision bake/профилирование — A3-54.
+- Кламп ворот гаража в полосу уровня — минимальная cross-zone правка (3c) в
+  `world_gen.cpp`; для корректной «гаражной» раскладки ворот нужна A3-46.
+- `world_level_at` возвращает индекс по зоне; на общей границе зон (x=40) — уровень 0
+  (hall), потолок = min(3.2, 6.4) = 3.2 — задокументировано и проверено.
+- Вне зон в режиме `levels`: пол = `floor_z` (база), потолок «бесконечный» — по контракту.
+- Ветка: `agent/agent3d-world-terrain/A3-44-parking-levels`.

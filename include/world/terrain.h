@@ -40,7 +40,40 @@ bool terrain_ready();
 
 // A3-16b: единая высота террейна для структур (3b), спавна и камеры.
 // Bilinear по той же сетке, что уходит в меш и коллизии; вне сетки — край.
+// A3-44: в режиме `levels` (гараж) возвращает высоту пола (world_floor_at),
+// чтобы посадка структур/спавна/камеры работала на плитах уровней.
 f32 world_height_at(f32 x, f32 y);
+
+// ── A3-44: многоуровневый рельеф (garage, LocTerrainMode::LOC_TERRAIN_LEVELS) ──
+// Режим задаётся локацией (world/loc_dsl.h): `terrain { mode levels }`. Уровни
+// строятся из зон (`zone … floor/ceiling`) без хардкода: каждая зона — плита
+// пола и плита потолка; зона с `tag ramp` — наклонная полоса, соединяющая
+// нижний пол с верхним. Число уровней 1..LEVELS_MAX (2–3 для гаража).
+//
+// Контракт запросов (единый источник для структур, спавна, камеры, коллизий):
+//   world_floor_at(x,y)   — верхняя поверхность пола прямо под точкой;
+//   world_ceiling_at(x,y) — нижняя поверхность потолка над точкой;
+//   world_level_at(x,y)   — индекс уровня (0 — нижний) или -1 вне уровней.
+// Для режимов, отличных от `levels`, пол = world_height_at (heightfield/bowl),
+// потолок = LEVEL_INF_CEILING (открытое небо), уровень = -1.
+//
+// Плиты имеют толщину LEVEL_SLAB_T; коллизионная сетка плит/рамп — с шагом
+// LEVEL_COLLISION_STEP (бюджет MAX_TRIS), видимый меш — один квад на плиту.
+constexpr u32 LEVELS_MAX             = 3;
+constexpr f32 LEVEL_SLAB_T           = 0.30f;    // толщина плиты пола/потолка, м
+constexpr f32 LEVEL_COLLISION_STEP   = 4.0f;     // шаг коллизионной сетки плит, м
+constexpr f32 LEVEL_INF_CEILING      = 3.0e30f;  // «бесконечный» потолок вне уровней
+constexpr f32 LEVEL_BASE_MARGIN_M    = 8.0f;     // запас базовой плиты за арену, м
+
+// Режим террейна последней генерации (значения LocTerrainMode).
+u32 terrain_mode();
+// Число уровней и их вертикальные границы [floor_z, ceiling_z].
+u32 terrain_level_count();
+bool terrain_level(u32 index, f32& floor_z, f32& ceiling_z);
+
+f32 world_floor_at(f32 x, f32 y);
+f32 world_ceiling_at(f32 x, f32 y);
+i32 world_level_at(f32 x, f32 y);
 
 // Нормаль поверхности (нормированная, вверх) и уклон: 0 = плоско, 1 = стена.
 Vec3 world_normal_at(f32 x, f32 y);

@@ -9,6 +9,7 @@
 #include "world/terrain.h"
 #include "world/texture_gen.h"
 #include "world/structures.h"
+#include "world/loc_dsl.h"
 #include "physics/collision.h"
 #include "core/constants.h"
 #include "core/math.h"
@@ -105,6 +106,18 @@ static u32 hash_atlas_mips() {
         h = fnv1a_bytes(h, p, dim * dim * 4u);
     }
     return h;
+}
+
+// Поиск поставляемого .loc (как в test_location_assembly).
+static bool find_loc(const char* name, char* out, u32 cap) {
+    const char* prefixes[3] = {"locations/", "../locations/", "../../locations/"};
+    for (u32 k = 0; k < 3; ++k) {
+        std::snprintf(out, cap, "%s%s", prefixes[k], name);
+        std::FILE* f = std::fopen(out, "rb");
+        if (f) { std::fclose(f); return true; }
+    }
+    out[0] = 0;
+    return false;
 }
 
 int main() {
@@ -421,6 +434,175 @@ int main() {
     static Track c;
     CHECK(world_generate(DEFAULT_SEED + 1, c));
     CHECK(hash_track(c) != track_hash_a);
+
+    // ── A3-44: многоуровневый рельеф гаража (parking.loc) ─────────────
+    {
+        char path[LOC_PATH_MAX];
+        CHECK(find_loc("parking.loc", path, sizeof path));
+        static LocationDesc ploc;
+        LocError perr;
+        CHECK(loc_parse_file(path, ploc, perr));
+
+        static Track p;
+        const u64 pt0 = timer_now_us();
+        CHECK(world_generate(ploc, p));
+        const u64 pgen_us = timer_now_us() - pt0;
+        const WorldGenStats pst = world_gen_last_stats();
+        const WorldBaked pbake = world_bake_result();
+        CHECK(pst.ok);
+        CHECK(pbake.ok);
+        CHECK(terrain_ready());
+        CHECK(terrain_mode() == LOC_TERRAIN_LEVELS);
+        CHECK(pgen_us < WORLD_GEN_BUDGET_US);
+
+        // Уровни из зон: нижний [0, 3.2], верхний [3.2, 6.4] (рампа).
+        CHECK(terrain_level_count() >= 2u);
+        f32 lf0 = 0, lc0 = 0, lf1 = 0, lc1 = 0;
+        CHECK(terrain_level(0, lf0, lc0));
+        CHECK(terrain_level(1, lf1, lc1));
+        CHECK(std::fabs(lf0 - 0.0f) < 1e-3f && std::fabs(lc0 - 3.2f) < 1e-3f);
+        CHECK(std::fabs(lf1 - 3.2f) < 1e-3f && std::fabs(lc1 - 6.4f) < 1e-3f);
+
+        // Hall (0,0): пол 0, потолок 3.2, уровень 0.
+        const f32 hall_floor_c = world_floor_at(0.0f, 0.0f);
+        const f32 hall_ceil_c = world_ceiling_at(0.0f, 0.0f);
+        const f32 ramp_ceil_c = world_ceiling_at(46.0f, 0.0f);
+        CHECK(std::fabs(world_floor_at(0.0f, 0.0f) - 0.0f) < 1e-3f);
+        CHECK(std::fabs(world_ceiling_at(0.0f, 0.0f) - 3.2f) < 1e-3f);
+        CHECK(world_level_at(0.0f, 0.0f) == 0);
+        CHECK(world_height_at(0.0f, 0.0f) == world_floor_at(0.0f, 0.0f));
+
+        // Пол и потолок постоянны по hall; пол никогда не выше потолка.
+        u32 slab_bad = 0;
+        for (i32 x = -36; x <= 36; x += 6) {
+            for (i32 y = -24; y <= 24; y += 6) {
+                const f32 fl = world_floor_at(static_cast<f32>(x), static_cast<f32>(y));
+                const f32 ce = world_ceiling_at(static_cast<f32>(x), static_cast<f32>(y));
+                if (fl > ce + 1e-3f) ++slab_bad;
+                if (std::fabs(fl) > 1e-3f || std::fabs(ce - 3.2f) > 1e-3f) ++slab_bad;
+            }
+        }
+        CHECK(slab_bad == 0);
+
+        // Рампа (x 40..52): пол монотонно растёт 0 → 3.2, потолок 6.4.
+        f32 prev = -1e30f;
+        u32 mono_bad = 0;
+        f32 ramp_lo = 0, ramp_hi = 0;
+        for (i32 k = 0; k <= 24; ++k) {
+            const f32 x = 40.0f + 12.0f * static_cast<f32>(k) / 24.0f;
+            const f32 fl = world_floor_at(x, 0.0f);
+            if (fl < prev - 1e-4f) ++mono_bad;
+            prev = fl;
+            if (k == 0) ramp_lo = fl;
+            if (k == 24) ramp_hi = fl;
+            // x == 40 — общая граница hall и рампы (потолок = min = 3.2).
+            if (k > 0) {
+                if (world_level_at(x, 0.0f) != 1) ++mono_bad;
+                CHECK(std::fabs(world_ceiling_at(x, 0.0f) - 6.4f) < 1e-3f);
+            }
+        }
+        CHECK(mono_bad == 0);
+        CHECK(std::fabs(ramp_lo - 0.0f) < 1e-2f);
+        CHECK(std::fabs(ramp_hi - 3.2f) < 1e-2f);
+
+        // Непрерывность запросов над/под плитами: шаг 0.5 м, наклон ≤ 0.3.
+        u32 jump_bad = 0;
+        f32 last = world_floor_at(40.0f, 0.0f);
+        for (f32 x = 40.5f; x <= 52.0f; x += 0.5f) {
+            const f32 fl = world_floor_at(x, 0.0f);
+            if (std::fabs(fl - last) > 0.30f) ++jump_bad;
+            last = fl;
+        }
+        CHECK(jump_bad == 0);
+
+        // Вне уровней: пол = база (0), потолок = «бесконечный», уровень -1.
+        CHECK(std::fabs(world_floor_at(60.0f, 0.0f) - 0.0f) < 1e-3f);
+        CHECK(world_ceiling_at(60.0f, 0.0f) >= LEVEL_INF_CEILING);
+        CHECK(world_level_at(60.0f, 0.0f) == -1);
+
+        // Коллизии плит: пол, потолок и рампа попали в треугольники.
+        const u32 lvl_tris = terrain_collision_triangle_count();
+        CHECK(lvl_tris > 0);
+        CHECK(lvl_tris <= MAX_TRIS);
+        CHECK(pbake.terrain_tris == lvl_tris);
+        CHECK(pbake.collision_tris <= MAX_TRIS);
+        u32 floor_tris = 0, ceil_tris = 0, ramp_tris = 0;
+        for (u32 i = 0; i < lvl_tris; ++i) {
+            Vec3 ta, tb, tc;
+            if (!terrain_collision_triangle(i, ta, tb, tc)) { ++slab_bad; break; }
+            const f32 zmin = std::fmin(ta.z, std::fmin(tb.z, tc.z));
+            const f32 zmax = std::fmax(ta.z, std::fmax(tb.z, tc.z));
+            if (zmax < 0.05f) ++floor_tris;                 // пол/низ плиты
+            else if (zmin > 3.0f) ++ceil_tris;              // потолок
+            else if (zmax - zmin > 0.5f) ++ramp_tris;       // наклонная рампа
+        }
+        CHECK(floor_tris > 0);
+        CHECK(ceil_tris > 0);
+        CHECK(ramp_tris > 0);
+
+        // Ворота не торчат из пола/потолка полосы уровня (item 7).
+        u32 gate_bad = 0;
+        for (u32 i = 0; i < p.gate_count && i < GATE_COUNT; ++i) {
+            const Gate& g = p.gate[i];
+            const GateSpec sp = gate_archetype_spec(g.type);
+            const f32 fl = world_floor_at(g.p.x, g.p.y);
+            const f32 ce = world_ceiling_at(g.p.x, g.p.y);
+            bool bad_g = false;
+            if (g.p.z - sp.half_h < fl - 0.05f) bad_g = true;
+            if (ce < LEVEL_INF_CEILING * 0.5f &&
+                g.p.z + sp.half_h > ce + 0.05f) bad_g = true;
+            if (bad_g) {
+                ++gate_bad;
+                if (gate_bad <= 5)
+                    std::printf("  gate_bad i=%u type=%u z=%.2f hh=%.2f floor=%.2f ceil=%.2f\n",
+                                i, static_cast<u32>(g.type),
+                                static_cast<double>(g.p.z), static_cast<double>(sp.half_h),
+                                static_cast<double>(fl), static_cast<double>(ce));
+            }
+        }
+        CHECK(gate_bad == 0);
+
+        // Детерминизм: один seed → тот же хэш уровней и bake; другой seed →
+        // другой мир (маршрут/препятствия), при этом геометрия уровней та же.
+        const u32 lvl_hash = terrain_hash();
+        static Track p2;
+        CHECK(world_generate(ploc, p2));
+        CHECK(terrain_hash() == lvl_hash);
+        CHECK(world_bake_result().hash == pbake.hash);
+        CHECK(world_bake_result().collision_hash == pbake.collision_hash);
+        CHECK(world_bake_result().collision_tris == pbake.collision_tris);
+
+        static LocationDesc ploc2 = ploc;
+        ploc2.seed = ploc.seed + 1u;
+        static Track p3;
+        CHECK(world_generate(ploc2, p3));
+        CHECK(world_bake_result().hash != pbake.hash);   // другой seed → другой мир
+        // Уровни строятся из зон, а не из seed: полосы hall не изменились.
+        CHECK(std::fabs(world_floor_at(0.0f, 0.0f) - 0.0f) < 1e-3f);
+        CHECK(std::fabs(world_ceiling_at(0.0f, 0.0f) - 3.2f) < 1e-3f);
+
+        // Хэш мира учитывает уровни: правка потолка зоны меняет terrain_hash.
+        static LocationDesc ploc3 = ploc;
+        ploc3.zones[0].ceiling = 3.4f;   // hall
+        static Track p4;
+        CHECK(world_generate(ploc3, p4));
+        CHECK(terrain_hash() != lvl_hash);
+
+        std::printf("  parking: gen=%llu us | levels=%u [%.2f..%.2f][%.2f..%.2f] | "
+                    "floor hall=%.2f ramp=%.2f->%.2f ceil hall=%.2f ramp=%.2f | "
+                    "lvl tris=%u (floor %u ceil %u ramp %u) coll=%u/%u | "
+                    "hash=%08x bake=%016llx\n",
+                    static_cast<unsigned long long>(pgen_us), terrain_level_count(),
+                    static_cast<double>(lf0), static_cast<double>(lc0),
+                    static_cast<double>(lf1), static_cast<double>(lc1),
+                    static_cast<double>(hall_floor_c),
+                    static_cast<double>(ramp_lo), static_cast<double>(ramp_hi),
+                    static_cast<double>(hall_ceil_c),
+                    static_cast<double>(ramp_ceil_c),
+                    lvl_tris, floor_tris, ceil_tris, ramp_tris,
+                    pbake.collision_tris, MAX_TRIS, lvl_hash,
+                    static_cast<unsigned long long>(pbake.hash));
+    }
 
     std::printf("  world: gen=%llu us | gates=%u obs=%u sectors=%u | "
                 "verts=%u draw=%u coll=%u (terrain %u obs %u gate %u) "
