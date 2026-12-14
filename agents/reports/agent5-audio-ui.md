@@ -63,10 +63,13 @@
   0 JS-исключений. Ограничение: headless Chrome не принимает инжектированные
   клавиши (SDLK keyboard state), поэтому скриншоты UI сняты с нативного окна
   на рабочем десктопе (тот же UI draw list).
-- **Скриншоты (нативные, снятые вручную):** экран Radio с панелью 16 каналов
-  (CH5+ SWITCH, CH9+ BTN), шаг RANGE (полосы по каналам), DETECT после
-  движения левого стика: `DETECTED CH4 YAW DIR +` (NEXT/RETRY/SKIP/CANCEL),
-  REVIEW: таблица 4 осей с каналом и min/center/max, invert-переключатели,
-  deadband-слайдер, SAVE/RESET/CANCEL.
+- **Скриншоты (нативные, снятые вручную):** `agents/reports/a5-32/`:
+  - `radio.jpg` — экран Radio: панель 16 каналов (тип PROP/SWITCH/MOM, CH9+ BTN),
+    CAL/INPUT статус;
+  - `range.jpg` — шаг RANGE: полосы хода по 8 каналам, FINISH/CANCEL;
+  - `detect.jpg` — DETECT после движения левого стика: `DETECTED CH4 YAW DIR +`,
+    живые значения каналов, NEXT/RETRY/SKIP/CANCEL;
+  - `review.jpg` — REVIEW: таблица 4 осей (канал, min/center/max), invert-переключатели,
+    deadband-слайдер, SAVE/RESET/CANCEL.
 - Ветка запушена: `git push -u origin HEAD`.
-- **PR:** создан через `gh.exe` (см. ссылку в задаче; не мержится этим агентом).
+- **PR:** https://github.com/kotik-1337/fpv_sim/pull/80 (не мержится этим агентом).
