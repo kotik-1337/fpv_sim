@@ -140,3 +140,91 @@
 - PR: [#27](https://github.com/kotik-1337/fpv_sim/pull/27)
   `A3-16: world: fix spawn height on track surface` (создан через
   `C:\Program Files\GitHub CLI\gh.exe`; не смержен).
+
+## A3-42: активный маршрут Open Space (layout)
+
+Ветка: `agent/agent3a-world-terrain/A3-42-open-layout` (от `origin/main` `7967e85`;
+перед PR подтянут `fde17ee` fast-forward).
+
+### [PLAN]
+
+1. Разделить бюджет ворот и гоночный маршрут: `gate[100]` остаётся для рендера и
+   коллизий, активный маршрут 24–36 ворот хранится аддитивно в `Track`.
+2. Отбирать маршрут из уже готового кольца ворот, не меняя геометрию `gate[]`:
+   иначе сдвинутся golden-хэши мира A3-20/A3-21 (`test_qa_regressions`).
+3. Шаг обхода адаптивный по достижимости: поворот между плоскостями ворот ≤ 70°
+   (`GATE_TURN_MAX_DEG`), набор высоты минимизируется (в пределах тяги 5″).
+4. Тематическая разметка элементов по секторам грамматики: старт, флаги, flow,
+   tech, dive.
+5. Аудит относительно рельефа (после слоя [2]): склон, посадка, клиренс dive,
+   контекст мезы-обрыва (`terrain_platform`/`world_height_at`).
+6. Тест `tests/test_open_layout.cpp`: диапазоны, достижимость, детерминизм.
+
+### [PROGRESS]
+
+Файлы:
+
+- `include/world/track.h` (аддитивно, существующие поля не тронуты):
+  `ROUTE_MAX = 64`, `ROUTE_COUNT_MIN/MAX = 24/36`, `ROUTE_LENGTH_MIN/MAX = 300/450 м`,
+  `ROUTE_TURN_MAX_DEG = 70`, `ROUTE_CLIMB_MAX_DEG = 50`, `ROUTE_SLOPE_MAX = tan(15°)`;
+  `RouteGateKind` (start/flag/flow/tech/dive); в конец `Track` добавлены
+  `u16 route[64]`, `u8 route_kind[64]`, `u32 route_count`, `f32 route_length`,
+  `u32 route_hash`; объявлены `route_profile`, `route_gate_kind_name`,
+  `RouteAudit`/`track_route_audit`.
+- `src/world/track_layout.cpp`: `fill_route` в слое [1] (после `fill_gates`):
+  обход кольца от ворот 0 с адаптивным шагом 1..5, минимизирующим набор высоты
+  при повороте ≤ 70°, замыкание последний → первый проверяется отдельно;
+  `fill_route_kinds` (первый — START, ещё два FLAG на старте, chicane → TECH,
+  максимальный сброс высотного сектора → DIVE); `track_route_audit` — целостность,
+  поворот/набор высоты, по террейну: склон ≤ tan(15°), зазор над землёй,
+  клиренс dive-сегмента, ближайшая меза. Отдельный substream
+  (`track.seed ^ 0xA3A34242`) не меняет поток rng слоя, поэтому golden-хэши мира
+  остались прежними (`test_qa_regressions` зелёный без правок).
+- `tests/test_open_layout.cpp` (новый): контракт полей, аудит, детерминизм на двух
+  прогонах, другой seed → другой маршрут, робастность по 64 seed'ам.
+
+Метрики (`locations/open_dune.loc`: archetype open, seed 0xC0FFEE):
+
+```
+route: 30 gates, length 331.82 m, hash 48288b10, turn 65.3 deg,
+       climb 26.6 deg, dive drop 2.69 m, mesa 55.4 m
+64 seeds: gates 25..33, length 316.9..354.9 m
+```
+
+Карта маршрута (индекс ворот:вид@высота, м):
+
+```
+0:start@4.1  5:flag@3.9  8:flag@3.7  12:flow@3.3  14:flow@3.5  18:flow@2.9
+20:flow@2.9  23:flow@3.0  26:flow@2.9  31:flow@2.6  34:flow@2.6  39:flow@3.6
+40:flow@3.6  44:flow@3.2  49:flow@3.3  51:tech@3.4  55:tech@3.6  57:tech@3.5
+60:tech@3.2  63:tech@3.3  66:tech@3.4  68:tech@3.2  73:tech@2.1  76:tech@1.9
+81:flow@6.7  85:flow@8.3  90:flow@8.7  91:flow@8.7  94:dive@8.8  99:flow@6.1
+```
+
+Детерминизм: два вызова `world_generate(open, 0xC0FFEE)` дают бит-в-бит одинаковые
+`route[]`, `route_kind[]`, `route_count`, `route_length`, `route_hash`; FNV-1a
+маршрута `0x48288B10` (тест повторяет побайтовый FNV-1a независимо).
+`seed 0xC0FFEF` → другой маршрут.
+
+### Ограничения и точки интеграции
+
+- `LocationDesc` в слой [1] оркестратор пока не передаёт (в `world_generate_impl`
+  доходит только `loc.seed`), поэтому маршрут строится по профилю Open Space
+  `route_profile(0)`; seed локации берётся из `.loc`. Профили garage/stadium
+  зафиксированы в `route_profile` для A3-46/A3-50.
+- Слой [1] идёт до террейна [2]: dive-ворота стоят в высотном секторе с
+  гарантированным сбросом, а посадка/склон/меза проверяются аудитом после [2].
+  Перенос dive-ворота на мезу потребует post-terrain хука в оркестраторе (3c) и
+  пересчёта golden-хэшей (6/3f), поэтому сделан не здесь.
+- `route[]` ещё не подключён к lap/HUD (A3-35/A3-36, гейт 3): данные готовы,
+  потребители появятся отдельной задачей.
+
+### [DONE]
+
+- `.\scripts\build_native.ps1` → exit 0; ctest **41/41 passed** (40 прежних + `test_open_layout`).
+- Меза в контексте dive: ближайший `terrain_platform` в 55.4 м (< 80 м видимости).
+- Сборка и тесты зелёные; блокеров нет.
+- Коммит: `A3-42: world: open space race route layout` (efb25ce).
+- PR: [#68](https://github.com/kotik-1337/fpv_sim/pull/68) `A3-42: world: open space race route layout`
+  (создан через REST API GitHub CLI-токеном: `gh` в этой среде не проходит TLS до
+  `api.github.com`, а `git push` работает; PR не смержен).
