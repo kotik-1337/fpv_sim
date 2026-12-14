@@ -9,8 +9,10 @@ namespace fs {
 
 namespace {
 
-// Копия ворот трассы: Track живёт в sim-слое, а таймеру нужен доступ каждый
-// кадр (POD без heap, 100 ворот ≈ 2.8 КБ BSS).
+// Копия ворот трассы в порядке активного маршрута: Track живёт в sim-слое, а
+// таймеру нужен доступ каждый кадр (POD без heap, 100 ворот ≈ 2.8 КБ BSS).
+// A3-58: логический индекс i = i-е ворота маршрута (route[i]); без маршрута -
+// прежний порядок Track::gate.
 Gate g_gates[GATE_COUNT];
 u32 g_gate_count = 0;
 
@@ -156,8 +158,30 @@ bool lap_gate_cross(const Gate& g, const Vec3& from, const Vec3& to) {
 }
 
 void lap_init(const Track& track) {
-    g_gate_count = track.gate_count < GATE_COUNT ? track.gate_count : GATE_COUNT;
-    for (u32 i = 0; i < g_gate_count; ++i) g_gates[i] = track.gate[i];
+    const u32 gate_count = track.gate_count < GATE_COUNT ? track.gate_count : GATE_COUNT;
+
+    // A3-58: активный маршрут (docs §7.1). Если route[] валиден - ворота
+    // копируются в порядке облёта: детекция (gate_pass), FSM, сплиты и HUD
+    // дальше работают по логическим индексам 0..route_count-1 без правок.
+    // Невалидный маршрут (индекс вне диапазона, дубликат) - прежний режим.
+    u32 n = gate_count;
+    bool routed = false;
+    if (track.route_count > 0 && track.route_count <= ROUTE_MAX) {
+        bool seen[GATE_COUNT] = {false};
+        bool ok = true;
+        for (u32 i = 0; i < track.route_count; ++i) {
+            const u32 g = track.route[i];
+            if (g >= gate_count || seen[g]) { ok = false; break; }
+            seen[g] = true;
+        }
+        if (ok) { n = track.route_count; routed = true; }
+    }
+    g_gate_count = n;
+    for (u32 i = 0; i < n; ++i) {
+        const u32 g = routed ? static_cast<u32>(track.route[i]) : i;
+        g_gates[i] = track.gate[g];
+    }
+
     gate_pass_init(g_pass, g_gate_count);
     reset_progress();
     g_best_s = 0.0f;
