@@ -224,3 +224,7 @@ route: 30 gates, length 331.82 m, hash 48288b10, turn 65.3 deg,
 - `.\scripts\build_native.ps1` → exit 0; ctest **41/41 passed** (40 прежних + `test_open_layout`).
 - Меза в контексте dive: ближайший `terrain_platform` в 55.4 м (< 80 м видимости).
 - Сборка и тесты зелёные; блокеров нет.
+- Коммит: `A3-42: world: open space race route layout` (efb25ce).
+- PR: [#68](https://github.com/kotik-1337/fpv_sim/pull/68) `A3-42: world: open space race route layout`
+  (создан через REST API GitHub CLI-токеном: `gh` в этой среде не проходит TLS до
+  `api.github.com`, а `git push` работает; PR не смержен).
