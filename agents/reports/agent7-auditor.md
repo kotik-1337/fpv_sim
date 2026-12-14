@@ -52,3 +52,23 @@
 - Итоги: 3 архетипа локаций с обязательными элементами/правилами/запретами; 13 типов ворот; алгоритм hit-детекции с таблицей краевых случаев; машина состояний индикации; DSL `.loc` с EBNF, валидацией, детерминизмом, hot reload и 3 примерами; 16 рекомендаций `A7-11-R01..R16`; эпик `A9-08` с 13 подзадачами и DoD.
 - Новых дефектных ID не заводилось; наблюдения G1–G8 привязаны к существующему бэклогу.
 - Коммит: `A7-11: research: track and location design`.
+## A7-12 (research): RadioMaster Pocket/EdgeTX — автодетект осей, классификация каналов, захват центра
+
+Ветка: `agent/agent7-auditor/A7-12-radio-channels-research` (worktree `fa97b6/agent3d`, от `origin/main` = `064becb`).
+Отчёт: `audit/2026-12-14_08-34-32/radio-calibration-research.md` (+ краткий `report.md`).
+
+### [PLAN]
+- Прочитать HID/CRSF-код (`hid.h`, `hid_crsf.cpp`), логику калибровки (`ui/calibration.*`, `ui/radio.cpp`), ТЗ §2.8/§6.11, `docs/features/real-radio.md`.
+- Веб-ресерч: EdgeTX `usb_joystick.cpp` + user manual, CRSF/Betaflight, RadioMaster Pocket, гайды калибровки Liftoff/Velocidrone/fpv0.
+- Ответить: почему «CH5», почему «2000→1500», почему центр не успевает; предложить алгоритм автодетекта, классификацию, краевые случаи и задачи с DoD для A4/A5c/A5/A6.
+
+### [PROGRESS]
+- EdgeTX Classic report = 19 байт: 3 байта кнопок + 8×u16 осей (X,Y,Z,Rx,Ry,Rz,Slider,Dial); оси 11-битные, центр 1024 (`channelOutputs + 1024`); Advanced = N осей + кнопки, лимит 2048.
+- Код: `raw_to_us()` = `2048 - raw` → центр 1024 отображается как 2000, максимум как 1500.
+- Код: парсер читает оси с байта 0 → в Classic оси сдвинуты на 3 байта; CH5 = `Z_hi|Rx_lo<<8` → реагирует на газ/roll.
+- Код: `CAL_*` = `ch[0..3]` без mapping; окна 64/256 семплов; частичная калибровка принимается; `buttons` u16 при 24 кнопках EdgeTX.
+- Тесты `test_hid`/`test_radio_qa` закрепляют центр 2048.
+
+### [DONE]
+- Отчёт: `audit/2026-12-14_08-34-32/radio-calibration-research.md` (453 строки): таблица фактов F1-F24 с источниками, 12 находок `A7-12-F01..F12` (2×P0, 4×P1, 5×P2, 1×P3), псевдокод мастера, классификация каналов, стратегия центра, 17 краевых случаев, задачи A4-17..21 / A5-26..34 / A6-23..27 с DoD.
+- Коммит: `A7-12: research: radio channel detection and calibration`.
