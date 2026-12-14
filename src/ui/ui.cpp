@@ -621,8 +621,8 @@ void screen_radio_wizard(const UiContext& ctx) {
 
     bool save = false, reset_btn = false, cancel = false;
 
-    // Шаг 1: полный диапазон по всем каналам, тумблеры не оси. Без таймаута:
-    // Enter = закончить/пропустить (неполный диапазон заблокирует SAVE).
+    // Шаг 1: покрутить стики, все 16 каналов, тумблеры не оси. Без таймаута:
+    // Enter = закончить; неполный ход допустим (A5-35).
     if (step == RADIO_CAL_RANGE) {
         push_text(x, b.row, radio_cal_status(), COL_TEXT);
         for (u32 ch = 0; ch < CAL_CHANNELS; ++ch)
@@ -692,7 +692,8 @@ void screen_radio_wizard(const UiContext& ctx) {
     }
 
     // Шаг 3 REVIEW: таблица осей (канал из детекта), инверсия по осям и общий
-    // deadband. SAVE активен только при полном маппинге и полном диапазоне.
+    // deadband. SAVE активен при назначенных 4 осях и невырожденных диапазонах
+    // (неполный ход не блокирует, A5-35).
     const StickCalibration& d = radio_cal_draft();
     static const char* const inv_ids[CAL_AXES] = {"INV ROL", "INV PIT", "INV THR", "INV YAW"};
     for (u32 a = 0; a < CAL_AXES; ++a) {

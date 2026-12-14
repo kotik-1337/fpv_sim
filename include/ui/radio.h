@@ -18,11 +18,14 @@ namespace fs {
 // Пока пульт не откалиброван, его сигналы не попадают в FCInput (нейтраль
 // Mode 2). Клавиатурный эмулятор не гейтится.
 //
-// A5-32: шаги без таймаутов, каждый завершается действием пользователя:
-//   RANGE  - двигать все стики по полному ходу, Enter = закончить/пропустить;
-//   DETECT - по одной оси (YAW, THROTTLE, ROLL, PITCH), NEXT/RETRY/SKIP;
+// A5-32/A5-35: шаги без таймаутов, каждый завершается действием пользователя:
+//   RANGE  - покрутить стики по кругу (16 каналов, неполный ход допустим),
+//            Enter = закончить; кандидаты в оси - пропорциональные каналы;
+//   DETECT - по одной оси (YAW, THROTTLE, ROLL, PITCH), channel/invert по
+//            направленному движению, NEXT/RETRY/SKIP;
 //   REVIEW - таблица осей, invert/deadband, SAVE/RESET/CANCEL.
-// SAVE доступен только когда все 4 оси найдены и диапазоны полные.
+// SAVE доступен, когда все 4 оси назначены и диапазоны не вырождены
+// (cal_can_save); полнота хода до 1000/2000 не требуется.
 
 // Шаг мастера калибровки.
 enum RadioCalStep : u8 {
@@ -60,18 +63,18 @@ RadioCalStep radio_cal_step();
 const char* radio_cal_status();     // подсказка шага (HUD-строка)
 
 // --- Шаг RANGE ---
-// Прогресс полного хода канала 0..7 (0 у тумблеров).
+// Прогресс хода канала 0..15 (0 у тумблеров/кнопок).
 f32 radio_cal_range_progress(u32 channel);
 // Тумблер/кнопка по живой классификации (не участвует в осях).
 bool radio_cal_channel_is_switch(u32 channel);
-// Enter: посчитать диапазон и перейти к DETECT (даже если ход неполный:
-// SAVE в REVIEW тогда недоступен).
+// Enter: посчитать диапазон и перейти к DETECT. Неполный ход сохраняется:
+// SAVE в REVIEW зависит от назначения осей и невырожденности диапазонов.
 void radio_cal_range_finish();
 
 // --- Шаг DETECT ---
 u32  radio_cal_detect_axis();      // текущая ось CAL_ROLL..CAL_YAW
 u32  radio_cal_detect_step_no();   // 1..CAL_AXES для подписи «N/4»
-u32  radio_cal_detect_channel();   // найденный канал 0..7 или 0xFF
+u32  radio_cal_detect_channel();   // найденный канал 0..15 или 0xFF
 bool radio_cal_detect_inverted();  // движение против ожидаемого направления
 u8   radio_cal_detect_status();    // CalDetectStatus
 // NEXT: зафиксировать найденный канал и перейти к следующей оси (на последней -
@@ -86,9 +89,9 @@ void radio_cal_detect_skip();
 // Черновик: min/max/center/endpoints/source_ch заполнены cal_detect_fill,
 // reverse_mask/deadband правятся пользователем.
 const StickCalibration& radio_cal_draft();
-// Канал оси по итогам детекта (0..7) или 0xFF, если ось не найдена.
+// Канал оси по итогам детекта (0..15) или 0xFF, если ось не найдена.
 u32 radio_cal_axis_channel(u32 axis);
-// Все 4 оси найдены и диапазоны полные - только тогда SAVE активен.
+// Все 4 оси назначены и диапазоны не вырождены (cal_can_save) - SAVE активен.
 bool radio_cal_can_save();
 void radio_cal_set_deadband(f32 us);
 f32  radio_cal_deadband();
@@ -104,9 +107,9 @@ bool radio_cal_draft_commit();
 // --- Панель каналов (A5-32) ---
 // Последний поданный семпл (нули, если ещё не было).
 const StickSample& radio_cal_sample();
-// Значение слота 0..15: оси 0..7 из семпла, CH9..16 из битов кнопок (1000/2000).
+// A5-35: значение слота 0..15; CH9..16, пришедшие битами buttons, - 1000/2000.
 i16 radio_cal_channel_value(u32 ch);
-// Живая классификация осей 0..7 (для 8..15 - CAL_CH_NONE, это кнопки).
+// Живая классификация каналов 0..15 (кнопки классифицируются как дискретные).
 CalChannelKind radio_cal_channel_kind(u32 ch);
 // Кнопка CH9..CH16 нажата (bit ch-8).
 bool radio_cal_button_pressed(u32 ch);

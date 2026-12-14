@@ -71,6 +71,19 @@ void apply_axis_map(const StickCalibration& cal) {
     hid_set_axis_map(m);
 }
 
+// A5-35: калибровка видит все 16 слотов. Classic/advanced с < 8 осями
+// присылает CH9..CH16 битами buttons, а не осями: показываем и классифицируем
+// их как каналы 1000/2000, чтобы кнопки были видны и не попали в оси.
+StickSample channel_view(const StickSample& s) {
+    StickSample v = s;
+    u32 axes = s.axis_count != 0 ? s.axis_count : 8;
+    if (axes > CAL_CHANNELS) axes = CAL_CHANNELS;
+    for (u32 ch = 8; ch < CAL_CHANNELS; ++ch) {
+        if (ch >= axes) v.ch[ch] = ((s.buttons >> (ch - 8)) & 1u) ? 2000 : 1000;
+    }
+    return v;
+}
+
 u32 detect_axis_at(u32 pos) {
     return pos < CAL_AXES ? RADIO_DETECT_ORDER[pos] : 0xFFFFFFFFu;
 }
@@ -82,12 +95,25 @@ void detect_begin() {
                      g_radio.has_last ? g_radio.last.ch : nullptr);
 }
 
+// A5-35: достигнуты ли номинальные края 1000/2000. Нет - REVIEW показывает
+// предупреждение о неполном ходе, но SAVE не блокирует.
+bool calibration_reaches_edges(const StickCalibration& c) {
+    constexpr i16 EDGE_SLACK = 100;   // допуск на 125%/шум у краёв
+    for (u32 a = 0; a < CAL_AXES; ++a) {
+        if (c.endpoint_lo[a] > CAL_RAW_MIN + EDGE_SLACK) return false;
+        if (c.endpoint_hi[a] < CAL_RAW_MAX - EDGE_SLACK) return false;
+    }
+    return true;
+}
+
 void enter_review() {
     g_radio.step = RADIO_CAL_REVIEW;
     g_radio.draft_filled = cal_detect_fill(g_radio.detect, g_radio.range_res, g_radio.draft);
     if (g_radio.draft_filled) {
         g_radio.deadband = static_cast<f32>(g_radio.draft.deadband[0]);
-        set_status("CHECK AND SAVE");
+        // A5-35: неполный ход - предупреждение, но SAVE разрешён.
+        set_status(calibration_reaches_edges(g_radio.draft) ? "CHECK AND SAVE"
+                                                            : "PARTIAL RANGE - SAVE OK");
     } else {
         set_status("MAPPING INCOMPLETE");
     }
@@ -158,17 +184,19 @@ void radio_cal_cancel() {
 
 void radio_cal_feed(const StickSample& s) {
     ensure_init();
-    g_radio.last = s;
+    // A5-35: CH9..CH16 из buttons раскладываются в слоты 8..15.
+    const StickSample view = channel_view(s);
+    g_radio.last = view;
     g_radio.has_last = true;
 
     // Панель каналов классифицируется всегда (в т.ч. вне мастера), чтобы
     // CH5+ показывались как SWITCH/MOMENTARY, а не как оси.
-    for (u32 c = 0; c < CAL_CHANNELS; ++c) cal_watch_push(g_radio.monitor[c], s.ch[c]);
+    for (u32 c = 0; c < CAL_CHANNELS; ++c) cal_watch_push(g_radio.monitor[c], view.ch[c]);
 
     if (g_radio.step == RADIO_CAL_RANGE) {
-        cal_range_push(g_radio.range, s);
+        cal_range_push(g_radio.range, view);
     } else if (g_radio.step == RADIO_CAL_DETECT) {
-        cal_detect_push(g_radio.detect, s);
+        cal_detect_push(g_radio.detect, view);
     }
 }
 
@@ -208,10 +236,12 @@ void radio_cal_range_finish() {
     cal_range_finish(g_radio.range, g_radio.range_res);
     g_radio.step = RADIO_CAL_DETECT;
     g_radio.detect_pos = 0;
-    // Тумблеры из RANGE не участвуют в автодетекте осей.
+    // Тумблеры из RANGE не участвуют в автодетекте осей, а оси ищутся
+    // только среди пропорциональных кандидатов шага «покрути стики» (A5-35).
     cal_detect_ignore_switches(g_radio.detect, g_radio.range_res.switch_mask);
+    cal_detect_set_candidates(g_radio.detect, g_radio.range_res.candidate_mask);
     detect_begin();
-    set_status(g_radio.range_res.complete ? "RANGE OK" : "RANGE INCOMPLETE");
+    set_status(g_radio.range_res.complete ? "RANGE OK" : "RANGE PARTIAL");
 }
 
 // --- Шаг DETECT ------------------------------------------------------------
@@ -290,9 +320,9 @@ u32 radio_cal_axis_channel(u32 axis) {
 bool radio_cal_can_save() {
     ensure_init();
     if (g_radio.step != RADIO_CAL_REVIEW) return false;
-    // Полный диапазон по всем осям (шаг RANGE) и все 4 оси найдены (DETECT).
-    return g_radio.range_res.complete && g_radio.draft_filled &&
-           cal_validate(g_radio.draft);
+    // A5-35: все 4 оси назначены (draft_filled) и диапазоны не вырождены.
+    // Полнота хода до 1000/2000 не требуется - неполный ход сохраняется.
+    return g_radio.draft_filled && cal_can_save(g_radio.draft);
 }
 
 void radio_cal_set_deadband(f32 us) {
