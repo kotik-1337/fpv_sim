@@ -276,6 +276,15 @@ public:
         handle_ = open_index(index_);
         if (handle_ == INVALID_HANDLE_VALUE) return false;
         HidD_SetNumInputBuffers(handle_, 64);   // меньше буфер → меньше лаг
+        // A4-20: объявленная длина input-отчёта для диагностики пробы.
+        PHIDP_PREPARSED_DATA pp = nullptr;
+        if (HidD_GetPreparsedData(handle_, &pp)) {
+            HIDP_CAPS caps;
+            std::memset(&caps, 0, sizeof(caps));
+            if (HidP_GetCaps(pp, &caps) == HIDP_STATUS_SUCCESS)
+                hid_set_input_report_length(caps.InputReportByteLength);
+            HidD_FreePreparsedData(pp);
+        }
         pending_ = false;
         return true;
     }
@@ -300,6 +309,8 @@ public:
         bool parsed = false;
         if (ok && bytes > 0) {
             const u64 t = timer_now_us();
+            // A4-20: сырой отчёт для --radio-probe (sink в игре не задан).
+            hid_emit_raw_report(buf_, static_cast<u32>(bytes));
             parsed = hid_parse_crsf_report(buf_, static_cast<u32>(bytes),
                                           t, ++seq_, out);
         }
