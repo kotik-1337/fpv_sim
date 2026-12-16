@@ -15,6 +15,7 @@
 #include "world/structures.h"
 
 #include "world/gate_pass.h"   // A3-56: GATE_PASS_DRONE_MARGIN для раскладки ladder
+#include "world/loc_dsl.h"     // A3-45: зоны/правила/кит текущей локации
 #include "world/texture_gen.h"
 #include "world/track.h"
 #include "world/terrain.h"
@@ -164,6 +165,21 @@ Palette palette_at(u32 sector) {
     const SectorPalette& p = world_sector_palette(sector);
     Palette out;
     out.tint = world_sector_tint(sector);
+    out.accent = p.accent;
+    out.rock = p.rock;
+    out.wood = p.wood;
+    out.foliage = p.foliage;
+    out.ground = p.ground;
+    return out;
+}
+
+// A3-45: палитра гаража (`world_archetype_palette(WORLD_PAL_GARAGE, …)`, 3e).
+// Тинт — нейтральный множитель ≈1; бетон берём из rock/ground, акцент
+// (hazard/неон) — из accent/glow.
+Palette garage_palette_at(u32 sector) {
+    const SectorPalette& p = world_archetype_palette(WORLD_PAL_GARAGE, sector);
+    Palette out;
+    out.tint = p.tint;
     out.accent = p.accent;
     out.rock = p.rock;
     out.wood = p.wood;
@@ -901,6 +917,10 @@ u32 obstacle_vert_cost(u16 arch, u8 tier) {
         case OBS_ARCH_FRAME:   return 192;
         case OBS_ARCH_SLAB:    return 156;
         case OBS_ARCH_TOWER:   return 336;
+        // A3-45: гаражный кит (фактическая эмиссия ниже оценки).
+        case OBS_ARCH_CAR:      return 312;
+        case OBS_ARCH_GCOLUMN:  return 240;
+        case OBS_ARCH_GBARRIER: return 144;
         default:               return 228;
     }
 }
@@ -1345,6 +1365,135 @@ void emit_barrier(WorldBuilder& b, const Obstacle& o, u32 variant, u32 detail,
     }
 }
 
+// ── A3-45: эмиттеры кита garage_concrete_v1 ──────────────────────────
+// Бетонные колонны с hazard-полосой снизу (square/round), машины одного
+// масштаба (sedan/hatch/suv + hero-фургон), барьеры и колёсные упоры.
+// Коллизия у всех трёх — OBB из Track.obs; визуал не выходит за OBB.
+// Проходы эмиссии по материалу: объект гаража может состоять из бетона и
+// hazard-полосы, поэтому геометрия каждого материала выпускается своим
+// пассом по всем объектам — секции builder'а не дробятся (draw calls ≤ 40).
+constexpr u32 GARAGE_PASS_ALL      = 0xFFu;
+constexpr u32 GARAGE_PASS_CONCRETE = 0u;
+constexpr u32 GARAGE_PASS_METAL    = 1u;
+constexpr u32 GARAGE_PASS_HAZARD   = 2u;
+
+void emit_garage_column(WorldBuilder& b, const Obstacle& o, u32 variant,
+                        u32 pass, Rng32& rng, const Palette& pal) {
+    (void)rng;
+    (void)pal;
+    const Palette gpal = garage_palette_at(0);
+    const Vec3 base = v3_sub(o.p, Vec3{0.0f, 0.0f, o.half.z});
+    const f32 h = o.half.z * 2.0f;
+    const f32 side = o.half.x;
+    const Vec3 concrete = col_mix(gpal.rock, gpal.ground, 0.35f);
+    const f32 band = GARAGE_HAZARD_H < h ? GARAGE_HAZARD_H : h * 0.5f;
+    const bool sq = (variant & 1u) == 0;
+    if (pass == GARAGE_PASS_ALL || pass == GARAGE_PASS_CONCRETE) {
+        if (sq) {
+            b.set_color(col_mul(concrete, 0.92f));
+            emit_box(b, v3_add(base, Vec3{0.0f, 0.0f, h * 0.5f}), o.q,
+                     Vec3{side, side, h * 0.5f}, WORLD_MAT_CONCRETE);
+            b.set_color(col_mul(concrete, 1.08f));
+            emit_box(b, v3_add(base, Vec3{0.0f, 0.0f, h - 0.06f}), o.q,
+                     Vec3{side * 1.10f, side * 1.10f, 0.06f}, WORLD_MAT_CONCRETE);
+        } else {
+            b.set_color(col_mul(concrete, 0.92f));
+            emit_prism(b, base, o.q, side, side, side * 0.96f, side * 0.96f, h,
+                       10, WORLD_MAT_CONCRETE, true, false);
+        }
+    }
+    if (pass == GARAGE_PASS_ALL || pass == GARAGE_PASS_HAZARD) {
+        b.set_color(gpal.accent);
+        if (sq) {
+            emit_box(b, v3_add(base, Vec3{0.0f, 0.0f, band * 0.5f}), o.q,
+                     Vec3{side * 1.06f, side * 1.06f, band * 0.5f}, WORLD_MAT_HAZARD);
+        } else {
+            emit_prism(b, base, o.q, side * 1.05f, side * 1.05f, side * 1.05f,
+                       side * 1.05f, band, 10, WORLD_MAT_HAZARD, false, false);
+        }
+    }
+}
+
+void emit_garage_car(WorldBuilder& b, const Obstacle& o, u32 variant,
+                     u32 pass, Rng32& rng, const Palette& pal) {
+    if (pass != GARAGE_PASS_ALL && pass != GARAGE_PASS_METAL) return;
+    (void)rng;
+    (void)pal;
+    const Palette gpal = garage_palette_at(0);
+    const Vec3 base = v3_sub(o.p, Vec3{0.0f, 0.0f, o.half.z});
+    const f32 hl = o.half.x;        // полудлина (локальный X)
+    const f32 hw = o.half.y;        // полуширина (локальный Y)
+    const f32 H = o.half.z * 2.0f;  // высота кузова
+    const u32 v = variant % GARAGE_CAR_VARIANTS;
+    Vec3 body;
+    switch (v) {
+        case 0:  body = col_mix(gpal.tint, gpal.accent, 0.18f); break;          // sedan
+        case 1:  body = col_mix(gpal.tint, Vec3{0.55f, 0.60f, 0.66f}, 0.55f); break;  // hatch
+        case 2:  body = col_mix(gpal.tint, Vec3{0.30f, 0.34f, 0.30f}, 0.55f); break;  // suv
+        default: body = col_mix(gpal.tint, Vec3{0.78f, 0.78f, 0.74f}, 0.55f); break;  // van
+    }
+    const Vec3 glass = col_mul(gpal.tint, 0.35f);
+    const Vec3 dark = col_mul(gpal.ground, 0.30f);
+    b.set_color(body);
+    emit_box(b, v3_add(base, Vec3{0.0f, 0.0f, H * 0.38f}), o.q,
+             Vec3{hl, hw, H * 0.30f}, WORLD_MAT_METAL);
+    if (v == 3) {
+        // фургон: высокая надстройка на всю длину
+        b.set_color(body);
+        emit_box(b, v3_add(base, Vec3{0.0f, 0.0f, H * 0.72f}), o.q,
+                 Vec3{hl * 0.92f, hw * 0.96f, H * 0.28f}, WORLD_MAT_METAL);
+    } else {
+        b.set_color(body);
+        emit_box(b, v3_add(base, Vec3{-hl * 0.10f, 0.0f, H * 0.70f}), o.q,
+                 Vec3{hl * 0.52f, hw * 0.90f, H * 0.20f}, WORLD_MAT_METAL);
+        b.set_color(glass);
+        emit_box(b, v3_add(base, Vec3{-hl * 0.10f, 0.0f, H * 0.74f}), o.q,
+                 Vec3{hl * 0.40f, hw * 0.86f, H * 0.10f}, WORLD_MAT_METAL);
+    }
+    // колёса: короткие блоки у углов, внутри OBB (коллизия — корпус)
+    b.set_color(dark);
+    const f32 wr = H * 0.16f;
+    for (u32 s = 0; s < 2; ++s) {
+        const f32 sx = s ? 1.0f : -1.0f;
+        for (u32 t = 0; t < 2; ++t) {
+            const f32 sy = t ? 1.0f : -1.0f;
+            emit_box(b, v3_add(base, Vec3{sx * hl * 0.62f, sy * hw * 0.98f, wr}),
+                     o.q, Vec3{hl * 0.16f, 0.06f, wr}, WORLD_MAT_METAL);
+        }
+    }
+}
+
+void emit_garage_barrier(WorldBuilder& b, const Obstacle& o, u32 variant,
+                         u32 pass, Rng32& rng, const Palette& pal) {
+    (void)rng;
+    (void)pal;
+    const Palette gpal = garage_palette_at(0);
+    const Vec3 base = v3_sub(o.p, Vec3{0.0f, 0.0f, o.half.z});
+    if ((variant & 1u) == 0) {
+        // колёсный упор: hazard-брусок с тёмной вставкой
+        if (pass != GARAGE_PASS_ALL && pass != GARAGE_PASS_HAZARD) return;
+        b.set_color(gpal.accent);
+        emit_box(b, o.p, o.q, o.half, WORLD_MAT_HAZARD);
+        b.set_color(col_mul(gpal.tint, 0.5f));
+        emit_box(b, v3_add(o.p, Vec3{0.0f, 0.0f, o.half.z * 0.2f}), o.q,
+                 Vec3{o.half.x * 0.18f, o.half.y * 1.02f, o.half.z * 0.9f},
+                 WORLD_MAT_HAZARD);
+    } else {
+        // бетонный барьер с hazard-гребнем
+        if (pass == GARAGE_PASS_ALL || pass == GARAGE_PASS_CONCRETE) {
+            b.set_color(col_mix(gpal.rock, gpal.ground, 0.3f));
+            emit_box(b, v3_add(base, Vec3{0.0f, 0.0f, o.half.z * 0.72f}), o.q,
+                     Vec3{o.half.x, o.half.y, o.half.z * 0.72f}, WORLD_MAT_CONCRETE);
+        }
+        if (pass == GARAGE_PASS_ALL || pass == GARAGE_PASS_HAZARD) {
+            b.set_color(gpal.accent);
+            emit_box(b, v3_add(base, Vec3{0.0f, 0.0f, o.half.z * 1.62f}), o.q,
+                     Vec3{o.half.x * 1.04f, o.half.y * 1.02f, o.half.z * 0.30f},
+                     WORLD_MAT_HAZARD);
+        }
+    }
+}
+
 void emit_obstacle(WorldBuilder& b, const Obstacle& o, u32 variant, u8 tier,
                    Rng32& rng, const Palette& pal) {
     const u32 detail = tier_detail(tier);
@@ -1356,6 +1505,9 @@ void emit_obstacle(WorldBuilder& b, const Obstacle& o, u32 variant, u8 tier,
         case OBS_ARCH_FRAME:   emit_frame(b, o, variant, detail, rng, pal); break;
         case OBS_ARCH_SLAB:    emit_slab(b, o, variant, detail, rng, pal); break;
         case OBS_ARCH_TOWER:   emit_tower(b, o, variant, detail, rng, pal); break;
+        case OBS_ARCH_CAR:      emit_garage_car(b, o, variant, GARAGE_PASS_ALL, rng, pal); break;
+        case OBS_ARCH_GCOLUMN:  emit_garage_column(b, o, variant, GARAGE_PASS_ALL, rng, pal); break;
+        case OBS_ARCH_GBARRIER: emit_garage_barrier(b, o, variant, GARAGE_PASS_ALL, rng, pal); break;
         default:               emit_barrier(b, o, variant, detail, rng, pal); break;
     }
 }
@@ -1390,6 +1542,8 @@ u32 measure_obstacle_verts(u32 seed, const Obstacle& o, u32 variant, u8 tier,
 // (публичный PropPlacement из structures.h).
 static PropPlacement g_place_log[OBSTACLE_COUNT];
 static PlacementStats g_pstats;
+// A3-45: диагностика кита garage_concrete_v1 за последнюю генерацию.
+static GarageKitStats g_garage_stats;
 // A3-39: верхняя оценка вершин уже размещённых объектов. Эмиссия
 // отложена до конца размещения (группировка по материалам), поэтому
 // бюджет проверяется по сумме оценок, а не по b.count.
@@ -1845,6 +1999,10 @@ MaterialId obstacle_primary_material(u16 arch, u32 variant) {
         case OBS_ARCH_BARRIER: return WORLD_MAT_WOOD;
         case OBS_ARCH_COLUMN:  return (variant % 4u == 3u) ? WORLD_MAT_FOLIAGE
                                                            : WORLD_MAT_ROCK;
+        // A3-45: гаражный кит.
+        case OBS_ARCH_CAR:      return WORLD_MAT_METAL;
+        case OBS_ARCH_GCOLUMN:  return WORLD_MAT_CONCRETE;
+        case OBS_ARCH_GBARRIER: return WORLD_MAT_HAZARD;
         default:              return WORLD_MAT_ROCK;
     }
 }
@@ -1852,7 +2010,7 @@ MaterialId obstacle_primary_material(u16 arch, u32 variant) {
 void emit_obstacles(WorldBuilder& b, const Track& track) {
     static const MaterialId order[] = {WORLD_MAT_ROCK, WORLD_MAT_WOOD,
                                        WORLD_MAT_FOLIAGE, WORLD_MAT_METAL,
-                                       WORLD_MAT_HAZARD};
+                                       WORLD_MAT_HAZARD, WORLD_MAT_CONCRETE};
     for (u32 m = 0; m < sizeof(order) / sizeof(order[0]); ++m) {
         for (u32 id = 0; id < track.obs_count; ++id) {
             const Obstacle& o = track.obs[id];
@@ -1904,11 +2062,356 @@ void measure_negative_space(const PlaceCtx& pc, const Track& track) {
 // Размещение препятствий: квоты композиций 1-3-9 по секторам (A3-39), затем
 // плотностный добор сеткой и «дротиками» (та же маска, низший приоритет),
 // чтобы бюджет Track был заполнен полностью.
+// ── A3-45: размещение кита garage_concrete_v1 ─────────────────────────
+// Эмиссия гаража пассами по материалу (CONCRETE → METAL → HAZARD): секций
+// ровно по числу использованных материалов, а не по числу объектов.
+void emit_garage_obstacles(WorldBuilder& b, const Track& track) {
+    static const u32 passes[3] = {GARAGE_PASS_CONCRETE, GARAGE_PASS_METAL,
+                                  GARAGE_PASS_HAZARD};
+    for (u32 pi = 0; pi < 3; ++pi) {
+        const u32 pass = passes[pi];
+        for (u32 id = 0; id < track.obs_count; ++id) {
+            const Obstacle& o = track.obs[id];
+            const PropPlacement& pl = g_place_log[id];
+            if (o.type != OBS_ARCH_CAR && o.type != OBS_ARCH_GCOLUMN &&
+                o.type != OBS_ARCH_GBARRIER) continue;
+            if (b.capacity - b.count < obstacle_vert_cost(o.type, pl.tier)) continue;
+            Rng32 visual = local_rng(track.seed, id);
+            const Palette pal = palette_at(pl.sector);
+            switch (o.type) {
+                case OBS_ARCH_CAR:
+                    emit_garage_car(b, o, pl.variant, pass, visual, pal);
+                    break;
+                case OBS_ARCH_GCOLUMN:
+                    emit_garage_column(b, o, pl.variant, pass, visual, pal);
+                    break;
+                default:
+                    emit_garage_barrier(b, o, pl.variant, pass, visual, pal);
+                    break;
+            }
+        }
+    }
+}
+
+// Зоны и правила локации: hall (сетка колонн, лампы/короба), bay (машины и
+// упоры). Высоты берутся у уровней A3-44 (world_floor_at / world_ceiling_at):
+// колонны и машины стоят на полу этажа, лампы/короба — у потолка.
+const LocZone* loc_find_zone_name(const LocationDesc& loc, const char* name) {
+    for (u32 i = 0; i < loc.zone_count && i < LOC_MAX_ZONES; ++i)
+        if (std::strcmp(loc.zones[i].name, name) == 0) return &loc.zones[i];
+    return nullptr;
+}
+
+const LocZone* loc_find_zone_tag(const LocationDesc& loc, const char* tag) {
+    for (u32 i = 0; i < loc.zone_count && i < LOC_MAX_ZONES; ++i)
+        if (std::strcmp(loc.zones[i].tag, tag) == 0) return &loc.zones[i];
+    return nullptr;
+}
+
+// Потолок/пол этажа в точке: уровни A3-44, иначе — поля зоны.
+f32 garage_floor_at(const LocZone* z, f32 x, f32 y) {
+    const f32 wf = world_floor_at(x, y);
+    if (std::isfinite(wf)) return wf;
+    return z ? z->floor : 0.0f;
+}
+f32 garage_ceiling_at(const LocZone* z, f32 x, f32 y) {
+    const f32 wc = world_ceiling_at(x, y);
+    if (std::isfinite(wc) && wc < LEVEL_INF_CEILING * 0.5f) return wc;
+    return z ? z->ceiling : GARAGE_COLUMN_H;
+}
+
+// Кандидат парковочного места: позиция, сторона упора и удалённость от
+// трассы (для устойчивого выбора hero-слота вне коридора).
+struct GarageBaySlot {
+    f32 x, y;
+    u8 row;
+    f32 clearance;   // расстояние до трассы минус габарит
+};
+
+void place_garage_kit(WorldBuilder& b, Track& track, const LocationDesc& loc) {
+    PlaceCtx pc;
+    track_points_init(pc);
+    const f32 corridor = loc.corridor_clear > 0.0f ? loc.corridor_clear : 1.5f;
+
+    const LocZone* hall = loc_find_zone_name(loc, "hall");
+    if (!hall) hall = loc_find_zone_tag(loc, "concrete");
+    if (!hall && loc.zone_count > 0) hall = &loc.zones[0];
+    const LocZone* bay = loc_find_zone_name(loc, "bay_a");
+    if (!bay) bay = loc_find_zone_tag(loc, "parking");
+
+    g_garage_stats.floor_ref = hall ? garage_floor_at(hall, 0.0f, 0.0f) : 0.0f;
+    g_garage_stats.ceiling_ref = hall ? garage_ceiling_at(hall, 0.0f, 0.0f) : 0.0f;
+
+    // ── Колонны: строго по сетке GARAGE_GRID_STEP (8×8 м), от начала
+    // координат; высота — до потолка этажа (не выше 3.2 м).
+    if (hall) {
+        const f32 hx0 = std::fmin(hall->p[0], hall->p[2]);
+        const f32 hx1 = std::fmax(hall->p[0], hall->p[2]);
+        const f32 hy0 = std::fmin(hall->p[1], hall->p[3]);
+        const f32 hy1 = std::fmax(hall->p[1], hall->p[3]);
+        const i32 ix0 = static_cast<i32>(std::ceil(hx0 / GARAGE_GRID_STEP - 1e-4f));
+        const i32 ix1 = static_cast<i32>(std::floor(hx1 / GARAGE_GRID_STEP + 1e-4f));
+        const i32 iy0 = static_cast<i32>(std::ceil(hy0 / GARAGE_GRID_STEP - 1e-4f));
+        const i32 iy1 = static_cast<i32>(std::floor(hy1 / GARAGE_GRID_STEP + 1e-4f));
+        for (i32 gy = iy0; gy <= iy1 && track.obs_count < OBSTACLE_COUNT; ++gy) {
+            for (i32 gx = ix0; gx <= ix1 && track.obs_count < OBSTACLE_COUNT; ++gx) {
+                const f32 x = static_cast<f32>(gx) * GARAGE_GRID_STEP;
+                const f32 y = static_cast<f32>(gy) * GARAGE_GRID_STEP;
+                const f32 fl = garage_floor_at(hall, x, y);
+                const f32 ce = garage_ceiling_at(hall, x, y);
+                f32 h = GARAGE_COLUMN_H;
+                if (ce - fl < 1.0f) continue;
+                if (ce - fl < h) h = ce - fl;
+                Obstacle o;
+                o.p = Vec3{x, y, fl + h * 0.5f};
+                o.q = yaw_quat(0.0f);
+                o.half = Vec3{GARAGE_COLUMN_HALF, GARAGE_COLUMN_HALF, h * 0.5f};
+                o.type = OBS_ARCH_GCOLUMN;
+                o.id = 0;
+                const f32 rad = std::sqrt(o.half.x * o.half.x + o.half.y * o.half.y);
+                if (dist_to_track_xy(pc, x, y, nullptr) - rad < corridor + 0.25f) {
+                    ++g_pstats.rejected_corridor;
+                    continue;
+                }
+                if (!gate_clear_r(track, o.p, rad)) {
+                    ++g_pstats.rejected_gate;
+                    continue;
+                }
+                const f32 dsx = x - track.spawn.x, dsy = y - track.spawn.y;
+                if (dsx * dsx + dsy * dsy < 36.0f) {   // стартовая площадка 6 м
+                    ++g_pstats.rejected_arena;
+                    continue;
+                }
+                if (!poisson_ok(track, o, 0.5f)) {
+                    ++g_pstats.rejected_poisson;
+                    continue;
+                }
+                const u32 variant = world_mix_u32(
+                    track.seed ^ (static_cast<u32>(gx) * 0x9E3779B9u +
+                                  static_cast<u32>(gy) * 0x85EBCA6Bu)) & 1u;
+                o.id = static_cast<u16>(track.obs_count);
+                const Palette gpal = garage_palette_at(0);
+                const u32 need = measure_obstacle_verts(track.seed, o, variant,
+                                                        PROP_TIER_SUPPORTING, gpal);
+                if (g_planned_verts + need > b.capacity - b.count) {
+                    ++g_pstats.rejected_budget;
+                    continue;
+                }
+                g_planned_verts += need;
+                track.obs[track.obs_count++] = o;
+                g_place_log[o.id] = PropPlacement{2, PROP_ANCHOR_GRID,
+                                                  PROP_TIER_SUPPORTING,
+                                                  static_cast<u8>(variant), 0};
+                ++g_pstats.placed_anchor[PROP_ANCHOR_GRID];
+                ++g_pstats.placed_tier[PROP_TIER_SUPPORTING];
+                ++g_garage_stats.columns;
+                if (variant) {
+                    ++g_garage_stats.columns_round;
+                    ++g_garage_stats.modules[GARAGE_COLUMN_ROUND];
+                } else {
+                    ++g_garage_stats.columns_square;
+                    ++g_garage_stats.modules[GARAGE_COLUMN_SQUARE];
+                }
+            }
+        }
+    }
+
+    // ── Машины: bay-паттерн (ряды в боксе), на полу, длинной осью в бокс
+    // (поперёк проезда не стоят). Сначала приоритет у зоны bay_a; если
+    // трасса/ворота полностью её накрывают, свободные места ищутся в hall.
+    // Кандидаты сортируются по зазору — hero-фургон занимает лучший слот.
+    if (hall) {
+        const f32 hx0 = std::fmin(hall->p[0], hall->p[2]);
+        const f32 hx1 = std::fmax(hall->p[0], hall->p[2]);
+        const f32 hy0 = std::fmin(hall->p[1], hall->p[3]);
+        const f32 hy1 = std::fmax(hall->p[1], hall->p[3]);
+        const f32 bx0 = bay ? std::fmin(bay->p[0], bay->p[2]) : hx0;
+        const f32 bx1 = bay ? std::fmax(bay->p[0], bay->p[2]) : hx0;
+        const f32 by0 = bay ? std::fmin(bay->p[1], bay->p[3]) : hy0;
+        const f32 by1 = bay ? std::fmax(bay->p[1], bay->p[3]) : hy0;
+        GarageBaySlot slots[160];
+        u32 slot_n = 0;
+        const f32 car_rad = std::sqrt(GARAGE_CAR_HALF_L * GARAGE_CAR_HALF_L +
+                                      GARAGE_CAR_HALF_W * GARAGE_CAR_HALF_W);
+        const f32 row_mid = 0.5f * (hy0 + hy1);
+        // Ряды с шагом 2.6 м по Y; внутри ряда — шаг 1.3 м по X. Оставляем
+        // только слоты, где кузов (габарит фургона) целиком в hall, вне
+        // коридора трассы и вне капсулы ворот.
+        for (f32 y = hy0 + 2.6f; y <= hy1 - 2.6f + 1e-4f; y += 2.6f) {
+            for (f32 x = hx0 + 1.2f; x <= hx1 - 1.2f + 1e-4f; x += 1.3f) {
+                if (x - GARAGE_VAN_HALF_W < hx0 - 1e-4f ||
+                    x + GARAGE_VAN_HALF_W > hx1 + 1e-4f) continue;
+                if (y - GARAGE_VAN_HALF_L < hy0 - 1e-4f ||
+                    y + GARAGE_VAN_HALF_L > hy1 + 1e-4f) continue;
+                const f32 dsx = x - track.spawn.x, dsy = y - track.spawn.y;
+                if (dsx * dsx + dsy * dsy < 64.0f) continue;   // стартовая площадка 8 м
+                const f32 fl = garage_floor_at(hall, x, y);
+                const f32 clr = dist_to_track_xy(pc, x, y, nullptr) - car_rad;
+                if (clr < corridor + 0.25f) { ++g_pstats.rejected_corridor; continue; }
+                // 6 м от центра ворот без расширения на кузов: рама ~2 м,
+                // такой зазор гарантирует, что машина не стоит в проёме.
+                if (!gate_clear_r(track, Vec3{x, y, fl}, 0.0f)) {
+                    ++g_pstats.rejected_gate;
+                    continue;
+                }
+                const bool in_bay = bay && x >= bx0 && x <= bx1 &&
+                                    y >= by0 && y <= by1;
+                if (slot_n < 160) {
+                    const u8 row = (y < row_mid) ? 0u : 1u;
+                    slots[slot_n++] = GarageBaySlot{x, y, row,
+                                                    clr + (in_bay ? 100.0f : 0.0f)};
+                }
+            }
+        }
+        // Сортировка по приоритету (bay) и зазору убыванию.
+        for (u32 i = 1; i < slot_n; ++i) {
+            GarageBaySlot cur = slots[i];
+            u32 j = i;
+            while (j > 0 && slots[j - 1].clearance < cur.clearance) {
+                slots[j] = slots[j - 1];
+                --j;
+            }
+            slots[j] = cur;
+        }
+        u32 placed_cars = 0;
+        const u32 car_target = slot_n < 10u ? slot_n : 10u;
+        for (u32 si = 0; si < slot_n && placed_cars < car_target; ++si) {
+            const GarageBaySlot& s = slots[si];
+            const bool hero = (placed_cars == 0) || (placed_cars == 5);
+            const u32 variant = hero ? 3u
+                : (world_mix_u32(track.seed ^ (si * 0x9E3779B9u + 0x51ED270Bu)) % 3u);
+            const f32 hw = hero ? GARAGE_VAN_HALF_W : GARAGE_CAR_HALF_W;
+            const f32 hl = hero ? GARAGE_VAN_HALF_L : GARAGE_CAR_HALF_L;
+            const f32 hh = hero ? GARAGE_VAN_HALF_H : GARAGE_CAR_HALF_H;
+            const f32 fl = garage_floor_at(hall, s.x, s.y);
+            Obstacle o;
+            o.p = Vec3{s.x, s.y, fl + hh};
+            o.q = yaw_quat(STRUCT_PI * 0.5f);   // длинная ось вдоль Y (в бокс)
+            o.half = Vec3{hl, hw, hh};
+            o.type = OBS_ARCH_CAR;
+            o.id = 0;
+            if (!poisson_ok(track, o, 0.0f)) {
+                ++g_pstats.rejected_poisson;
+                continue;
+            }
+            o.id = static_cast<u16>(track.obs_count);
+            const Palette gpal = garage_palette_at(0);
+            const u32 need = measure_obstacle_verts(track.seed, o, variant,
+                                                    PROP_TIER_SUPPORTING, gpal);
+            if (g_planned_verts + need > b.capacity - b.count) {
+                ++g_pstats.rejected_budget;
+                continue;
+            }
+            g_planned_verts += need;
+            track.obs[track.obs_count++] = o;
+            g_place_log[o.id] = PropPlacement{2, PROP_ANCHOR_BAY,
+                                              PROP_TIER_SUPPORTING,
+                                              static_cast<u8>(variant), 0};
+            ++g_pstats.placed_anchor[PROP_ANCHOR_BAY];
+            ++g_pstats.placed_tier[PROP_TIER_SUPPORTING];
+            ++g_garage_stats.cars;
+            ++placed_cars;
+            if (hero) {
+                ++g_garage_stats.hero_vans;
+                ++g_garage_stats.modules[GARAGE_CAR_VAN];
+            } else {
+                const u16 car_mod = variant == 0 ? GARAGE_CAR_SEDAN
+                                  : (variant == 1 ? GARAGE_CAR_HATCH : GARAGE_CAR_SUV);
+                ++g_garage_stats.modules[car_mod];
+            }
+
+            // Колёсный упор у носа машины (сторона от проезда).
+            const f32 sign = (s.row == 0) ? -1.0f : 1.0f;
+            Obstacle stop;
+            stop.p = Vec3{s.x, s.y + sign * 2.6f, fl + 0.08f};
+            stop.q = yaw_quat(0.0f);
+            stop.half = Vec3{0.90f, 0.12f, 0.08f};
+            stop.type = OBS_ARCH_GBARRIER;
+            stop.id = 0;
+            if (poisson_ok(track, stop, 0.0f)) {
+                stop.id = static_cast<u16>(track.obs_count);
+                const u32 need2 = measure_obstacle_verts(track.seed, stop, 0u,
+                                                         PROP_TIER_FILLER, gpal);
+                if (g_planned_verts + need2 <= b.capacity - b.count) {
+                    g_planned_verts += need2;
+                    track.obs[track.obs_count++] = stop;
+                    g_place_log[stop.id] = PropPlacement{1, PROP_ANCHOR_BAY,
+                                                         PROP_TIER_FILLER, 0, 0};
+                    ++g_pstats.placed_anchor[PROP_ANCHOR_BAY];
+                    ++g_pstats.placed_tier[PROP_TIER_FILLER];
+                    ++g_garage_stats.wheel_stops;
+                    ++g_garage_stats.modules[GARAGE_WHEEL_STOP];
+                }
+            }
+        }
+    }
+
+    // ── Барьеры вдоль дальней стены hall (с зазором от коридора).
+    if (hall) {
+        const f32 hx1 = std::fmax(hall->p[0], hall->p[2]);
+        const f32 hy0 = std::fmin(hall->p[1], hall->p[3]);
+        const f32 hy1 = std::fmax(hall->p[1], hall->p[3]);
+        const f32 bx = hx1 - 1.0f;
+        const f32 brad = std::sqrt(0.15f * 0.15f + 1.2f * 1.2f);
+        for (f32 y = hy0 + 4.0f; y <= hy1 - 4.0f; y += 8.0f) {
+            if (track.obs_count >= OBSTACLE_COUNT) break;
+            const f32 fl = garage_floor_at(hall, bx, y);
+            Obstacle o;
+            o.p = Vec3{bx, y, fl + 0.55f};
+            o.q = yaw_quat(0.0f);
+            o.half = Vec3{0.15f, 1.20f, 0.55f};
+            o.type = OBS_ARCH_GBARRIER;
+            o.id = 0;
+            if (dist_to_track_xy(pc, bx, y, nullptr) - brad < corridor + 0.25f) {
+                ++g_pstats.rejected_corridor;
+                continue;
+            }
+            if (!gate_clear_r(track, o.p, brad)) { ++g_pstats.rejected_gate; continue; }
+            if (!poisson_ok(track, o, 0.0f)) {
+                ++g_pstats.rejected_poisson;
+                continue;
+            }
+            o.id = static_cast<u16>(track.obs_count);
+            const Palette gpal = garage_palette_at(0);
+            const u32 need = measure_obstacle_verts(track.seed, o, 1u,
+                                                    PROP_TIER_SUPPORTING, gpal);
+            if (g_planned_verts + need > b.capacity - b.count) {
+                ++g_pstats.rejected_budget;
+                continue;
+            }
+            g_planned_verts += need;
+            track.obs[track.obs_count++] = o;
+            g_place_log[o.id] = PropPlacement{2, PROP_ANCHOR_WALL,
+                                              PROP_TIER_SUPPORTING, 1, 0};
+            ++g_pstats.placed_anchor[PROP_ANCHOR_WALL];
+            ++g_pstats.placed_tier[PROP_TIER_SUPPORTING];
+            ++g_garage_stats.barriers;
+            ++g_garage_stats.modules[GARAGE_BARRIER];
+        }
+    }
+
+    g_garage_stats.collisions = track.obs_count;
+    g_pstats.hash = world_mix_u32(g_pstats.hash ^ track.obs_count);
+    g_garage_stats.hash = g_pstats.hash;
+
+    // Эмиссия после размещения: группы по материалам (секции builder'а).
+    emit_garage_obstacles(b, track);
+}
+
 void place_obstacles(WorldBuilder& b, Rng32& rng, Track& track) {
     g_pstats = PlacementStats{};
     g_pstats.hash = 2166136261u;
+    g_garage_stats = GarageKitStats{};
     g_planned_verts = 0;
     for (u32 i = 0; i < OBSTACLE_COUNT; ++i) g_place_log[i] = PropPlacement{0, 0, 0, 0, 0};
+
+    // A3-45: гараж (parking.loc) использует кит garage_concrete_v1 вместо
+    // открытого 1-3-9-скаттера. Открытый мир ниже не меняется.
+    const LocationDesc* loc = world_location_current();
+    if (loc && loc->archetype == LOC_ARCH_GARAGE) {
+        place_garage_kit(b, track, *loc);
+        return;
+    }
 
     PlaceCtx pc;
     track_points_init(pc);
@@ -2027,6 +2530,13 @@ enum DecorShape : u16 {
     DECOR_SHAPE_KIT_WINDSOCK,   // ветроуказатель
     DECOR_SHAPE_KIT_START_ARCH, // стартовая арка
     DECOR_SHAPE_KIT_DIVE_DECK,  // площадка для dive с обрыва
+    // A3-45: неколлизирующее наполнение гаража (потолок/стены).
+    DECOR_SHAPE_GAR_LAMP,       // люминесцентная лампа/неоновая трубка
+    DECOR_SHAPE_GAR_VENT_DUCT,  // короб вентиляции под потолком
+    DECOR_SHAPE_GAR_VENT_GRILLE,// решётка
+    DECOR_SHAPE_GAR_VENT_PIPE,  // труба
+    DECOR_SHAPE_GAR_SIGN,       // знак hazard/exit/номер зоны
+    DECOR_SHAPE_GAR_EXTINGUISHER, // огнетушитель на стене
     DECOR_SHAPE_COUNT
 };
 
@@ -2060,6 +2570,9 @@ enum DecorRule : u8 {
     DECOR_RULE_KIT_WINDSOCK,       // ветроуказатель
     DECOR_RULE_KIT_START_ARCH,     // стартовая арка
     DECOR_RULE_KIT_DIVE_DECK,      // площадка для dive с обрыва
+    // A3-45: правила наполнения гаража (лимит decor_rule[16]).
+    DECOR_RULE_GAR_CEILING = 14,   // лампы, короба, решётки, трубы (ceiling)
+    DECOR_RULE_GAR_WALL,           // знаки и огнетушители (wall)
     DECOR_RULE_COUNT
 };
 
@@ -2079,6 +2592,13 @@ u32 decor_vert_cost(u16 shape) {
         case DECOR_SHAPE_KIT_WINDSOCK:   return 160;
         case DECOR_SHAPE_KIT_START_ARCH: return 420;
         case DECOR_SHAPE_KIT_DIVE_DECK:  return 360;
+        // A3-45: наполнение гаража.
+        case DECOR_SHAPE_GAR_LAMP:        return 168;
+        case DECOR_SHAPE_GAR_VENT_DUCT:   return 120;
+        case DECOR_SHAPE_GAR_VENT_GRILLE: return 156;
+        case DECOR_SHAPE_GAR_VENT_PIPE:   return 120;
+        case DECOR_SHAPE_GAR_SIGN:        return 96;
+        case DECOR_SHAPE_GAR_EXTINGUISHER: return 156;
         default:                  return 96;   // STRIPE: 2×8 квадов
     }
 }
@@ -2106,6 +2626,12 @@ MaterialId decor_material(u16 shape) {
         case DECOR_SHAPE_KIT_MESA:       return WORLD_MAT_ROCK;
         case DECOR_SHAPE_KIT_WINDSOCK:   return WORLD_MAT_METAL;
         case DECOR_SHAPE_KIT_START_ARCH: return WORLD_MAT_GATE;
+        case DECOR_SHAPE_GAR_LAMP:
+        case DECOR_SHAPE_GAR_SIGN:        return WORLD_MAT_MARKER;
+        case DECOR_SHAPE_GAR_VENT_DUCT:
+        case DECOR_SHAPE_GAR_VENT_GRILLE:
+        case DECOR_SHAPE_GAR_VENT_PIPE:
+        case DECOR_SHAPE_GAR_EXTINGUISHER: return WORLD_MAT_METAL;
         default:                        return WORLD_MAT_MARKER;
     }
 }
@@ -2121,8 +2647,209 @@ bool decor_spacing_ok(const DecorItem* items, u32 n, Vec3 p, f32 min_d) {
     return true;
 }
 
+// A3-45: наполнение гаража слоем [4] (без коллизий). Каждый элемент — из
+// правила с якорем: ceiling (лампы, короба, решётки, трубы), wall (знаки,
+// огнетушители). Всё привязано к потолку/стене этажа A3-44, висящих в
+// воздухе пропсов нет; колонны/машины/упоры — слой [3] (Track.obs).
+void collect_garage_decorations(DecorItem* items, u32& n, u32* per_sector,
+                                const Track& track, const LocationDesc& loc) {
+    const LocZone* hall = loc_find_zone_name(loc, "hall");
+    if (!hall) hall = loc_find_zone_tag(loc, "concrete");
+    if (!hall && loc.zone_count > 0) hall = &loc.zones[0];
+    if (!hall) return;
+    const f32 x0 = std::fmin(hall->p[0], hall->p[2]);
+    const f32 x1 = std::fmax(hall->p[0], hall->p[2]);
+    const f32 y0 = std::fmin(hall->p[1], hall->p[3]);
+    const f32 y1 = std::fmax(hall->p[1], hall->p[3]);
+    const f32 floor_ref = garage_floor_at(hall, 0.0f, 0.0f);
+    (void)floor_ref;
+
+    u32 lamp_n = 0, duct_n = 0, grille_n = 0, pipe_n = 0, sign_n = 0, ext_n = 0;
+    f32 lamp_min = 1e30f, lamp_max = -1e30f;
+    f32 vent_min = 1e30f, vent_max = -1e30f;
+
+    // 1. Люминесцентные лампы/неоновые трубки на потолке: сетка 16×12 м
+    //    со сдвигом 4 м от осей колонн (лампы висят между колоннами).
+    for (f32 y = y0 + 4.0f; y <= y1 - 4.0f; y += 12.0f) {
+        for (f32 x = x0 + 4.0f; x <= x1 - 4.0f; x += 16.0f) {
+            const f32 ce = garage_ceiling_at(hall, x, y);
+            const f32 fl = garage_floor_at(hall, x, y);
+            if (ce - fl < 2.6f) continue;
+            const u32 sec = sector_at(track, x, y);
+            DecorItem it;
+            it.p = Vec3{x, y, ce - GARAGE_LAMP_DROP};
+            it.q = yaw_quat(0.0f);
+            it.kind = 2;
+            it.shape = DECOR_SHAPE_GAR_LAMP;
+            it.rule = DECOR_RULE_GAR_CEILING;
+            it.anchor = PROP_ANCHOR_CEILING;
+            it.palette = static_cast<u16>(sec);
+            it.aux = static_cast<u16>(world_mix_u32(track.seed ^
+                          (lamp_n * 0x9E3779B9u)) & 3u);
+            it.a = 1.8f;   // полудлина трубки
+            it.b = ce;
+            if (decor_push(items, n, per_sector, sec, it)) {
+                ++lamp_n;
+                if (it.p.z < lamp_min) lamp_min = it.p.z;
+                if (it.p.z > lamp_max) lamp_max = it.p.z;
+            }
+        }
+    }
+
+    // 2. Вентиляция под потолком: короба вдоль стен, решётки, труба.
+    for (u32 row = 0; row < 2; ++row) {
+        const f32 y = (row == 0) ? y0 + 1.5f : y1 - 1.5f;
+        for (f32 x = x0 + 4.0f; x <= x1 - 4.0f; x += 12.0f) {
+            const f32 ce = garage_ceiling_at(hall, x, y);
+            const f32 fl = garage_floor_at(hall, x, y);
+            if (ce - fl < 2.6f) continue;
+            const u32 sec = sector_at(track, x, y);
+            DecorItem it;
+            it.p = Vec3{x, y, ce - 0.35f};
+            it.q = yaw_quat(0.0f);
+            it.kind = 2;
+            it.shape = DECOR_SHAPE_GAR_VENT_DUCT;
+            it.rule = DECOR_RULE_GAR_CEILING;
+            it.anchor = PROP_ANCHOR_CEILING;
+            it.palette = static_cast<u16>(sec);
+            it.aux = 0;
+            it.a = 1.6f;   // полудлина короба
+            it.b = ce;
+            if (decor_push(items, n, per_sector, sec, it)) {
+                ++duct_n;
+                const f32 z = it.p.z;
+                if (z < vent_min) vent_min = z;
+                if (z > vent_max) vent_max = z;
+            }
+        }
+    }
+    // Решётки в торцах коробов.
+    for (u32 row = 0; row < 2; ++row) {
+        const f32 y = (row == 0) ? y0 + 1.5f : y1 - 1.5f;
+        for (f32 x = x0 + 10.0f; x <= x1 - 4.0f; x += 24.0f) {
+            const f32 ce = garage_ceiling_at(hall, x, y);
+            if (ce < 0.5f) continue;
+            const u32 sec = sector_at(track, x, y);
+            DecorItem it;
+            it.p = Vec3{x, y, ce - 0.12f};
+            it.q = yaw_quat(0.0f);
+            it.kind = 2;
+            it.shape = DECOR_SHAPE_GAR_VENT_GRILLE;
+            it.rule = DECOR_RULE_GAR_CEILING;
+            it.anchor = PROP_ANCHOR_CEILING;
+            it.palette = static_cast<u16>(sec);
+            it.aux = 0;
+            it.a = 0.5f;
+            it.b = ce;
+            if (decor_push(items, n, per_sector, sec, it)) {
+                ++grille_n;
+                if (it.p.z < vent_min) vent_min = it.p.z;
+                if (it.p.z > vent_max) vent_max = it.p.z;
+            }
+        }
+    }
+    // Труба вдоль потолка (один ряд).
+    {
+        const f32 y = y0 + 2.7f;
+        for (f32 x = x0 + 4.0f; x <= x1 - 4.0f; x += 12.0f) {
+            const f32 ce = garage_ceiling_at(hall, x, y);
+            const f32 fl = garage_floor_at(hall, x, y);
+            if (ce - fl < 2.6f) continue;
+            const u32 sec = sector_at(track, x, y);
+            DecorItem it;
+            it.p = Vec3{x, y, ce - 0.22f};
+            it.q = yaw_quat(0.0f);
+            it.kind = 2;
+            it.shape = DECOR_SHAPE_GAR_VENT_PIPE;
+            it.rule = DECOR_RULE_GAR_CEILING;
+            it.anchor = PROP_ANCHOR_CEILING;
+            it.palette = static_cast<u16>(sec);
+            it.aux = 0;
+            it.a = 1.6f;
+            it.b = ce;
+            if (decor_push(items, n, per_sector, sec, it)) {
+                ++pipe_n;
+                if (it.p.z < vent_min) vent_min = it.p.z;
+                if (it.p.z > vent_max) vent_max = it.p.z;
+            }
+        }
+    }
+
+    // 3. Знаки hazard/exit/номер зоны — на дальней стене этажа.
+    {
+        const f32 wx = x1 - 0.15f;
+        const f32 ys[3] = {y0 + 6.0f, 0.5f * (y0 + y1), y1 - 6.0f};
+        for (u32 k = 0; k < 3; ++k) {
+            const f32 ce = garage_ceiling_at(hall, wx, ys[k]);
+            const f32 fl = garage_floor_at(hall, wx, ys[k]);
+            if (ce - fl < 2.6f) continue;
+            const u32 sec = sector_at(track, wx, ys[k]);
+            DecorItem it;
+            it.p = Vec3{wx, ys[k], fl + 2.2f};
+            it.q = yaw_quat(0.0f);
+            it.kind = 2;
+            it.shape = DECOR_SHAPE_GAR_SIGN;
+            it.rule = DECOR_RULE_GAR_WALL;
+            it.anchor = PROP_ANCHOR_WALL;
+            it.palette = static_cast<u16>(sec);
+            it.aux = static_cast<u16>(k);   // 0 hazard, 1 exit, 2 зона
+            it.a = 0.0f;
+            it.b = 0.0f;
+            if (decor_push(items, n, per_sector, sec, it)) ++sign_n;
+        }
+    }
+
+    // 4. Огнетушители на стене у пола.
+    {
+        const f32 wx = x1 - 0.25f;
+        const f32 ys[2] = {y0 + 10.0f, y1 - 9.0f};
+        for (u32 k = 0; k < 2; ++k) {
+            const f32 fl = garage_floor_at(hall, wx, ys[k]);
+            const u32 sec = sector_at(track, wx, ys[k]);
+            DecorItem it;
+            it.p = Vec3{wx, ys[k], fl + 0.55f};
+            it.q = yaw_quat(0.0f);
+            it.kind = 2;
+            it.shape = DECOR_SHAPE_GAR_EXTINGUISHER;
+            it.rule = DECOR_RULE_GAR_WALL;
+            it.anchor = PROP_ANCHOR_WALL;
+            it.palette = static_cast<u16>(sec);
+            it.aux = 0;
+            it.a = 0.0f;
+            it.b = 0.0f;
+            if (decor_push(items, n, per_sector, sec, it)) ++ext_n;
+        }
+    }
+
+    g_garage_stats.lamps = lamp_n;
+    g_garage_stats.vent_ducts = duct_n;
+    g_garage_stats.vent_grilles = grille_n;
+    g_garage_stats.vent_pipes = pipe_n;
+    g_garage_stats.signs = sign_n;
+    g_garage_stats.extinguishers = ext_n;
+    g_garage_stats.lamp_z_min = lamp_n ? lamp_min : g_garage_stats.ceiling_ref;
+    g_garage_stats.lamp_z_max = lamp_n ? lamp_max : g_garage_stats.ceiling_ref;
+    g_garage_stats.vent_z_min = (duct_n + grille_n + pipe_n) ? vent_min
+                                                             : g_garage_stats.ceiling_ref;
+    g_garage_stats.vent_z_max = (duct_n + grille_n + pipe_n) ? vent_max
+                                                             : g_garage_stats.ceiling_ref;
+    g_garage_stats.modules[GARAGE_LAMP] = lamp_n;
+    g_garage_stats.modules[GARAGE_VENT_DUCT] = duct_n;
+    g_garage_stats.modules[GARAGE_VENT_GRILLE] = grille_n;
+    g_garage_stats.modules[GARAGE_VENT_PIPE] = pipe_n;
+    g_garage_stats.modules[GARAGE_SIGN_HAZARD] = sign_n;
+    g_garage_stats.modules[GARAGE_EXTINGUISHER] = ext_n;
+}
+
 void collect_decorations(DecorItem* items, u32& n, u32* per_sector, Rng32& rng,
                          const Track& track) {
+    // A3-45: гараж наполняется китом garage_concrete_v1 вместо открытых
+    // декораций (столбики/кусты/флаги).
+    const LocationDesc* loc = world_location_current();
+    if (loc && loc->archetype == LOC_ARCH_GARAGE) {
+        collect_garage_decorations(items, n, per_sector, track, *loc);
+        return;
+    }
     PlaceCtx pc;
     track_points_init(pc);
     // 1. Столбики-маркеры вдоль трассы, попеременно по сторонам.
@@ -2731,6 +3458,81 @@ void emit_decor(WorldBuilder& b, const DecorItem& it, MaterialId mat) {
             emit_beam(b, v3_add(it.p, Vec3{-2.0f, 0.0f, dh}),
                       v3_add(it.p, Vec3{-3.0f, 0.0f, 0.1f}), 0.10f, 0.5f, mat);
         } break;
+        case DECOR_SHAPE_GAR_LAMP: {
+            const Palette gpal = garage_palette_at(it.palette);
+            const SectorPalette& sp = world_archetype_palette(WORLD_PAL_GARAGE,
+                                                              it.palette);
+            const f32 hl = it.a;
+            b.set_color(col_mul(gpal.rock, 0.70f));
+            emit_box(b, v3_add(it.p, Vec3{0.0f, 0.0f, 0.06f}), it.q,
+                     Vec3{hl, 0.13f, 0.05f}, mat);
+            b.set_color(emissive_vertex_color(sp.glow));
+            emit_box(b, v3_add(it.p, Vec3{0.0f, 0.0f, -0.04f}), it.q,
+                     Vec3{hl * 0.94f, 0.05f, 0.05f}, mat);
+            b.set_color(col_mul(gpal.rock, 0.50f));
+            for (u32 s = 0; s < 2; ++s) {
+                const f32 sgn = s ? 1.0f : -1.0f;
+                emit_box(b, v3_add(it.p, Vec3{sgn * hl * 0.80f, 0.0f, 0.14f}),
+                         it.q, Vec3{0.04f, 0.04f, 0.10f}, mat);
+            }
+        } break;
+        case DECOR_SHAPE_GAR_VENT_DUCT: {
+            const Palette gpal = garage_palette_at(it.palette);
+            const f32 hl = it.a;
+            b.set_color(col_mul(gpal.rock, 0.85f));
+            emit_box(b, it.p, it.q, Vec3{hl, 0.22f, 0.14f}, mat);
+            b.set_color(col_mul(gpal.rock, 0.65f));
+            for (u32 s = 0; s < 2; ++s) {
+                const f32 sgn = s ? 1.0f : -1.0f;
+                emit_box(b, v3_add(it.p, Vec3{sgn * hl * 0.60f, 0.0f, 0.0f}),
+                         it.q, Vec3{0.06f, 0.25f, 0.18f}, mat);
+            }
+        } break;
+        case DECOR_SHAPE_GAR_VENT_GRILLE: {
+            const Palette gpal = garage_palette_at(it.palette);
+            const f32 hl = it.a;
+            b.set_color(col_mul(gpal.rock, 0.80f));
+            emit_box(b, it.p, it.q, Vec3{hl, 0.42f, 0.05f}, mat);
+            b.set_color(col_mul(gpal.rock, 0.45f));
+            for (u32 k = 0; k < 3; ++k) {
+                emit_box(b, v3_add(it.p, Vec3{0.0f, -0.22f + 0.22f *
+                                              static_cast<f32>(k), 0.06f}),
+                         it.q, Vec3{hl * 0.90f, 0.05f, 0.03f}, mat);
+            }
+        } break;
+        case DECOR_SHAPE_GAR_VENT_PIPE: {
+            const Palette gpal = garage_palette_at(it.palette);
+            const f32 hl = it.a;
+            b.set_color(col_mul(gpal.rock, 0.70f));
+            emit_box(b, it.p, it.q, Vec3{hl, 0.07f, 0.07f}, mat);
+            b.set_color(col_mul(gpal.rock, 0.50f));
+            for (u32 s = 0; s < 2; ++s) {
+                const f32 sgn = s ? 1.0f : -1.0f;
+                emit_box(b, v3_add(it.p, Vec3{sgn * hl * 0.70f, 0.0f, 0.12f}),
+                         it.q, Vec3{0.05f, 0.05f, 0.12f}, mat);
+            }
+        } break;
+        case DECOR_SHAPE_GAR_SIGN: {
+            const Palette gpal = garage_palette_at(it.palette);
+            Vec3 face = gpal.accent;
+            if (it.aux == 1) face = Vec3{0.15f, 0.80f, 0.25f};       // exit
+            else if (it.aux == 2) face = Vec3{0.20f, 0.55f, 0.90f};  // номер зоны
+            b.set_color(col_mul(gpal.rock, 0.35f));
+            emit_box(b, it.p, it.q, Vec3{0.05f, 0.45f, 0.30f}, mat);
+            b.set_color(face);
+            emit_box(b, v3_add(it.p, Vec3{-0.06f, 0.0f, 0.0f}), it.q,
+                     Vec3{0.02f, 0.30f, 0.18f}, mat);
+        } break;
+        case DECOR_SHAPE_GAR_EXTINGUISHER: {
+            const Palette gpal = garage_palette_at(it.palette);
+            (void)gpal;
+            b.set_color(Vec3{0.75f, 0.12f, 0.10f});
+            emit_prism(b, v3_sub(it.p, Vec3{0.0f, 0.0f, 0.30f}), it.q,
+                       0.11f, 0.11f, 0.09f, 0.09f, 0.50f, 8, mat, true, false);
+            b.set_color(Vec3{0.30f, 0.30f, 0.32f});
+            emit_box(b, v3_add(it.p, Vec3{0.0f, 0.0f, 0.28f}), it.q,
+                     Vec3{0.06f, 0.06f, 0.06f}, mat);
+        } break;
         default: {   // DECOR_SHAPE_STRIPE: шахматная разметка старта
             const Vec3 ex = q_rotate(it.q, Vec3{1.0f, 0.0f, 0.0f});
             const Vec3 ey = q_rotate(it.q, Vec3{0.0f, 1.0f, 0.0f});
@@ -3075,6 +3877,28 @@ const char* open_kit_module_name(u16 module) {
     }
 }
 
+const char* garage_kit_module_name(u16 module) {
+    switch (module) {
+        case GARAGE_COLUMN_SQUARE:  return "column_square";
+        case GARAGE_COLUMN_ROUND:   return "column_round";
+        case GARAGE_CAR_SEDAN:      return "car_sedan";
+        case GARAGE_CAR_HATCH:      return "car_hatch";
+        case GARAGE_CAR_SUV:        return "car_suv";
+        case GARAGE_CAR_VAN:        return "car_van";
+        case GARAGE_BARRIER:        return "barrier";
+        case GARAGE_WHEEL_STOP:     return "wheel_stop";
+        case GARAGE_LAMP:           return "neon_lamp";
+        case GARAGE_VENT_DUCT:      return "vent_duct";
+        case GARAGE_VENT_GRILLE:    return "vent_grille";
+        case GARAGE_VENT_PIPE:      return "vent_pipe";
+        case GARAGE_SIGN_HAZARD:    return "sign_hazard";
+        case GARAGE_SIGN_EXIT:      return "sign_exit";
+        case GARAGE_SIGN_ZONE:      return "sign_zone";
+        case GARAGE_EXTINGUISHER:   return "extinguisher";
+        default:                    return "?";
+    }
+}
+
 const char* prop_tier_name(u8 tier) {    switch (tier) {
         case PROP_TIER_HERO:       return "hero";
         case PROP_TIER_SUPPORTING: return "supporting";
@@ -3092,6 +3916,8 @@ f32 structures_density_at(f32 dist_to_track, u32 sector_density) {
 }
 
 const PlacementStats& structures_placement_stats() { return g_pstats; }
+
+const GarageKitStats& garage_kit_stats() { return g_garage_stats; }
 
 const PropPlacement* structures_placement_log(u32& count) {
     count = g_pstats.placed_tier[PROP_TIER_HERO] +

@@ -9,10 +9,14 @@
 //     нет объектов в коридоре трассы, нет висящих пропсов, бюджет вершин.
 #include "world/structures.h"
 #include "world/world_gen.h"
+#include "world/world_bake.h"
+#include "world/loc_dsl.h"
 #include "world/world_detmath.h"
 #include "world/track.h"
 #include "world/terrain.h"
+#include "physics/collision.h"
 #include "core/constants.h"
+#include "core/timer.h"
 #include "core/math.h"
 #include <cmath>
 #include <cstdio>
@@ -317,6 +321,171 @@ int main() {
                 ps.placed_tier[PROP_TIER_FILLER], ps.rejected_mask, ps.rejected_corridor,
                 ps.rejected_gate, ps.rejected_slope, ps.rejected_poisson,
                 ps.rejected_arena, ps.rejected_budget, ps.hash);
+
+    // ── 5. A3-45: кит garage_concrete_v1 (parking.loc) ────────────────
+    // Колонны строго на сетке 8 м, машины только в bay и на полу, лампы и
+    // короба у потолка, коллизии у колонн/машин/упоров, детерминизм и
+    // бюджеты локации (A3-54).
+    {
+        char gpath[LOC_PATH_MAX];
+        bool gfound = false;
+        const char* prefixes[3] = {"locations/", "../locations/", "../../locations/"};
+        for (u32 k = 0; k < 3 && !gfound; ++k) {
+            std::snprintf(gpath, sizeof gpath, "%s%s", prefixes[k], "parking.loc");
+            std::FILE* f = std::fopen(gpath, "rb");
+            if (f) { std::fclose(f); gfound = true; }
+        }
+        if (!gfound) {
+            std::printf("  garage: parking.loc не найден (SKIP)\n");
+        } else {
+            static LocationDesc ploc;
+            LocError perr;
+            CHECK(loc_parse_file(gpath, ploc, perr));
+            CHECK(ploc.archetype == LOC_ARCH_GARAGE);
+
+            // Кит зарегистрирован в DSL-реестре.
+            bool kit_ok = false;
+            for (u32 i = 0; i < LOC_KIT_NAME_COUNT; ++i) {
+                const char* kn = loc_kit_name(i);
+                if (kn && std::strcmp(kn, "garage_concrete_v1") == 0) kit_ok = true;
+            }
+            CHECK(kit_ok);
+
+            static Track g1;
+            const u64 gt0 = timer_now_us();
+            const bool gok = world_generate(ploc, g1);
+            const u64 ggen_us = timer_now_us() - gt0;
+            CHECK(gok);
+            const WorldGenStats gst = world_gen_last_stats();
+            const WorldBaked gbake = world_bake_result();
+            CHECK(gst.ok);
+            CHECK(gst.overflow == 0);
+            CHECK(ggen_us < 500000u);                 // A3-54: world_generate < 500 мс
+            CHECK(gst.verts <= ploc.max_verts);       // max_verts локации
+            CHECK(gst.verts <= MAX_VERTS);
+            CHECK(world_bake_static_bytes() < 80u * 1024u * 1024u);   // RAM < 80 МБ
+            CHECK(gbake.draw_calls <= MAX_DRAW_CALLS);                // draw calls ≤ 40
+
+            // Детерминизм: второй вызов — тот же мир.
+            static Track g2;
+            CHECK(world_generate(ploc, g2));
+            CHECK(structures_hash_obs(g1) == structures_hash_obs(g2));
+            CHECK(g1.obs_count == g2.obs_count);
+            u32 gdiff = 0;
+            for (u32 i = 0; i < g1.obs_count && i < OBSTACLE_COUNT; ++i) {
+                const Obstacle& a = g1.obs[i];
+                const Obstacle& b = g2.obs[i];
+                if (a.type != b.type || a.half.x != b.half.x || a.half.y != b.half.y ||
+                    a.half.z != b.half.z || a.p.x != b.p.x || a.p.y != b.p.y ||
+                    a.p.z != b.p.z) ++gdiff;
+            }
+            CHECK(gdiff == 0);
+
+            const GarageKitStats& gk = garage_kit_stats();
+            CHECK(gk.columns > 0);
+            CHECK(gk.columns_square > 0);   // оба варианта колонн
+            CHECK(gk.columns_round > 0);
+            CHECK(gk.cars > 0);
+            CHECK(gk.hero_vans >= 1);
+            CHECK(gk.lamps > 0);
+            CHECK(gk.vent_ducts + gk.vent_grilles + gk.vent_pipes > 0);
+            CHECK(gk.signs > 0);
+            CHECK(gk.extinguishers > 0);
+
+            // Колонны: строго на сетке 8 м от начала координат и на полу.
+            u32 col_bad = 0;
+            for (u32 i = 0; i < g1.obs_count; ++i) {
+                const Obstacle& o = g1.obs[i];
+                if (o.type != OBS_ARCH_GCOLUMN) continue;
+                const f32 gx = o.p.x / GARAGE_GRID_STEP;
+                const f32 gy = o.p.y / GARAGE_GRID_STEP;
+                if (std::fabs(gx - std::round(gx)) > 1e-3f) ++col_bad;
+                if (std::fabs(gy - std::round(gy)) > 1e-3f) ++col_bad;
+                const f32 floor = world_floor_at(o.p.x, o.p.y);
+                if (std::fabs((o.p.z - o.half.z) - floor) > 0.02f) ++col_bad;
+            }
+            CHECK(col_bad == 0);
+
+            // Машины: bay-паттерн (ряды), на полу, не в коридоре трассы.
+            // Приоритет у bay_a; если маршрут/ворота полностью накрывают
+            // зону, ряд машин ищется в hall (данные .loc, задача A3-46).
+            const LocZone* hall = nullptr;
+            for (u32 i = 0; i < ploc.zone_count; ++i)
+                if (std::strcmp(ploc.zones[i].name, "hall") == 0) hall = &ploc.zones[i];
+            CHECK(hall != nullptr);
+
+            polyline_init(pl);   // трасса гаража после [1]
+            u32 car_bad = 0, car_n = 0, van_n = 0;
+            u32 row_pairs = 0;
+            const Obstacle* cars[32];
+            u32 cars_n = 0;
+            for (u32 i = 0; i < g1.obs_count; ++i) {
+                const Obstacle& o = g1.obs[i];
+                if (o.type != OBS_ARCH_CAR) continue;
+                if (hall) {
+                    const f32 x0 = std::fmin(hall->p[0], hall->p[2]);
+                    const f32 x1 = std::fmax(hall->p[0], hall->p[2]);
+                    const f32 y0 = std::fmin(hall->p[1], hall->p[3]);
+                    const f32 y1 = std::fmax(hall->p[1], hall->p[3]);
+                    if (o.p.x < x0 - 0.01f || o.p.x > x1 + 0.01f ||
+                        o.p.y < y0 - 0.01f || o.p.y > y1 + 0.01f) ++car_bad;
+                }
+                const f32 floor = world_floor_at(o.p.x, o.p.y);
+                if (std::fabs((o.p.z - o.half.z) - floor) > 0.02f) ++car_bad;
+                const f32 rad = std::fmax(o.half.x, o.half.y);
+                if (dist_to_polyline(pl, o.p.x, o.p.y) - rad < ploc.corridor_clear - 0.05f)
+                    ++car_bad;
+                // Одинаковый масштаб: обычные машины ровно один размер,
+                // hero-фургон — свой (2 варианта габарита, не больше).
+                const bool van = std::fabs(o.half.x - GARAGE_VAN_HALF_L) < 1e-3f;
+                if (van) {
+                    ++van_n;
+                    if (std::fabs(o.half.y - GARAGE_VAN_HALF_W) > 1e-3f) ++car_bad;
+                } else {
+                    ++car_n;
+                    if (std::fabs(o.half.x - GARAGE_CAR_HALF_L) > 1e-3f ||
+                        std::fabs(o.half.y - GARAGE_CAR_HALF_W) > 1e-3f) ++car_bad;
+                }
+                if (cars_n < 32) cars[cars_n++] = &o;
+            }
+            // Bay-паттерн: хотя бы одна пара машин в одном ряду (|Δy|≈0).
+            for (u32 i = 0; i < cars_n; ++i)
+                for (u32 j = i + 1; j < cars_n; ++j)
+                    if (std::fabs(cars[i]->p.y - cars[j]->p.y) < 0.05f) ++row_pairs;
+            CHECK(car_n >= 2);
+            CHECK(van_n >= 1);
+            CHECK(row_pairs >= 1);
+            CHECK(car_bad == 0);
+
+            // Лампы и короба у потолка этажа.
+            CHECK(gk.ceiling_ref > gk.floor_ref);
+            CHECK(gk.lamp_z_min >= gk.ceiling_ref - 1.0f);
+            CHECK(gk.lamp_z_max <= gk.ceiling_ref + 0.3f);
+            CHECK(gk.vent_z_min >= gk.ceiling_ref - 1.0f);
+            CHECK(gk.vent_z_max <= gk.ceiling_ref + 0.3f);
+
+            // Коллизии: колонны/машины/упоры живут в Track.obs → bake OBB.
+            CHECK(gk.collisions == g1.obs_count);
+            CHECK(gk.collisions > 0);
+            CHECK(gbake.ok);
+            CHECK(world_bake_collision().triangle_count() > 0);
+
+            std::printf("  garage: gen=%llu us verts=%u obs=%u (col %u/%u/%u car %u van %u "
+                        "barr %u stop %u) lamps=%u vents=%u signs=%u ext=%u | "
+                        "z lamp [%.2f..%.2f] vent [%.2f..%.2f] ceil=%.2f | "
+                        "draws=%u coll=%u bake=%016llx\n",
+                        static_cast<unsigned long long>(ggen_us), gst.verts, g1.obs_count,
+                        gk.columns, gk.columns_square, gk.columns_round, gk.cars,
+                        gk.hero_vans, gk.barriers, gk.wheel_stops, gk.lamps,
+                        gk.vent_ducts + gk.vent_grilles + gk.vent_pipes, gk.signs,
+                        gk.extinguishers, static_cast<double>(gk.lamp_z_min),
+                        static_cast<double>(gk.lamp_z_max),
+                        static_cast<double>(gk.vent_z_min),
+                        static_cast<double>(gk.vent_z_max),
+                        static_cast<double>(gk.ceiling_ref), gbake.draw_calls,
+                        gbake.collision_tris, static_cast<unsigned long long>(gbake.hash));
+        }
+    }
 
     if (failures) {
         std::printf("test_placement: FAILED (%d)\n", failures);

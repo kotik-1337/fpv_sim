@@ -275,6 +275,86 @@ enum OpenKitModule : u16 {
 };
 const char* open_kit_module_name(u16 module);
 
+// ── A3-45: модульный кит Underground Parking `garage_concrete_v1` ──────
+// Дополнительные архетипы препятствий гаража. Значения лежат ВНЕ
+// OBSTACLE_ARCHETYPES: сам лимит 8 не меняется, поэтому массивы
+// variants[8][5], rule_archetype/pick_variant открытого мира и их
+// golden-хэши остаются прежними (o.type % OBSTACLE_ARCHETYPES безопасен
+// для индексации). Гаражное размещение пишет эти коды явно.
+constexpr u16 OBS_ARCH_CAR      = 8;    // машина (sedan/hatch/suv/hero-фургон)
+constexpr u16 OBS_ARCH_GCOLUMN  = 9;    // бетонная колонна (square/round) + hazard
+constexpr u16 OBS_ARCH_GBARRIER = 10;   // колёсный упор / барьер гаража
+
+// Каталог модулей кита (docs/features/world-locations.md §2.2): колонны,
+// плита/рампа (геометрию уровней строит A3-44), барьеры, машины, свет,
+// вентиляция, знаки и огнетушитель. Каждый модуль — из правила с якорем:
+// grid (колонны), bay (машины/упоры), ceiling (лампы/короба), wall (знаки).
+enum GarageKitModule : u16 {
+    GARAGE_COLUMN_SQUARE = 0,
+    GARAGE_COLUMN_ROUND,
+    GARAGE_CAR_SEDAN,
+    GARAGE_CAR_HATCH,
+    GARAGE_CAR_SUV,
+    GARAGE_CAR_VAN,        // hero: фургон (1–2 на локацию)
+    GARAGE_BARRIER,
+    GARAGE_WHEEL_STOP,
+    GARAGE_LAMP,
+    GARAGE_VENT_DUCT,
+    GARAGE_VENT_GRILLE,
+    GARAGE_VENT_PIPE,
+    GARAGE_SIGN_HAZARD,
+    GARAGE_SIGN_EXIT,
+    GARAGE_SIGN_ZONE,
+    GARAGE_EXTINGUISHER,
+    GARAGE_MODULE_COUNT
+};
+const char* garage_kit_module_name(u16 module);
+
+// Метрики гаража: сетка колонн 8×8 м, высота до потолка этажа, машины
+// одного масштаба, лампы/короба у потолка. Константы — единый источник
+// для размещения (grid/bay/ceiling) и тестов (A3-45).
+constexpr f32 GARAGE_GRID_STEP   = 8.0f;    // шаг сетки колонн, м
+constexpr f32 GARAGE_COLUMN_HALF = 0.30f;   // полусторона колонны, м (0.6)
+constexpr f32 GARAGE_COLUMN_H    = 3.2f;    // высота этажа (до потолка), м
+constexpr f32 GARAGE_HAZARD_H    = 0.60f;   // hazard-полоса снизу, м
+constexpr f32 GARAGE_LAMP_DROP   = 0.12f;   // подвес лампы от потолка, м
+constexpr f32 GARAGE_CAR_HALF_W  = 0.85f;   // полуширина кузова, м
+constexpr f32 GARAGE_CAR_HALF_L  = 2.05f;   // полудлина кузова, м
+constexpr f32 GARAGE_CAR_HALF_H  = 0.75f;   // полувысота кузова, м
+constexpr f32 GARAGE_VAN_HALF_W  = 0.95f;   // фургон: шире и длиннее
+constexpr f32 GARAGE_VAN_HALF_L  = 2.55f;
+constexpr f32 GARAGE_VAN_HALF_H  = 1.05f;
+constexpr u32 GARAGE_CAR_VARIANTS = 4;      // sedan / hatch / suv / hero-фургон
+
+// Диагностика кита за последнюю генерацию (обнуляется вне гаража).
+// Проверки A3-45: колонны на сетке, машины на floor_ref, лампы/короба у
+// ceiling_ref, наличие коллизий (collisions = объекты кита в Track.obs).
+struct GarageKitStats {
+    u32 columns;
+    u32 columns_square;
+    u32 columns_round;
+    u32 cars;
+    u32 hero_vans;
+    u32 barriers;
+    u32 wheel_stops;
+    u32 lamps;
+    u32 vent_ducts;
+    u32 vent_grilles;
+    u32 vent_pipes;
+    u32 signs;
+    u32 extinguishers;
+    u32 modules[GARAGE_MODULE_COUNT];
+    u32 collisions;      // колонны + машины + упоры/барьеры в Track.obs
+    f32 floor_ref;       // пол hall (0 вне гаража)
+    f32 ceiling_ref;     // потолок hall (0 вне гаража)
+    f32 lamp_z_min;      // абсолютные z ламп/коробов
+    f32 lamp_z_max;
+    f32 vent_z_min;
+    f32 vent_z_max;
+    u32 hash;
+};
+const GarageKitStats& garage_kit_stats();
+
 // Диагностика последнего размещения: сколько объектов дал каждый якорь/
 // уровень и сколько кандидатов отсеяно какой маской.
 struct PlacementStats {

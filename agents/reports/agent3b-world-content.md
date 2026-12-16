@@ -2,6 +2,119 @@
 
 Ветка: `agent/agent3b-world-content/A3-56-ladder-align` · База: `origin/main` (`fde17ee`)
 
+## A3-45 — кит Underground Parking `garage_concrete_v1`
+
+### [PLAN]
+
+1. **Каталог кита** (`GarageKitModule`): бетонные колонны square/round с
+   hazard-полосой снизу, машины sedan/hatch/suv + hero-фургон, барьеры и
+   колёсные упоры; свет (лампа/неон на потолке), вентиляция (короб/решётка/
+   труба), знаки hazard/exit/зона, огнетушитель.
+2. **Регистрация в существующей инфраструктуре**: `GarageKitModule` +
+   `garage_kit_module_name`, дополнительные архетипы препятствий
+   `OBS_ARCH_CAR/GCOLUMN/GBARRIER` (вне `OBSTACLE_ARCHETYPES=8`, чтобы
+   массивы и golden-хэши открытого мира не менялись). Кит `garage_concrete_v1`
+   уже в реестре DSL (`loc_kit_name`).
+3. **Правила размещения A3-38**: колонны — `PROP_ANCHOR_GRID` строго по
+   сетке 8 м; машины — `PROP_ANCHOR_BAY`, только рядами и на полу; лампы/
+   короба — `PROP_ANCHOR_CEILING`; знаки/огнетушители — `PROP_ANCHOR_WALL`;
+   clearance от коридора трассы и капсул ворот; Poisson/OBB без пересечений.
+4. **Эмиссия пассами по материалу** (CONCRETE → METAL → HAZARD), иначе
+   чередование материалов на каждом объекте переполняет реестр секций
+   `WORLD_MAX_SECTIONS` (проверено: 128 секций, `section_overflow 7848`).
+5. Тест-first в `tests/test_placement.cpp`: колонны на сетке, машины в bay-
+   паттерне на `floor_z` вне коридора, лампы/короба у потолка, коллизии,
+   детерминизм, бюджеты. Затем реализация и `build_native.ps1`.
+
+### [PROGRESS]
+
+#### Каталог и раскладка
+
+| Модуль | Якорь | Где | Кол-во (seed parking.loc) |
+|---|---|---|---|
+| `column_square` / `column_round` | grid | hall, сетка 8×8 м | **62** (31/31) |
+| `car_sedan` / `car_hatch` / `car_suv` | bay | ряды в bay/hall | **10** машин (8 обычных) |
+| `car_van` (hero) | bay | лучшие слоты | **2** фургона |
+| `wheel_stop` | bay | у носа машины | **6** |
+| `barrier` | wall | дальняя стена | 0 (стена в капсуле ворот) |
+| `neon_lamp` | ceiling | сетка 16×12 м, подвес 0.12 м | **25** |
+| `vent_duct` / `vent_grille` / `vent_pipe` | ceiling | у стен и вдоль потолка | **27** |
+| `sign_hazard` / `sign_exit` / `sign_zone` | wall | z ≈ пол + 2.2 м | **3** |
+| `extinguisher` | wall | у пола | **2** |
+
+- Колонны: `h = min(3.2, ceiling − floor)`, низ на `world_floor_at`,
+  hazard-полоса 0.6 м отдельным пассом; квадратная — ствол + капитель,
+  круглая — 10-гранная призма.
+- Машины: длинная ось вдоль Y (в бокс, не поперёк проезда), низ на
+  `world_floor_at`; габариты одинаковые у обычных (2.05×0.85×0.75 полуоси),
+  фургон крупнее (2.55×0.95×1.05); коллизия — OBB корпуса.
+- Светильники/короба/знаки — слой [4] (`DecorShape`), без коллизий, но
+  привязаны к потолку/стене A3-44: `lamp z = 3.08` при `ceiling = 3.20`,
+  `vent z ∈ [2.85..3.08]`.
+- Плиты/рампа — существующие уровни A3-44 (`terrain mode levels`): рампа
+  0 → 3.2 м без разрывов (проверяет `test_world`); кит к ним только
+  крепится, дублирующей геометрии нет.
+
+#### Применение масок
+
+- Колонны: `dist_to_track − r ≥ corridor_clear + 0.25`; `gate_clear_r`;
+  стартовая площадка 6 м; Poisson/OBB.
+- Машины: кандидаты на сетке (ряд 2.6 м, шаг X 1.3 м) внутри hall с
+  приоритетом `bay_a`; габарит фургона целиком в hall; `dist_to_track −
+  car_rad ≥ corridor + 0.25`; ≥ 6 м от центра ворот; старт 8 м; Poisson.
+- Лампы/короба: только там, где `ceiling − floor ≥ 2.6 м`; у потолка.
+
+#### Эмиссия и бюджеты (seed parking.loc, native)
+
+| Метрика | Значение | Бюджет |
+|---|---|---|
+| `world_generate` | **57–59 мс** (test), 446 мс (первый интерактивный запуск с bake) | < 500 мс |
+| Вершины | **60 060** | `max_verts 150 000`, `MAX_VERTS 200 000` |
+| Draw calls | **14** | ≤ 40 |
+| Коллизии | **4 878** треугольников (terrain 3542 + obs 936 + gates 400) | `MAX_TRIS 40 000` |
+| RAM (bake) | **≈ 15.6 МБ** static (2.58 МБ занято) | < 80 МБ |
+| Объектов в `Track.obs` | **78** (62 колонны + 10 машин + 6 упоров) | ≤ 400 |
+| Декораций | 57 (25 ламп + 27 вентиляция + 3 знака + 2 огнетушителя) | ≤ 160 |
+| Детерминизм | 2 вызова: `structures_hash_obs` и `Track.obs` бит-в-бит равны | — |
+
+#### Скриншот
+
+![parking](../verification/A3-45_parking.png)
+
+Native `build/ace.exe --loc=locations/parking.loc --loc-watch`, HUD FPS 60,
+RES 85 %: бетонный пол, hazard-колонны/упоры, рамы ворот, потолочные лампы.
+
+### [DONE]
+
+- **Файлы:** `include/world/structures.h`, `src/world/structures.cpp`,
+  `tests/test_placement.cpp`, `agents/verification/A3-45_parking.png`, этот
+  отчёт. Вне зоны ничего не правилось (`world_gen.cpp`, `terrain_gen.cpp`,
+  `texture_gen.*`, `CMakeLists.txt` — без изменений).
+- **Тесты:** до реализации `test_placement` — **12 FAIL** (`columns/cars/
+  lamps/signs/extinguishers/collisions` нулевые); после — **ctest 44/44,
+  exit 0**. `test_qa_regressions`, `test_world`, `test_location_assembly`
+  зелёные (открытый мир и его golden-хэши не изменились).
+- **Cross-zone чтение без правок:** `world_location_current()` (3c),
+  `world_floor_at/ceiling_at` и уровни/рампа (A3-44, 3d),
+  `world_archetype_palette(WORLD_PAL_GARAGE)` и
+  `emissive_vertex_color` (3e).
+- **Отклонения/риски:**
+  1. Зона `bay_a` из `parking.loc` целиком попадает в капсулы ворот
+     (open-грамматика [1] на этом seed): свободных мест для машин в ней
+     нет. Машины ищутся в `hall` с приоритетом `bay_a`, рядами (bay-
+     паттерн), на полу и вне коридора. Для A3-46: согласовать маршрут/
+     зоны parking.loc, чтобы `bay_a` была вне капсул.
+  2. Крупные `barrier` у дальней стены = 0 (стена тоже в капсуле ворот);
+     функцию «барьеры/колёсные упоры» закрывают 6 `wheel_stop`.
+  3. `rule … count` из `.loc` (120 колонн, 24 машины и т.д.) пока не
+     исполняется слоем [3] — это общая интеграция rule-движка A3-33/A3-38;
+     A3-45 использует kit-driven раскладку с теми же якорями. Числа в
+     отчёте — фактические, не декларации `.loc`.
+  4. Первый интерактивный `world_generate` дал 446 мс (bake 210 мс на
+     холодную), что близко к лимиту 500 мс; в тестах — 57–59 мс.
+- Блокеров нет.
+
+
 ## A3-56 — выравнивание ladder-ворот с хит-зоной MULTI_RECT (A6-19-5)
 
 ### [PLAN]
